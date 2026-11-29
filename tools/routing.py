@@ -1178,7 +1178,8 @@ def route(repo, cfg, tid, tasks, mode="new", live_dids=None, refresh=False, cata
         last_r = trows[-1]
         if (mode == "retry" and last_r["mode"] == "retry") or (mode == "new" and last_r["mode"] in ("new", "handoff")):
             lk = key_of_row(last_r, catalog["models"])
-            if lk:
+            # 그 시도에 이미 결과(병합·검토 판정)가 있으면 그것을 따른다 — 통과한 시도까지 실패로 어림하지 않는다
+            if lk and not any(o["did"] == last_r["did"] for o in outs):
                 fails.add(lk)
                 hard_fails.add(lk)
     prior = len([o for o in outs if o["kit_id"] == tid and o["score"] < 0.5]) if mode == "new" else len(hard_fails)

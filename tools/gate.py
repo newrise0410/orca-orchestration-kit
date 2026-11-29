@@ -18,7 +18,6 @@
 - 종료 코드: 0 통과 · 1 관문 실패(build·test·smoke·범위) · 2 전제 불충족 · 3 충돌 · 4 통합 브랜치가 그 사이 움직임
 """
 import argparse
-import fnmatch
 import json
 import os
 import re
@@ -64,13 +63,35 @@ def wt_of(repo, b):
     return None
 
 
+def glob_rx(p):
+    """경로 glob → 정규식. `*`·`?`는 한 경로 마디 안에서만, `**`는 마디를 넘는다(`a/**/x.py`는 `a/x.py`도 맞는다). 끝이 `/`면 그 아래 전부."""
+    out, i = "", 0
+    while i < len(p):
+        c = p[i]
+        if p.startswith("**/", i):
+            out, i = out + "(?:.*/)?", i + 3
+        elif p.startswith("**", i):
+            out, i = out + ".*", i + 2
+        elif c == "*":
+            out, i = out + "[^/]*", i + 1
+        elif c == "?":
+            out, i = out + "[^/]", i + 1
+        elif c == "[" and "]" in p[i + 1:]:
+            j = p.index("]", i + 1)
+            body = p[i + 1:j]
+            out, i = out + "[" + ("^" + body[1:] if body.startswith("!") else body).replace("\\", "\\\\") + "]", j + 1
+        else:
+            out, i = out + re.escape(c), i + 1
+    return re.compile("^" + out + ("" if not p.endswith("/") else ".*") + "$")
+
+
 def in_scope(f, allow):
     for p in allow:
         p = p.strip()
         if not p:
             continue
         if any(c in p for c in "*?["):
-            if fnmatch.fnmatch(f, p) or fnmatch.fnmatch(f, p.rstrip("/") + "/*"):
+            if glob_rx(p).match(f):
                 return True
         else:
             d = p.rstrip("/")
@@ -171,7 +192,8 @@ def plan_order(repo, cfg, tasks, tids=None):
                 if not ov:
                     continue
                 pa, pb = sorted((a_id, b_id))
-                ok_p, cf_p = merge_clean(repo, items[pa]["src_sha"], items[pb]["src_sha"], base=items[pa]["dst_sha"])
+                # 병합 기준은 두 브랜치의 실제 공통 조상(git이 계산). 통합 브랜치 끝을 기준으로 강제하면 분기 시점이 다른 쌍을 잘못 잰다
+                ok_p, cf_p = merge_clean(repo, items[pa]["src_sha"], items[pb]["src_sha"])
                 if ok_p is True:
                     overlaps.append({"a": pa, "b": pb, "base": dst, "files": ov})
                     peer_ov.update((pa, pb))
@@ -410,10 +432,16 @@ def main(argv=None):
         if not want:
             print("병합할 대상 작업 없음")
             return 0
+    rem = kitlib.git_remote(cfg)
+    if rem and not a.dry_run:
+        git(repo, "fetch", "-q", rem, check=False)   # 원격에만 있는 req 브랜치가 계획에서 빠지지 않게
     pl = plan_order(repo, cfg, tasks, want)
+    for tid, why in pl["skipped"]:
+        print(f"제외 {tid}: {why}", file=sys.stderr)
+    bad = 2 if (a.tasks and pl["skipped"]) else 0   # 직접 지정한 ID를 처리하지 못했으면 성공으로 끝내지 않는다
     if not pl["order"]:
         print("병합할 대상 작업 없음")
-        return 0
+        return bad
     if len(pl["order"]) > 1:
         print(f"병합 순서(비겹침·작은 변경 우선): {' → '.join(pl['order'])}")
     rc_last = 0
@@ -422,7 +450,7 @@ def main(argv=None):
         rc = run_one(repo, cfg, tasks, tid, a)
         if rc != 0:
             rc_last = rc
-    return rc_last
+    return rc_last or bad
 
 
 if __name__ == "__main__":

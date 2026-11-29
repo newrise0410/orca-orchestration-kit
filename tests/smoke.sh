@@ -1440,7 +1440,8 @@ if "worker-list" in a:
 if "worker-start" in a:
     out({"ok": True, "result": {"dispatchId": os.environ.get("FAKE_NEW_DID", "ctx_jn")}})
 if "inbox" in a:
-    out({"ok": True, "result": {"messages": []}})
+    f = os.environ.get("FAKE_INBOX", "")
+    out({"ok": True, "result": {"messages": json.load(open(f)) if f and os.path.exists(f) else []}})
 if "task-list" in a:
     out({"ok": True, "result": {"tasks": []}})
 if a.startswith("worktree list"):
@@ -1524,6 +1525,159 @@ git log -1 --format=%s | grep -q "^\[L0\] drive: 상태 갱신" && ! git show --
 python3 -c "import json; assert json.load(open(\"orchestration/state/drive.json\"))[\"n\"] >= 99"
 ' "$jo6" "$jo7"
 git reset -q -- v161-user-staged.txt; rm -f v161-user-staged.txt
+
+# 7-5) v0.16.2: 이중 검토 나머지 지적 — 요청 검증 · 다중 검토 투입 · 고아 감지 · 옛 메일 재생 · 다중 관문 종료 코드 · 범위 glob · 계열 판정 · 블록 스칼라
+uo=$(python3 - "$T" <<'PY'
+import json, sys
+sys.path.insert(0, sys.argv[1])
+import drive, gate, kitlib, routing, status, task_status, validate_dag, yaml
+repo = kitlib.repo_root(None); cfg = kitlib.load_config(repo)
+tp = kitlib.tasks_path(repo, cfg)
+tasks = lambda: kitlib.all_tasks(repo, cfg)[1]
+rq = routing.state_dir(repo) / "drive" / "requests.jsonl"
+
+# (1) 범위 glob: *는 한 마디 안, **는 마디를 넘고, 평범한 경로는 경계가 맞아야 한다
+for pat, f, want in [("src/**/*.py", "src/main.py", 1), ("src/**/*.py", "src/a/b/x.py", 1), ("src/*.py", "src/a/private.py", 0),
+                     ("src/*.py", "src/a.py/secret.env", 0), ("src/*.py", "src/a.py", 1), ("api/", "api/x/y.txt", 1), ("api", "apix/y", 0),
+                     ("docs/06_evidence/T-1/", "docs/06_evidence/T-10/r.md", 0), ("api/*", "api/x/y", 0), ("api/**", "api/x/y", 1)]:
+    assert bool(gate.in_scope(f, [pat])) == bool(want), (pat, f)
+print("GLOB-OK")
+
+# (2) 블록 스칼라 hold 해제·교체가 본문을 남기지 않는다 · 따옴표 안 \" 와 # 뒤 찌꺼기 없음
+blk = 'tasks:\n  - id: T-5\n    hold: |\n      multi\n\n      line\n    status: todo\n  - id: T-6\n    hold: "a \\"q\\" # r"   # note\n    status: todo\n'
+assert yaml.safe_load(task_status.unset_field(blk, "T-5", "hold"))["tasks"][0] == {"id": "T-5", "status": "todo"}
+d5 = yaml.safe_load(task_status.set_field(blk, "T-5", "hold", '"x"'))["tasks"][0]
+assert d5 == {"id": "T-5", "hold": "x", "status": "todo"}, d5
+assert '    hold: "second"   # note' in task_status.set_field(blk, "T-6", "hold", '"second"')
+print("BLOCK-OK")
+
+# (3) '비정상'은 정상 입력 반례 조건으로 치지 않는다
+vt = "tasks:\n- {id: V-1, title: 폴트 차단, layer: L2, module: api, branch: req/V-1, base: int/api, deps: [], acceptance: a, guarantees: ['비정상 입력을 거부한다'], out_of_scope: [x], status: todo}\n"
+assert any("V-1: 반례" in w for w in validate_dag.validate(vt, cfg)["warnings"])
+assert not any("V-1: 반례" in w for w in validate_dag.validate(vt.replace("'비정상 입력을 거부한다'", "'비정상 입력을 거부한다', '정상 입력은 그대로 통과시킨다'"), cfg)["warnings"])
+print("GUARD-OK")
+
+# (4) 일괄 투입 실패 원인은 그 작업 구간의 마지막 줄
+lo = "\n[T-1]\n  보류: 한도\n\n[T-2]\n  기준 브랜치 없음\n"
+assert drive._launch_reason(lo, "T-1", ["T-1", "T-2"]) == "보류: 한도" and drive._launch_reason(lo, "T-2", ["T-1", "T-2"]) == "기준 브랜치 없음"
+assert drive._launch_reason("그냥 실패", "T-1", ["T-1"]) == "그냥 실패"
+print("REASON-OK")
+
+# (5) 계열 판정: 복수 계열 교집합 · 워커 실패 fail(계열 없음)이 끼어도 같은 계열 연속 차단을 잡는다
+fb = routing.state_dir(repo) / "route_feedback.tsv"
+with open(fb, "a", encoding="utf-8") as f:
+    f.write("2026-11-29 12:00:00\tX-RW\t0.3\t검토 차단\t계약, 영역분리\n")
+    f.write("2026-11-29 12:10:00\tX-RW\t0.0\tadvance: X-RW retry-r1 실패/거절\t\n")
+    f.write("2026-11-29 12:20:00\tX-RW\t0.3\t검토 차단\t계약\n")
+fl = [x for x in status.scope_flags(repo, cfg, tasks()) if x[0] == "X-RW"]
+assert fl and fl[0][1] == "범위 결정 필요" and fl[0][3] == "계약", fl
+print("SCOPE-OK")
+
+# (6) 정형 요청 검증: gate에 옵션·없는 ID, status merged(통합 대상), quota_switch 옵션은 실행하지 않고 거부
+calls = []
+real_run = drive.run
+drive.run = lambda args, cwd: (calls.append([str(x) for x in args]) or (0, "ok"))
+st = {"pending": [], "n": 1}
+rq.write_text('{"gate": ["--force", "X-PC2"]}\n{"status": {"task": "X-PC2", "value": "merged"}}\n{"quota_switch": ["--repo", "/tmp/x"]}\n', encoding="utf-8")
+drive._run_requests(repo, cfg, rq, st, False, print)
+assert not calls, calls
+assert tasks()["X-PC2"]["status"] == "review"
+assert any("gate 요청 거부" in x for x in st["pending"]) and any("X-PC2 → merged" in x for x in st["pending"]) and any("quota_switch 요청 거부" in x for x in st["pending"]), st["pending"]
+print("VALID-OK")
+
+# (7) 여러 ID 검토 투입: 투입된 작업마다 status review (실패로 끝나도 dispatch 줄이 생긴 작업은 반영)
+for x in ("X-RW", "X-RB"):
+    tp.write_text(task_status.set_status(tp.read_text(encoding="utf-8"), x, "running"), encoding="utf-8")
+st = {"pending": [], "n": 1}
+rq.write_text('{"launch": ["--review", "X-RW", "X-RB"]}\n', encoding="utf-8")
+drive._run_requests(repo, cfg, rq, st, False, print)
+assert calls and calls[-1][-3:] == ["--review", "X-RW", "X-RB"], calls
+assert tasks()["X-RW"]["status"] == "review" and tasks()["X-RB"]["status"] == "review", (tasks()["X-RW"], tasks()["X-RB"])
+for x in ("X-RW", "X-RB"):
+    tp.write_text(task_status.set_status(tp.read_text(encoding="utf-8"), x, "running"), encoding="utf-8")
+def half(args, cwd):
+    with open(routing.state_dir(repo) / "dispatch.tsv", "a", encoding="utf-8") as f:
+        f.write("X-RW-RV-r2\ttask_rw2\tctx_rw_rv2\tx-rw-rv2\t2026-11-29 13:00:00\tcodex\tgpt\thigh\t\t\t\n")
+    return 1, "[X-RB]\n  worker-start 실패"
+drive.run = half
+rq.write_text('{"launch": ["--review", "X-RW", "X-RB"]}\n', encoding="utf-8")
+drive._run_requests(repo, cfg, rq, st, False, print)
+assert tasks()["X-RW"]["status"] == "review" and tasks()["X-RB"]["status"] == "running"
+drive.run = real_run
+print("MULTI-OK")
+
+# (8) 고아 감지: 승인 창 escalation이 있었어도 · 예전 시도가 아직 살아 있어도, 최신 시도가 보고 없이 죽었으면 잡는다
+cfg2 = json.loads(json.dumps(cfg)); cfg2["drive"] = {"reconcile": True, "watch_s": 0}
+drive.orca = lambda args, timeout=60: {"ok": True, "result": {"messages": []}}
+workers = [{"dispatchId": "ctx_orp1", "state": "failed"}]
+status.all_workers = lambda run_id, pages=20: (workers, None)
+perm = [{"id": "m1", "type": "escalation", "subject": "Worker is waiting on a permission prompt", "body": "rm x", "payload": json.dumps({"dispatchId": "ctx_orp1"})}]
+items, _ = drive._reconcile(repo, cfg2, "run_v16", perm, {"seen": []}, set(), False, print)
+assert any("X-ORP: 워커 ctx_orp1" in x for x in items), items
+err = [{"id": "m2", "type": "escalation", "subject": "Worker stopped on an error", "body": "x", "payload": json.dumps({"dispatchId": "ctx_orp1"})}]
+items, _ = drive._reconcile(repo, cfg2, "run_v16", err, {"seen": []}, set(), False, print)
+assert not items, items
+with open(routing.state_dir(repo) / "dispatch.tsv", "a", encoding="utf-8") as f:
+    f.write("X-ORP retry-r1\ttask_orp2\tctx_orp2\tx-orp-r1\t2026-11-29 14:00:00\tclaude\tclaude-opus-5-5\thigh\tclaude-opus\t3.0\t\n")
+workers[:] = [{"dispatchId": "ctx_orp1", "state": "running"}, {"dispatchId": "ctx_orp2", "state": "failed"}]
+items, _ = drive._reconcile(repo, cfg2, "run_v16", [], {"seen": []}, set(), False, print)
+assert any("X-ORP: 워커 ctx_orp2(retry)" in x for x in items), items
+workers[:] = [{"dispatchId": "ctx_orp1", "state": "failed"}, {"dispatchId": "ctx_orp2", "state": "running"}]
+items, _ = drive._reconcile(repo, cfg2, "run_v16", [], {"seen": []}, set(), False, print)
+assert not items, items
+print("ORPHAN-OK")
+PY
+)
+check "v0.16.2 단위: 범위 glob · 블록 스칼라 · 비정상≠정상 · 일괄 투입 원인 · 계열 교집합(실패 기록 건너뜀)" bash -c 'for k in GLOB-OK BLOCK-OK GUARD-OK REASON-OK SCOPE-OK; do grep -q "$k" <<<"$0" || exit 1; done' "$uo"
+check "drive requests.jsonl: gate 옵션·status merged·quota_switch 옵션 거부 · 여러 ID 검토 투입은 투입된 작업마다 status" bash -c 'grep -q VALID-OK <<<"$0" && grep -q MULTI-OK <<<"$0"' "$uo"
+check "drive _reconcile: 승인 창 escalation 뒤·살아 있는 예전 시도가 있어도 최신 시도의 무응답 종료를 잡는다(오류 중단 메일·살아 있는 최신 시도는 제외)" bash -c 'grep -q ORPHAN-OK <<<"$0"' "$uo"
+go=$(python3 $T/gate.py --no-push X-NOPE1 X-NOPE2 2>&1); grc=$?
+check "gate 다중 실행: 처리하지 못한 지정 ID가 있으면 종료 코드 2 · 제외 이유 출력" bash -c 'test "$1" = 2 && grep -q "제외 X-NOPE1: tasks.yaml에 없음" <<<"$0"' "$go" "$grc"
+ro2=$(python3 -c "
+import sys; sys.path.insert(0,'$T'); import routing, kitlib
+cfg=kitlib.load_config('.'); _,tasks=kitlib.all_tasks('.',cfg)
+open('orchestration/state/dispatch.tsv','a').write('X-RD retry-r1\ttask_rd1\tctx_rd_ok\tx-rd\t2026-11-29 10:30:00\tcodex\tgpt-6.2-sol\thigh\tcodex-sol\t3.0\t\n')
+d=routing.route('.',cfg,'X-RD',tasks,'retry',quota={})
+assert not any('앞선 시도 실패' in r for r in d['reasons']), d
+print('ROUTE-OK')" 2>&1)
+check "routing: 결과가 있는(병합된) 직전 보완 시도는 실패로 어림하지 않는다" bash -c 'grep -q ROUTE-OK <<<"$0"' "$ro2"
+# 0.16 전 상태 파일(last_watch 칸 없음)로 처음 돌 때: 그 전에 온 status 메일은 안건으로 재생하지 않고, 그 뒤에 온 것은 넘긴다
+python3 - <<'PY'
+import json, time
+json.dump({"seen": ["old_seen"], "pending": [], "judges": [], "active": None, "n": 40, "done_sent": False}, open("orchestration/state/drive.json", "w"))
+json.dump([{"id": "msg_old_status", "type": "status", "from": "run:m", "subject": "옛 지시: unhold X-PC2", "body": "이미 처리한 지시", "createdAt": (time.time() - 7200) * 1000, "handled": True}],
+          open("v161-inbox.json", "w"))
+PY
+jo8=$($V161 FAKE_INBOX=v161-inbox.json FAKE_NEW_DID=ctx_j20 python3 $T/drive.py --once 2>&1)
+python3 - <<'PY'
+import json, time
+m = json.load(open("v161-inbox.json"))
+m.append({"id": "msg_new_status", "type": "status", "from": "run:m", "subject": "새 지시: X-PC2 범위 결정", "body": "축소로 간다", "createdAt": (time.time() + 2) * 1000})
+json.dump(m, open("v161-inbox.json", "w"))
+PY
+jo9=$($V161 FAKE_INBOX=v161-inbox.json FAKE_NEW_DID=ctx_j21 python3 $T/drive.py --once 2>&1)
+check "drive: 0.16 전 상태에서 올라온 뒤 옛 status 메일은 재생하지 않고 새 메일만 판단 안건으로" bash -c '
+! grep -q "판단 세션\] 41번" <<<"$0" && grep -q "\[판단 세션\] 41번(ctx_j21)에 1건" <<<"$1" &&
+grep -q "msg_new_status" orchestration/state/drive/judge-41.md && ! grep -q "msg_old_status" orchestration/state/drive/judge-41.md
+' "$jo8" "$jo9"
+rm -f v161-inbox.json
+co=$(python3 - "$KITSRC" "$W" <<'PY'
+import os, subprocess, sys
+sys.path.insert(0, os.path.join(sys.argv[1], "benchmarks/ab_prove"))
+import compare_ab
+r = os.path.join(sys.argv[2], "cmp-repo"); os.makedirs(r)
+def g(*a, t=None):
+    env = dict(os.environ, **({"GIT_AUTHOR_DATE": f"{t} +0000", "GIT_COMMITTER_DATE": f"{t} +0000"} if t else {}))
+    subprocess.run(["git", "-C", r, *a], check=True, capture_output=True, env=env)
+g("init", "-q", "-b", "int/app")
+for t, msg in ((1000000100, "[T-01] impl"), (1000000150, "[T-01] fix"), (1000000200, "[T-02] impl"), (1000000300, "Merge branch 'req/T-01'"), (1000000310, "[I-APP] T-01 관문 기록")):
+    g("commit", "-q", "--allow-empty", "-m", msg, t=t)
+c = dict((x[0], x[1]) for x in compare_ab._git_task_commits(__import__("pathlib").Path(r), "int/app"))
+assert c == {"T-01": 1000000300.0, "T-02": 1000000200.0}, c
+print("CMP-OK")
+PY
+)
+check "benchmarks compare_ab: 작업 완료 시각은 그 작업의 마지막 커밋(병합 포함)" bash -c 'grep -q CMP-OK <<<"$0"' "$co"
 
 # v0.16 시험 뒤 원상 복구 (뒤 대시보드 시험이 이전 상태를 그대로 쓰게)
 cp "$W/v16-bak/kit.yaml" orchestration/kit.yaml

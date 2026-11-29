@@ -100,7 +100,7 @@ VAGUE_PROMISE = re.compile(r"적절히|적절한|적절하게|안정적으로|�
                            r"\bproperly\b|\bappropriately\b|\brobustly\b|\bgracefully\b|\badequately\b", re.I)
 CONCRETE_ANCHOR = re.compile(r"\d|`[^`]+`|\b(?:true|false|null|none|http|json|tsv|yaml|ms|초|분|건|회|개|바이트|줄)\b", re.I)
 DETECT_TASK = re.compile(r"판정|차단|거부|가림|마스킹|폴트|고장|\bstale\b|타임아웃|시간\s*초과|경보|감지|검출|필터|격리", re.I)
-GUARD_CLAUSE = re.compile(r"정상|비해당|아닌|않는|않음|외에는|유지|통과|오탐|오판|그대로|무시|미발생|"
+GUARD_CLAUSE = re.compile(r"(?<!비)정상|비해당|아닌|않는|않음|외에는|유지|통과|오탐|오판|그대로|무시|미발생|"
                           r"\bnormal\b|\bvalid\b|\bfalse[\s-]?positive\b|\bno[\s-]?op\b", re.I)
 
 

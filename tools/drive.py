@@ -116,10 +116,16 @@ def _run_requests(repo, cfg, rq, st, dry, log):
             sreq = req["status"] if isinstance(req["status"], dict) else {}
             tid = str(sreq.get("task") or "").strip()
             val = str(sreq.get("value") or sreq.get("to") or sreq.get("status") or "").strip().lower()
+            stask = kitlib.all_tasks(repo, cfg)[1].get(tid) if tid else None
             if not tid or val not in kitlib.STATUSES:
                 log(f"상태 변경 거부(허용되지 않은 값): {ln[:120]}")
                 if not dry:
                     st["pending"].append(f"판단 세션 status 요청 거부({tid} → {val!r}, 허용: {', '.join(kitlib.STATUSES)})")
+            elif val == "merged" and stask and str(stask.get("layer")) != "L1" and not kitlib.is_gate(stask, cfg):
+                # 병합은 관문을 거친다: 통합 대상 작업을 status 요청만으로 merged로 올리면 시험 없이 후속 작업이 풀린다
+                log(f"상태 변경 거부(merged는 관문으로): {ln[:120]}")
+                if not dry:
+                    st["pending"].append(f"판단 세션 status 요청 거부({tid} → merged): 병합은 {{\"gate\": \"{tid}\"}} 요청으로 관문을 거친다")
             elif dry:
                 log(f"[자동] 판단 세션 상태 변경(dry-run): {tid} → {val}")
             else:
@@ -181,6 +187,13 @@ def _run_requests(repo, cfg, rq, st, dry, log):
                     acted = True
         if "gate" in req:
             gids = [str(x) for x in req["gate"]] if isinstance(req["gate"], list) else ([str(req["gate"])] if req["gate"] else [])
+            known = kitlib.all_tasks(repo, cfg)[1]
+            badg = [x for x in gids if x not in known]
+            if badg:   # 옵션(--force 등)·없는 ID는 넘기지 않는다
+                log(f"관문 요청 거부(작업 ID가 아님: {', '.join(badg)[:80]})")
+                if not dry:
+                    st["pending"].append(f"판단 세션 gate 요청 거부: 작업 ID만 적는다(옵션·없는 ID 불가) — {', '.join(badg)[:120]}")
+                gids = []
             if gids:
                 rc, o = run([sys.executable, str(T / "gate.py")] + (["--dry-run"] if dry else []) + gids, repo)
                 last = (o.splitlines() or ["?"])[-1][:200]
@@ -199,21 +212,31 @@ def _run_requests(repo, cfg, rq, st, dry, log):
             if dry:
                 log(f"[자동] 판단 세션 요청 투입(dry-run): launch.sh {' '.join(args)}")
                 continue
-            tid = args[-1]
             rmode = "review" if "--review" in args else ("retry" if "--retry" in args else ("handoff" if "--handoff" in args else "new"))
             tpath = kitlib.tasks_path(repo, cfg)
             _, cur_tasks = kitlib.all_tasks(repo, cfg)
-            ct = cur_tasks.get(tid)
+            tids = []                      # launch.sh의 작업 ID는 인자 끝에 온다(여럿일 수 있다)
+            for x in reversed(args):
+                if x not in cur_tasks:
+                    break
+                tids.insert(0, x)
+            tid = tids[-1] if tids else args[-1]
             # 실패·거절된 워커 뒤 새 투입(mode=new)을 요청할 때 status가 running이면 launch.py가 보류한다 → ready로 맞춰 내보낸다
-            if ct and rmode == "new" and "--force" not in args and "--dry-run" not in args \
-                    and str(ct.get("status", "")).lower() == "running" and not ct.get("hold") and not kitlib.open_deps(ct, cur_tasks):
-                with kitlib.locked(repo):
-                    tpath.write_text(task_status.set_status(tpath.read_text(encoding="utf-8"), tid, "ready"), encoding="utf-8")
+            for x in tids:
+                ct = cur_tasks[x]
+                if rmode == "new" and "--force" not in args and "--dry-run" not in args \
+                        and str(ct.get("status", "")).lower() == "running" and not ct.get("hold") and not kitlib.open_deps(ct, cur_tasks):
+                    with kitlib.locked(repo):
+                        tpath.write_text(task_status.set_status(tpath.read_text(encoding="utf-8"), x, "ready"), encoding="utf-8")
+            before = {r["did"] for r in routing.read_dispatch(repo, set(cur_tasks))}
             rc, o = run([str(T / "launch.sh"), *args], repo)
-            if rc == 0 and ct and "--dry-run" not in args and rmode in ("retry", "review"):
+            if "--dry-run" not in args and rmode in ("retry", "review"):
                 want = "running" if rmode == "retry" else "review"
-                with kitlib.locked(repo):
-                    tpath.write_text(task_status.set_status(tpath.read_text(encoding="utf-8"), tid, want), encoding="utf-8")
+                fresh = {r["kit_id"] for r in routing.read_dispatch(repo, set(cur_tasks)) if r["did"] not in before and r["mode"] == rmode}
+                for x in tids:             # 투입이 실제로 된 작업마다 status를 맞춘다(여러 ID를 한 번에 낸 요청도)
+                    if rc == 0 or x in fresh:
+                        with kitlib.locked(repo):
+                            tpath.write_text(task_status.set_status(tpath.read_text(encoding="utf-8"), x, want), encoding="utf-8")
             last = (o.splitlines() or ["?"])[-1][:200]
             log(f"[자동] 판단 세션 요청 투입: launch.sh {' '.join(args)} → {'됨' if rc == 0 else '실패: ' + last}")
             kitlib.log_event(repo, "drive:request", tid, args=args, rc=rc)
@@ -241,6 +264,13 @@ def _run_requests(repo, cfg, rq, st, dry, log):
                 st["pending"].append(f"판단 세션 메시지 전송 실패({to}): {(r.get('error') or {}).get('message', '?')}")
         if "quota_switch" in req:
             qargs = [str(x) for x in (req["quota_switch"] if isinstance(req["quota_switch"], list) else [])]
+            qknown = kitlib.all_tasks(repo, cfg)[1]
+            qbad = [x for x in qargs if x not in qknown]
+            if qbad:   # 작업 ID만(--repo·--config 같은 옵션은 넘기지 않는다)
+                log(f"한도 전환 요청 거부(작업 ID가 아님: {', '.join(qbad)[:80]})")
+                if not dry:
+                    st["pending"].append(f"판단 세션 quota_switch 요청 거부: 작업 ID만 적는다 — {', '.join(qbad)[:120]}")
+                continue
             rc, o = run([sys.executable, str(T / "quota_switch.py")] + (["--dry-run"] if dry else []) + qargs, repo)
             last = (o.splitlines() or ["?"])[-1][:200]
             log(f"[자동] 판단 세션 요청 한도 전환: {last}")
@@ -250,6 +280,25 @@ def _run_requests(repo, cfg, rq, st, dry, log):
     if not dry:
         rq.unlink(missing_ok=True)
     return acted
+
+
+def _reported_dids(msgs):
+    """최종 보고가 온 dispatch: worker_done, 그리고 오류 중단 escalation(이미 판단 안건으로 올라간다).
+    승인 창 대기 같은 중간 escalation은 최종 보고가 아니다 — 그 뒤에 보고 없이 죽으면 고아로 잡아야 한다."""
+    out = set()
+    for m in msgs:
+        mt = m.get("type")
+        if mt == "worker_done" or (mt == "escalation" and (status.errored(m) or "ended its turn" in str(m.get("body") or ""))):
+            out.add(kitlib.msg_payload(m).get("dispatchId"))
+    return out
+
+
+def _msg_epoch(m):
+    try:
+        v = float(m.get("createdAt") or 0)
+    except (TypeError, ValueError):
+        return 0.0
+    return v / 1000 if v > 1e11 else v
 
 
 def _handled_dids(repo):
@@ -279,7 +328,7 @@ def _reconcile(repo, cfg, wr, msgs, st, seen, dry, log):
         return [], False
     by_did = {w.get("dispatchId"): w for w in ws if w.get("dispatchId")}
     live_dids = {d for d, w in by_did.items() if str(w.get("state")) not in kitlib.SETTLED_WORKER_STATES}
-    done_dids = {kitlib.msg_payload(m).get("dispatchId") for m in msgs if m.get("type") in ("worker_done", "escalation")} | _handled_dids(repo)
+    done_dids = _reported_dids(msgs) | _handled_dids(repo)
     switched = routing.read_switches(repo)
     _, tasks = kitlib.all_tasks(repo, cfg)
     rows = routing.read_dispatch(repo, set(tasks))
@@ -292,14 +341,14 @@ def _reconcile(repo, cfg, wr, msgs, st, seen, dry, log):
         if tst not in ("running", "review") or t.get("hold") or str(t.get("layer")) == "L1" or kitlib.is_gate(t, cfg):
             continue
         trows = [r for r in rows if r["kit_id"] == tid]
-        if not trows or any(r["did"] in live_dids for r in trows):
-            continue
         want_modes = ("review",) if tst == "review" else ("new", "retry", "handoff")
         mrows = [r for r in trows if r["mode"] in want_modes]
         if not mrows:
             continue
-        last_r = mrows[-1]
+        last_r = mrows[-1]                 # 최신 시도만 본다: 예전 시도가 아직 살아 있어도 최신 시도가 보고 없이 죽었으면 고아다
         did = last_r["did"]
+        if did in live_dids:
+            continue
         w = by_did.get(did)
         if not w or str(w.get("state")) not in kitlib.SETTLED_WORKER_STATES or did in done_dids or did in switched:
             cands.pop(did, None)
@@ -308,8 +357,7 @@ def _reconcile(repo, cfg, wr, msgs, st, seen, dry, log):
             rechecked_inbox = True
             mb2 = orca(["orchestration", "inbox", "--terminal", f"run:{wr}", "--limit", "100", "--full"])
             if mb2.get("ok"):
-                done_dids |= {kitlib.msg_payload(m).get("dispatchId") for m in ((mb2.get("result") or {}).get("messages") or [])
-                              if m.get("type") in ("worker_done", "escalation")} | _handled_dids(repo)
+                done_dids |= _reported_dids((mb2.get("result") or {}).get("messages") or []) | _handled_dids(repo)
             if did in done_dids:
                 cands.pop(did, None)
                 continue
@@ -351,6 +399,19 @@ def _reconcile(repo, cfg, wr, msgs, st, seen, dry, log):
                     seen.add(wkey)
                     items.append(f"내장 점검 멈춤 감지 — {wln}")
     return items, acted
+
+
+def _launch_reason(out, tid, batch):
+    """launch.sh 출력에서 그 작업 구간(`[ID]` 머리 줄부터 다음 머리 줄 전)의 마지막 줄. 구간이 없으면 전체의 마지막 줄."""
+    lines, sec, cur = out.splitlines(), [], None
+    for ln in lines:
+        s_ = ln.strip()
+        if s_.startswith("[") and s_.endswith("]") and s_[1:-1] in batch:
+            cur = s_[1:-1]
+            continue
+        if cur == tid and s_:
+            sec.append(s_)
+    return ((sec or [x for x in lines if x.strip()] or ["?"])[-1])[:300]
 
 
 RUNTIME_STATE = ("orchestration/state/drive.json", "orchestration/state/drive")
@@ -419,8 +480,14 @@ def tick(repo, cfg, dry=False, log=print):
     dc = lambda k, d: kitlib.cfg_get(cfg, f"drive.{k}", d)  # noqa: E731
     wr = kitlib.cfg_get(cfg, "orca.work_run", "")
     mr = kitlib.cfg_get(cfg, "orca.master_run", "")
+    try:   # 0.16 전(last_watch 칸이 없던) 상태 파일인가
+        pre16 = "last_watch" not in json.loads(state_path(repo).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        pre16 = False
     st = read_state(repo)
     seen, acted = set(st["seen"]), False
+    if "msg_since" not in st:   # 0.16부터 status·reply 등도 안건이 된다. 그 전부터 돌던 상태면 이전 메일은 지난 일로 본다(업그레이드 직후 재생 방지)
+        st["msg_since"] = time.time() if pre16 else 0
     lim = str(int(dc("inbox_limit", 500) or 500))
     mb = orca(["orchestration", "inbox", "--terminal", f"run:{wr}", "--limit", lim, "--full"])
     msgs = (mb.get("result") or {}).get("messages") or [] if mb.get("ok") else []
@@ -487,6 +554,9 @@ def tick(repo, cfg, dry=False, log=print):
             seen.add(mid)
             continue
         subj = str(m.get("subject") or "")
+        if mtype in ("status", "reply", "decision_gate", "handoff") and 0 < _msg_epoch(m) < float(st.get("msg_since") or 0):
+            seen.add(mid)
+            continue
         if mtype == "status" and subj.startswith("예약 점검:"):
             if st["active"]:
                 continue   # 판단 세션이 끝난 뒤 quota_switch 실행
@@ -548,7 +618,7 @@ def tick(repo, cfg, dry=False, log=print):
                     kitlib.log_event(repo, "drive:launch", tid)
                     busy, acted = busy + 1, True
                 else:
-                    why = (o.splitlines() or ["?"])[-1][:300]
+                    why = _launch_reason(o, tid, ready_batch)
                     key = f"launch:{tid}:{why}"
                     if key not in seen:          # 같은 이유로 막힌 투입은 한 번만 판단에 올린다
                         seen.add(key)

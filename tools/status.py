@@ -602,8 +602,10 @@ def scope_flags(repo, cfg, tasks, n=None):
             if f["score"] >= 0.7:   # pass·minor에서 끊긴다
                 break
             tail.append(f)
-        csets = [{x.strip() for x in f["category"].split(",") if x.strip()} for f in tail[:n]]
-        common = set.intersection(*csets) if len(tail) >= n and all(csets) else set()
+        # 워커 실패·거절로 advance가 남긴 계열 없는 fail은 검토 판정이 아니다 — 같은 계열 연속 차단 판정에서 건너뛴다
+        blocks = [f for f in tail if not (f["score"] <= 0.0 and not f["category"] and "실패/거절" in f["note"])]
+        csets = [{x.strip() for x in f["category"].split(",") if x.strip()} for f in blocks[:n]]
+        common = set.intersection(*csets) if len(blocks) >= n and all(csets) else set()
         if common:
             out.append((tid, "범위 결정 필요", len(tail), sorted(common)[0]))
         elif len(tail) >= n + 1:

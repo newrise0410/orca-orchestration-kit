@@ -74,12 +74,12 @@ def _context_series(kind: str, path: str, since: float = 0) -> list[int]:
 
 
 def _git_task_commits(repo: Path, branch: str = "int/app") -> list[tuple[str, float, str]]:
-    """지정 브랜치의 작업 완료/병합 커밋 [(작업ID, epoch, 제목)]을 시간순으로 반환한다."""
+    """지정 브랜치의 작업 완료 커밋 [(작업ID, epoch, 제목)]을 시간순으로 반환한다.
+    완료 시각은 그 작업 ID가 나오는 **마지막** 커밋(수정·병합·관문 기록 포함)이다 — 첫 구현 커밋을 완료로 잡으면 병합·관문 시간이 빠진다."""
     p = subprocess.run(["git", "-C", str(repo), "log", "--reverse", "--format=%ct%x09%s", branch],
                        capture_output=True, text=True)
-    out = []
     rx = re.compile(r"(?:\[(T-\d{2})\]|Merge (?:branch ')?req/(T-\d{2}))")
-    seen = set()
+    last = {}
     for ln in (p.stdout or "").splitlines():
         ts_s, _, subj = ln.partition("\t")
         if not ts_s.isdigit():
@@ -87,10 +87,9 @@ def _git_task_commits(repo: Path, branch: str = "int/app") -> list[tuple[str, fl
         m = rx.search(subj)
         if m:
             tid = m.group(1) or m.group(2)
-            if tid not in seen:
-                seen.add(tid)
-                out.append((tid, float(ts_s), subj))
-    return out
+            if tid not in last or float(ts_s) >= last[tid][1]:
+                last[tid] = (tid, float(ts_s), subj)
+    return sorted(last.values(), key=lambda c: c[1])
 
 
 def analyze_arm_a(arm_a: Path, since: float, start_override: float | None = None, end_override: float | None = None) -> dict:
@@ -199,7 +198,10 @@ def analyze_arm_b(arm_b: Path, since: float, start_override: float | None = None
     commits = _git_task_commits(arm_b, "int/app")
     commit_epochs = [c[1] for c in commits]
     t0 = start_override or (min(dispatch_epochs) if dispatch_epochs else None)
-    t1 = end_override or (max(commit_epochs) if commit_epochs else None)
+    gate_epochs = [usage._local_ts(e.get("ts")) for e in events if e.get("kind") == "gate" and e.get("result") == "pass"]
+    gate_epochs = [x for x in gate_epochs if x]
+    # 종료 시각 = 마지막 작업 커밋과 마지막 관문 통과 기록 중 늦은 쪽(관문의 build·시험 시간 포함)
+    t1 = end_override or (max(commit_epochs + gate_epochs) if (commit_epochs or gate_epochs) else None)
     wall_sec = max(0.0, (t1 - t0)) if (t0 and t1) else None
 
     # 겹침 배수(병렬성)
@@ -289,7 +291,7 @@ def render_markdown(a: dict, b: dict) -> str:
         f"| **호출당 최대 문맥(Peak)** | {_fmt_tok(a['peak_ctx'])} (초반 {_fmt_tok(a['q1_ctx'])} → 후반 {_fmt_tok(a['q4_ctx'])}, {a['ctx_growth_x'] or '-'}× 팽창) | **워커 최대 {_fmt_tok(b['peak_worker_ctx'])}** (평균 {_fmt_tok(b['mean_worker_ctx'])}) | {ctx_ratio} |",
         f"| **측정 누적 토큰(호출 수)** | {_fmt_tok(a['total_tokens'])} ({a['calls']}호출) | **{_fmt_tok(b['total_tokens'])}** ({b['calls']}호출 · 조율 {b['coord_share_pct']}%){unm_note} | 조율 오버헤드 {_fmt_tok(b['coord_tokens'])} |",
         f"| **구독 부하 분산** | 단일 구독 100% ({', '.join(a['models']) or '?'}) | **다중 구독 자동 분산** ({subs_b}) | 단일 구독 한도 병목 해소 |",
-        f"| **자동 병합 · 판단 세션** | 수동/단일 브랜치 직렬 커밋 ({a['task_commits']}건) | **자동 관문 {b['auto_gates']}건 · merged {b['merged_tasks']}/{b['total_tasks']} · 판단 세션 {b['judges']}회 · 재시도 {b['retries']}회** | 무개입 자율 수렴 |",
+        f"| **자동 병합 · 판단 세션** | 수동/단일 브랜치 직렬 커밋 ({a['task_commits']}건) | **관문 통과 {b['auto_gates']}건(누가 돌렸는지는 구분하지 않음) · merged {b['merged_tasks']}/{b['total_tasks']} · 판단 세션 {b['judges']}회 · 재시도 {b['retries']}회** | 무개입 자율 수렴 |",
         "",
         "## 2. 숨은 채점 실패 항목 상세",
         f"- **Arm A 실패 ({len(ea['failures'])}건)**: " + (", ".join(f"`{x['id']}`({x['desc']})" for x in ea["failures"]) if ea["failures"] else "없음 (50/50 만점)"),
