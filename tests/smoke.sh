@@ -242,6 +242,13 @@ cat >> orchestration/tasks.yaml <<'YAML'
   status: todo
 YAML
 o=$($M route X-DOC 2>&1)
+check "설치 기본값: 구현 워커는 후보 묶음(opus·sol·terra·neon·grok) 안에서 effort high부터 · 묶음 밖은 제외 사유" bash -c 'grep -Eq "^\[X-DOC\] (claude-opus|codex-sol|codex-terra|agy-gemini-neon|grok) .*(· high|-high)" <<<"$0" && grep -q "routing.pool.work 밖" <<<"$0"' "$o"
+python3 - <<'PY'   # 아래 라우팅 시험은 제한 없는 후보로 본다
+import re
+p = "orchestration/models.yaml"; s = open(p, encoding="utf-8").read()
+s2 = re.sub(r"(?m)^  pool:\n    work: .*\n  min_effort:\n    work: .*\n", "", s); assert s2 != s; open(p, "w", encoding="utf-8").write(s2)
+PY
+o=$($M route X-DOC 2>&1)
 check "쉬운 작업은 저가 모델(cost 1)" bash -c 'grep -Eq "^\[X-DOC\] (claude-haiku|codex-luna|agy-gemini-carbon) " <<<"$0"' "$o"
 check "근거 출력(난이도·선택·다음 후보)" bash -c 'grep -q "난이도 근거" <<<"$0" && grep -q "다음 후보" <<<"$0"' "$o"
 check "validate_dag: 잘못된 difficulty 경고" bash -c "python3 $T/validate_dag.py 2>&1 | grep -q 'X-PIN: difficulty'"
