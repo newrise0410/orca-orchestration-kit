@@ -62,6 +62,12 @@ flow:
   auto_review: true            # 구현 '결과: 통과' → status review + 검토 투입(작업에 review: false면 병합 관문으로)
   auto_retry: true             # 검토 '판정: 차단 · 계열: X' → 실적 기록 + 보완 투입(같은 계열 연속이면 hold + 범위 결정)
   max_age_hours: 24            # 이보다 오래된 worker_done은 건너뛴다
+  auto_gate: false             # 검토 통과(또는 review: false 작업의 구현 통과) → 병합 관문(gate.py)까지 자동. L1 통합 세션이 병합을 맡는 모듈이 있으면 끈 채로 둔다
+  gate:                        # tools/gate.py <ID>: req → 통합 브랜치 병합·build·전체 시험·기록·반영을 한 번에(판단 없이 순서만)
+    timeout_s: 1500            # build·test·smoke 각각의 시간 제한
+    smoke_cmd: ""              # 있으면 전체 시험 뒤에 돈다
+    scope: warn                # 쓰기 범위 밖 변경: warn(기록에 적고 진행) | block(멈춤)
+    evidence: true             # 관문 기록(<증적 폴더>/<L1 ID>/merge_<ID>.md)을 통합 브랜치에 커밋
 
 # 멈춤 감시: status.py 정지 점검과 예약 점검(quota_watch.py install)이 쓴다
 watch:

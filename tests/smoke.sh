@@ -771,6 +771,78 @@ assert m["recovery"]["tasks"] >= 1 and "X-SW" in [k for k, v in m["per_task"].it
 ' "$o"
 o=$(python3 $T/metrics.py --since 3650d 2>&1)
 check "metrics: 표 — 처리 시간·겹침 배수·재작업·복구·자동 전이 절" bash -c 'for h in "## 처리 시간" "겹침 배수" "## 재작업" "## 복구" "## 자동 전이(advance)" "DESIGN-NOTES.md 13장"; do grep -qF "$h" <<<"$0" || exit 1; done' "$o"
+# 병합 관문(gate.py): req → 통합 브랜치 병합·build·시험·기록·반영을 한 번에, 실패면 통합 브랜치 그대로
+cp orchestration/kit.yaml "$W/kit.yaml.pre-gate"
+cat >> orchestration/tasks.yaml <<'YAML'
+- id: X-GT
+  title: 관문 시험 작업
+  layer: L2
+  module: api
+  branch: req/X-GT
+  base: int/api
+  deps: []
+  write_scope: [api/gt/]
+  acceptance: "api/gt/ 아래 기능을 만든다"
+  status: review
+- id: X-GC
+  title: 관문 충돌 작업
+  layer: L2
+  module: api
+  branch: req/X-GC
+  base: int/api
+  deps: []
+  write_scope: [api/gt/]
+  acceptance: "충돌"
+  status: review
+- id: X-GA
+  title: 관문 자동 전이 작업
+  layer: L2
+  module: api
+  branch: req/X-GA
+  base: int/api
+  deps: []
+  write_scope: [api/ga/]
+  acceptance: "api/ga/ 아래 기능을 만든다"
+  status: review
+YAML
+mk_req() {   # mk_req <브랜치> <경로> <내용> [범위 밖 경로] — int/api 위에 파일 하나를 더한 커밋(체크아웃을 건드리지 않는다)
+  local tmp; tmp=$(mktemp -d); git worktree add -q --detach "$tmp/w" int/api
+  ( cd "$tmp/w" && mkdir -p "$(dirname "$2")" && echo "$3" > "$2" && { [ -z "${4:-}" ] || { mkdir -p "$(dirname "$4")"; echo x > "$4"; }; } \
+    && git add -A && git commit -qm "[${1#req/}] 구현" && git branch -f "$1" HEAD ) >/dev/null
+  git worktree remove --force "$tmp/w"; rmdir "$tmp"
+}
+mk_req req/X-GT api/gt/a.txt one docs/outside.txt; mk_req req/X-GC api/gt/a.txt other; mk_req req/X-GA api/ga/a.txt one
+GT="python3 $T/gate.py --no-push"
+setcmd() { python3 - "$1" "$2" <<'PY'
+import re, sys
+p = "orchestration/kit.yaml"; s = open(p, encoding="utf-8").read()
+s = re.sub(r'(?m)^  build_cmd: .*$', "  build_cmd: " + repr(sys.argv[1]), s); s = re.sub(r'(?m)^  test_cmd: .*$', "  test_cmd: " + repr(sys.argv[2]), s)
+open(p, "w", encoding="utf-8").write(s)
+PY
+}
+setcmd 'test -f api/gt/a.txt' 'false'
+i0=$(git rev-parse int/api); cur=$(git branch --show-current)
+o=$($GT --dry-run X-GT 2>&1); check "gate --dry-run: 할 일만(범위 밖 변경 경고 포함)" bash -c 'grep -q "req/X-GT(.*→ int/api(" <<<"$0" && grep -q "범위 밖 변경 1개(경고): docs/outside.txt" <<<"$0" && test "$(git rev-parse int/api)" = "$1"' "$o" "$i0"
+o=$($GT X-GT 2>&1); rc=$?
+check "gate: 시험 실패 → rc 1 · 통합 브랜치·status 그대로 · 로그 경로 · 이력" bash -c 'test "$1" = 1 && grep -q "관문 실패(X-GT): test 실패(rc 1" <<<"$0" && test "$(git rev-parse int/api)" = "$2" && grep -A12 "id: X-GT" orchestration/tasks.yaml | grep -q "status: review" && grep -q "\"kind\": \"gate\", \"task\": \"X-GT\", \"result\": \"fail\"" orchestration/state/events.jsonl' "$o" "$rc" "$i0"
+setcmd 'test -f api/gt/a.txt' 'echo tests-ok'
+o=$($GT X-GT 2>&1); rc=$?
+check "gate: 통과 → [G] 병합 커밋 + 관문 기록 커밋이 int/api에 · status merged · 체크아웃 그대로" bash -c 'test "$1" = 0 && grep -q "^관문 통과(X-GT): req/X-GT → int/api .* build 통과.* test 통과" <<<"$0" && git log --format=%s -3 int/api | grep -q "^\[G\] Merge req/X-GT → int/api$" && git show int/api:docs/06_evidence/I-API/merge_X-GT.md | grep -q "범위 밖 변경(경고): docs/outside.txt" && grep -A12 "id: X-GT" orchestration/tasks.yaml | grep -q "status: merged" && test "$(git branch --show-current)" = "$2"' "$o" "$rc" "$cur"
+i1=$(git rev-parse int/api)
+o=$($GT X-GC 2>&1); rc=$?
+check "gate: 충돌 → rc 3 · 충돌 파일 · 통합 브랜치 그대로" bash -c 'test "$1" = 3 && grep -q "충돌 req/X-GC → int/api: api/gt/a.txt" <<<"$0" && test "$(git rev-parse int/api)" = "$2"' "$o" "$rc" "$i1"
+sed -i 's/^    scope: warn.*/    scope: block/' orchestration/kit.yaml; python3 $T/task_status.py X-GT review >/dev/null
+o=$($GT --force X-GT 2>&1); check "gate: 이미 포함된 브랜치는 status만 merged" has "$o" "이미 req/X-GT를 포함"
+o=$($GT I-API 2>&1); check "gate: L1·게이트 작업은 거부(rc 2)" has "$o" "병합 작업이 아니다"
+# advance + flow.auto_gate: 검토 통과 → 관문까지 자동
+printf 'X-GA-RV\ttask_ga\tctx_ga_rv\tx-ga-rv\t%s\tclaude\tclaude-opus-5-5\thigh\t\t\t\n' "$(date -d '-1 hour' '+%F %T')" >> orchestration/state/dispatch.tsv
+done_msg msg_g1 ctx_ga_rv "판정: 통과 · H 0 · M 0"
+o=$($AD $SW python3 $T/advance.py 2>&1)
+check "advance: auto_gate 꺼짐 → 검토 통과는 [판단](gate.py 안내)" bash -c 'grep -q "^\[판단\] X-GA: 검토 통과(실적 pass) → 병합 관문(tools/gate.py X-GA" <<<"$0" && grep -A12 "id: X-GA" orchestration/tasks.yaml | grep -q "status: review"' "$o"
+sed -i 's/^  auto_gate: false.*/  auto_gate: true/' orchestration/kit.yaml; sed -i 's/^  git_remote: .*/  git_remote: ""/' orchestration/kit.yaml
+o=$($AD $SW python3 $T/advance.py --message msg_g1 2>&1)
+check "advance: auto_gate 켬 → 검토 통과 → 병합 관문 통과 · merged까지 [자동]" bash -c 'grep -q "^\[자동\] X-GA: 검토 통과(실적 pass) → 병합 관문 통과 · status merged: req/X-GA → int/api" <<<"$0" && grep -A12 "id: X-GA" orchestration/tasks.yaml | grep -q "status: merged" && git log --format=%s -3 int/api | grep -q "Merge req/X-GA → int/api"' "$o"
+cp "$W/kit.yaml.pre-gate" orchestration/kit.yaml; rm -f "$W/sw/done.json"
 unset FAKE_SW_DID FAKE_SW_TITLE
 $M cooldown claude --min 1440 --reason 'Orca에서 꺼진 에이전트' >/dev/null   # 위에서 푼 쿨다운을 되돌린다(뒤 대시보드 시험이 쓴다)
 cp "$W/models.yaml.pre-sw" orchestration/models.yaml; cp "$W/kit.yaml.pre-sw" orchestration/kit.yaml

@@ -258,6 +258,10 @@ v0.4.1(10장)에서 snap 설치본은 작업 폴더 신뢰 확인 창에 막혔�
 - 시험 165/165(이전 157 + 8): 이메일 도메인(example.com·하위 도메인 통과, notexample.com 걸림), pre-push(설정 못 읽으면 막고 이유 출력, `KIT_HOOK_NO_CONFIG_OK=1`이면 통과), cleanup(둘째 쪽 워커 목록의 진행 중 디스패치로 보류, `--cursor` 호출), launch(JSON `result.task.id`로 Task ID — 출력 속 다른 `task_…` 문자열에 속지 않음, worker-start 실패면 `task-update --status failed --result cancelled`), 쓰기 잠금(두 스레드가 차례로, 잠금 파일은 .gitignore), quota_watch 안전장치(실행 기록에 completed가 있으면 `automations edit --disabled`와 매니저 알림, 사전 확인은 그래도 1).
 - 시험이 잡은 시험 결함: pre-push 시험이 상대 경로로 훅을 불러 `cd` 뒤 파일을 못 찾았고, '막는다' 시험은 그 오류(종료코드 2)로 잘못 통과하고 있었다. 절대 경로로 부르고 막은 이유 문구까지 확인한다.
 
+## 32. v0.13.0: 병합 관문 한 번에 (2026-11-29)
+- 스모크 216(관문 8건 추가): --dry-run 계획·범위 밖 변경 경고, 시험 실패 시 통합 브랜치·status 그대로, 통과 시 [G] 병합 커밋과 관문 기록 커밋·status merged·체크아웃 그대로, 충돌 rc 3, 이미 포함된 브랜치, L1 거부, advance의 auto_gate 꺼짐/켬.
+- 아직 현장·벤치에서 돌리지 않았다(원격 컨테이너 빌드·시험 명령으로는 미확인). 다음 벤치에서 확인한다.
+
 ## 31. v0.12.3: codex 세션 기록 위치 (2026-11-28)
 - 실데이터(벤치 B): Orca 안 세션의 `CODEX_HOME=…/codex-accounts/6185…/home`이고 그 sessions는 비어 있었다. codex 워커 9개(gpt-6.1-terra·gpt-6.2-sol)의 기록은 `~/.codex/sessions/2026/11/28/`에 있었다(session_meta.cwd = 워커 워크트리). 고친 뒤 B 토큰 25.3M → 48.4M(claude 매니저·워커 + codex 워커). 시험 208/208(시험은 KIT_CODEX_SESSIONS로 고정해 영향 없음).
 - 남은 것: antigravity(`~/.gemini/antigravity-cli/conversations/*.db`, protobuf)는 생성 횟수만 셀 수 있고 토큰은 못 읽는다.
