@@ -6,7 +6,7 @@
 적용 절차는 `skills/orca-orchestration-kit/references/upgrade.md`(적용 직전·끝에 매니저에게 알리고, 키트가 바꾼 경로만 커밋).
 아래는 매니저가 **한 번만 다시 익히면 되게** 묶음마다 바뀐 운영을 모은 것이다.
 
-## 다음 묶음: v0.8.4 → v0.13.0 (v0.8.5 · v0.9.0 · v0.9.1 · v0.10.0 · v0.10.1 · v0.11.0 · v0.12.0 · v0.12.1 · v0.12.2 · v0.12.3 · v0.13.0)
+## 다음 묶음: v0.8.4 → v0.14.0 (v0.8.5 · v0.9.0 · v0.9.1 · v0.10.0 · v0.10.1 · v0.11.0 · v0.12.0 · v0.12.1 · v0.12.2 · v0.12.3 · v0.13.0 · v0.14.0)
 
 ### 매니저가 새로 할 일
 1. **투입 전에 약속을 닫는다.** L1·L2 작업에 `guarantees`(보장하는 것)와 `out_of_scope`(범위 밖)를 적고 낸다. `validate_dag.py`가 빠진 작업과 '언제나·모든·완전히' 같은 열린 약속을 경고한다. 이미 돌고 있는 작업은 다음 차수(보완·이어받기)를 낼 때 적는다.
@@ -45,4 +45,5 @@
 - `python3 orchestration/tools/metrics.py --since 14d` — 처리 시간·겹침 배수·재작업 절이 나오면 된다
 - `orca automations runs --id <예약 ID>` — 설치 뒤 첫 실행이 `skipped_precheck`이고 예약이 켜져 있으면 된다(v0.12.2 전에는 첫 실행에 스스로 꺼졌다)
 - `python3 orchestration/tools/gate.py --dry-run <review 상태 작업>` — 병합 계획(브랜치·명령·기록 경로)이 나오면 된다. kit.yaml에 `flow.auto_gate`·`flow.gate` 키를 손으로 더한다(upgrade는 kit.yaml을 덮어쓰지 않는다). L1 통합 세션을 쓰는 동안은 `auto_gate: false`로 두고, L1 세션 없이 가는 모듈부터 켠다(v0.13.0)
-- 커밋: `[L0] orchestration kit v0.13.0 upgrade`(apply 출력의 경로만)
+- `python3 orchestration/tools/drive.py --dry-run` — 한 바퀴에 할 일(전이·투입·판단 세션에 넘길 것)이 나오면 된다. kit.yaml에 `drive:` 절을 손으로 더한다. **현장은 벤치에서 확인된 뒤에만 drive로 바꾼다** — 그 전에는 지금의 매니저 운영을 그대로 둔다(v0.14.0)
+- 커밋: `[L0] orchestration kit v0.14.0 upgrade`(apply 출력의 경로만)

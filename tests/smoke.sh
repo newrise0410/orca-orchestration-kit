@@ -843,6 +843,59 @@ sed -i 's/^  auto_gate: false.*/  auto_gate: true/' orchestration/kit.yaml; sed 
 o=$($AD $SW python3 $T/advance.py --message msg_g1 2>&1)
 check "advance: auto_gate 켬 → 검토 통과 → 병합 관문 통과 · merged까지 [자동]" bash -c 'grep -q "^\[자동\] X-GA: 검토 통과(실적 pass) → 병합 관문 통과 · status merged: req/X-GA → int/api" <<<"$0" && grep -A12 "id: X-GA" orchestration/tasks.yaml | grep -q "status: merged" && git log --format=%s -3 int/api | grep -q "Merge req/X-GA → int/api"' "$o"
 cp "$W/kit.yaml.pre-gate" orchestration/kit.yaml; rm -f "$W/sw/done.json"
+# 메일함 대기 루프(drive.py): 정해진 전이는 스크립트, [판단]·질문만 새 판단 세션 하나에
+cp orchestration/kit.yaml "$W/kit.yaml.pre-drive"
+cat >> orchestration/tasks.yaml <<'YAML'
+- id: X-DR
+  title: 루프 투입 시험 작업
+  layer: L2
+  module: api
+  branch: req/X-DR
+  base: int/api
+  deps: []
+  write_scope: [api/dr/]
+  acceptance: "api/dr/ 아래 기능을 만든다"
+  status: todo
+YAML
+o=$($AD $SW python3 $T/drive.py --dry-run 2>&1)
+check "drive --dry-run: running·review가 max_running 이상이면 투입하지 않음 · 상태 파일 없음" bash -c '! grep -q "X-DR: 투입" <<<"$0" && ! test -f orchestration/state/drive.json' "$o"
+sed -i 's/^  max_running: 4.*/  max_running: 99/' orchestration/kit.yaml
+o=$($AD $SW python3 $T/drive.py --dry-run 2>&1)
+check "drive --dry-run: 자리가 있으면 투입 가능한 작업(X-DR)을 투입" has "$o" "X-DR: 투입(dry-run)"
+sed -i 's/^  auto_launch: true.*/  auto_launch: false/' orchestration/kit.yaml
+add_msg() { python3 - "$W/sw/done.json" "$@" <<'PY'
+import json, os, sys
+p, mid, typ, did, body = sys.argv[1:6]
+ms = json.load(open(p)) if os.path.exists(p) else []
+ms.append({"id": mid, "type": typ, "handled": True, "createdAt": 0, "from": "term_w", "subject": "s-" + mid, "body": body, "payload": json.dumps({"dispatchId": did})})
+json.dump(ms, open(p, "w"), ensure_ascii=False)
+PY
+}
+done_msg msg_v1 ctx_nowhere2 "결과: 통과"; add_msg msg_q1 question ctx_ad1 "임계값을 설정으로 빼도 되나"
+o=$($AD $SW python3 $T/drive.py --once 2>&1)
+jd=$(python3 -c 'import json; print(json.load(open("orchestration/state/drive.json"))["active"])')
+check "drive: [판단] 줄과 워커 질문을 판단 세션 하나에(메인 체크아웃, 명세에 두 건)" bash -c 'grep -q "\[판단 세션\] 1번(ctx_u[0-9]*)에 2건" <<<"$0" && grep -q "dispatch.tsv에 없는 투입" orchestration/state/drive/judge-1.md && grep -q "메시지 msg_q1(question" orchestration/state/drive/judge-1.md && ! grep -q "{items}\|{n}\|{master_run}" orchestration/state/drive/judge-1.md && grep "worker-start" "$1/sw/calls.log" | tail -1 | grep -q -- "--worktree path:.* --agent claude"' "$o" "$W"
+add_msg msg_q2 question ctx_ad1 "두 번째 질문"
+o=$($AD $SW python3 $T/drive.py --once 2>&1)
+check "drive: 판단 세션이 도는 동안 온 일은 쌓아 둔다(둘째 세션을 띄우지 않음 · 커밋도 미룸)" bash -c '! grep -q "판단 세션\] 2번" <<<"$0" && python3 -c "import json; d=json.load(open(\"orchestration/state/drive.json\")); assert d[\"active\"] and len(d[\"pending\"]) == 1 and d[\"n\"] == 1" && ! git log -1 --format=%s | grep -q "^\[L0\] drive:"' "$o"
+python3 - "$W/sw/done.json" "$jd" <<'PY'
+import json, sys
+p, did = sys.argv[1:3]; ms = json.load(open(p))
+ms.append({"id": "msg_j1", "type": "worker_done", "handled": True, "createdAt": 0, "subject": "done", "body": "판단: 질문에 답했다", "payload": json.dumps({"dispatchId": did, "outcome": "succeeded"})})
+json.dump(ms, open(p, "w"), ensure_ascii=False)
+PY
+o=$($AD $SW python3 $T/drive.py --once 2>&1)
+check "drive: 판단 세션 보고를 받으면 닫고(advance는 그 보고를 건드리지 않음) 밀린 일로 다음 세션" bash -c 'grep -q "\[판단 세션 끝\] .*판단: 질문에 답했다" <<<"$0" && ! grep -q "dispatch.tsv에 없는" <<<"$0" && grep -q "\[판단 세션\] 2번(ctx_u[0-9]*)에 1건" <<<"$0" && grep -q "msg_q2" orchestration/state/drive/judge-2.md' "$o"
+jd2=$(python3 -c 'import json; print(json.load(open("orchestration/state/drive.json"))["active"])')
+python3 - "$W/sw/done.json" "$jd2" <<'PY'
+import json, sys
+p, did = sys.argv[1:3]; ms = json.load(open(p))
+ms.append({"id": "msg_j2", "type": "worker_done", "handled": True, "createdAt": 0, "subject": "done", "body": "판단: 답함", "payload": json.dumps({"dispatchId": did})})
+json.dump(ms, open(p, "w"), ensure_ascii=False)
+PY
+o=$($AD $SW python3 $T/drive.py --once 2>&1)
+check "drive: 할 일이 없으면 세션을 띄우지 않고 상태 변경을 [L0] drive: 로 커밋" bash -c '! grep -q "판단 세션\] 3번" <<<"$0" && git log -1 --format=%s | grep -q "^\[L0\] drive: " && test -z "$(git status --porcelain -- orchestration/tasks.yaml)"' "$o"
+cp "$W/kit.yaml.pre-drive" orchestration/kit.yaml; rm -f "$W/sw/done.json"
 unset FAKE_SW_DID FAKE_SW_TITLE
 $M cooldown claude --min 1440 --reason 'Orca에서 꺼진 에이전트' >/dev/null   # 위에서 푼 쿨다운을 되돌린다(뒤 대시보드 시험이 쓴다)
 cp "$W/models.yaml.pre-sw" orchestration/models.yaml; cp "$W/kit.yaml.pre-sw" orchestration/kit.yaml
