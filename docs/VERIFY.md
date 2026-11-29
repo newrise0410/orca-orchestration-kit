@@ -258,6 +258,12 @@ v0.4.1(10장)에서 snap 설치본은 작업 폴더 신뢰 확인 창에 막혔�
 - 시험 165/165(이전 157 + 8): 이메일 도메인(example.com·하위 도메인 통과, notexample.com 걸림), pre-push(설정 못 읽으면 막고 이유 출력, `KIT_HOOK_NO_CONFIG_OK=1`이면 통과), cleanup(둘째 쪽 워커 목록의 진행 중 디스패치로 보류, `--cursor` 호출), launch(JSON `result.task.id`로 Task ID — 출력 속 다른 `task_…` 문자열에 속지 않음, worker-start 실패면 `task-update --status failed --result cancelled`), 쓰기 잠금(두 스레드가 차례로, 잠금 파일은 .gitignore), quota_watch 안전장치(실행 기록에 completed가 있으면 `automations edit --disabled`와 매니저 알림, 사전 확인은 그래도 1).
 - 시험이 잡은 시험 결함: pre-push 시험이 상대 경로로 훅을 불러 `cd` 뒤 파일을 못 찾았고, '막는다' 시험은 그 오류(종료코드 2)로 잘못 통과하고 있었다. 절대 경로로 부르고 막은 이유 문구까지 확인한다.
 
+## 35. v0.16.1: v0.16.0 이중 검토 결함 수정 (2026-11-30)
+- v0.16.0 커밋을 Claude와 Codex(gpt-6-astra, 읽기 전용)가 따로 검토했다. 이번 판은 그중 운영에 해로운 다섯 가지만 고쳤다.
+- 시험 252/252(이전 244 + 8): 사유 없는 hold 거부·기존 보류 유지 / `gate --ready`가 검토 중·차단·보완 뒤·투입 기록 없음 작업을 제외하고 통과 기록이 있는 것만 병합 / 판단 세션 비정상 종료 시 안건 복구 → 두 번째 실패는 issues.md·마스터 / 메일 없는 succeeded는 정상 종료 / `judge.max_s` 시간 초과 해제 / 제한 안에서는 대기 / 추적 중이던 `state/drive*` 추적 해제(파일 유지·사용자 스테이징 보존·이후 커밋 제외).
+- 고치지 않고 남긴 것(다음 판 후보): 다중 `--review` 투입 요청은 마지막 ID만 status 반영, `_reconcile`이 과거 escalation·살아 있는 이전 시도 때문에 최신 고아를 놓침, 0.16부터 안건이 되는 `status`·`reply` 메일의 처리 여부·시각 미확인(업그레이드 직후 옛 메일 재생), 다중 관문에서 없는 ID가 종료 코드 0으로 제외됨, 워커 실패 `fail` 기록이 '같은 계열 연속 차단 → hold' 판정을 끊음, `in_scope` glob이 경로 glob과 다름, 일괄 투입 실패 원인 오귀속, `gate`·`status` 요청 의미 검증 부족, `unset_field`의 블록 스칼라, `models.py route` 미리보기의 live 미확인.
+- `benchmarks/ab_prove/`의 한계: `compare_ab.py`는 작업 ID가 처음 나온 커밋 시각을 완료 시각으로 잡아 병합·관문 시간이 빠지고, 사람이 돌린 `gate.py`도 자동 관문으로 센다. 숨은 50문항은 산출물만 채점한다. 따라서 `RESULTS.md`의 '관문 포함 시간'과 '무개입·자가 치유·선형 확장'은 이 도구들의 측정만으로는 뒷받침되지 않는다(재측정 전까지 참고값).
+
 ## 34. v0.16.0: 사전 충돌 정렬·정형 판단 액션·상태 재조정·반례 점검 및 10작업 실기동 A/B 검증 (2026-11-30)
 - 스모크 244/244: (1) `gate.py --plan [--json]` 및 다중 작업 정렬 병합(비겹침 → 같은 파일 깨끗한 3방향 병합 → 충돌 작은 변경 우선), (2) `task_status.py --hold/--unhold` 및 `drive.py` 정형 `requests.jsonl`(`status`·`hold`·`unhold`·`issue`·`extra`·`gate` 원자 반영 및 잘못된 `status` 거부), (3) `drive.py` `_reconcile` 무응답 종료 고아 감지 및 내장 주기 점검(`watch_s`, 빈 변수 `rm` 확인 창 자동 거절), (4) `validate_dag.py`·`render_spec.py`의 `out_of_scope` 누락·모호한 약속·판정 작업 반례(`counterexamples`) 누락 경고 및 명세 렌더링, (5) 앞선 코드 검토 결함 수정 포함 전수 통과.
 - 실제 Orca `1.4.277` 10작업 대칭 A/B 실기동(`benchmarks/ab_prove/`, EventLedger 10작업·숨은 채점 50문항):

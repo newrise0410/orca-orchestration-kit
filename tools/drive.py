@@ -57,7 +57,8 @@ def read_state(repo):
         st = json.loads(state_path(repo).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         st = {}
-    for k, v in (("seen", []), ("pending", []), ("judges", []), ("active", None), ("n", 0), ("done_sent", False), ("last_watch", 0)):
+    for k, v in (("seen", []), ("pending", []), ("judges", []), ("active", None), ("n", 0), ("done_sent", False), ("last_watch", 0),
+                 ("handed", []), ("active_since", 0), ("judge_retry", 0)):
         st.setdefault(k, v)
     return st
 
@@ -139,6 +140,10 @@ def _run_requests(repo, cfg, rq, st, dry, log):
             if not tid:
                 if not dry:
                     st["pending"].append(f"판단 세션 hold 요청에 task가 없다: {ln[:120]}")
+            elif "unhold" not in req and not reason:   # 사유 없는 hold는 해제로 처리하지 않는다(해제는 unhold로만)
+                log(f"보류 요청 거부(사유 없음): {ln[:120]}")
+                if not dry:
+                    st["pending"].append(f"판단 세션 hold 요청 거부({tid}): reason이 비었다 — 보류는 사유와 함께, 해제는 unhold로 적는다")
             elif dry:
                 log(f"[자동] 판단 세션 {'보류 설정' if reason else '보류 해제'}(dry-run): {tid}")
             else:
@@ -348,6 +353,67 @@ def _reconcile(repo, cfg, wr, msgs, st, seen, dry, log):
     return items, acted
 
 
+RUNTIME_STATE = ("orchestration/state/drive.json", "orchestration/state/drive")
+
+
+def _judge_end(repo, cfg, st, ok, why, dry, log):
+    """판단 세션을 닫는다. 비정상 종료(오류 중단·보고 없는 종료·시간 초과)면 넘겼던 안건을 한 번 되돌려 다음 세션에 다시 넘기고,
+    또 실패하면 마스터에 올리고 issues.md에 남긴 뒤 내려놓는다(같은 안건으로 무한 재시도하지 않는다)."""
+    did = st["active"]
+    handed = list(st.get("handed") or [])
+    st["active"], st["active_since"], st["handed"] = None, 0, []
+    if ok:
+        st["judge_retry"] = 0
+        return
+    if not handed:
+        return
+    if int(st.get("judge_retry") or 0) < 1:
+        st["judge_retry"] = int(st.get("judge_retry") or 0) + 1
+        st["pending"] = handed + [x for x in st["pending"] if x not in handed]
+        log(f"[판단 세션 안건 복구] {did}({why}): 넘겼던 {len(handed)}건을 다음 판단 세션에 다시 넘긴다")
+        return
+    st["judge_retry"] = 0
+    log(f"[판단 세션 안건 포기] {did}({why}): {len(handed)}건을 두 번 처리하지 못했다 → 마스터 보고·issues.md 기록")
+    if dry:
+        return
+    ip = routing.state_dir(repo) / "issues.md"
+    ip.parent.mkdir(parents=True, exist_ok=True)
+    with kitlib.locked(repo), open(ip, "a", encoding="utf-8") as f:
+        for x in handed:
+            f.write(f"- [{time.strftime('%Y-%m-%d %H:%M')} · drive] 판단 세션이 두 번 처리하지 못한 안건({why}): {' '.join(x.split())[:400]}\n")
+    mr = kitlib.cfg_get(cfg, "orca.master_run", "")
+    if mr:
+        _send_orca(f"run:{mr}", "escalation", "drive: 판단 세션이 안건을 두 번 처리하지 못함",
+                   f"{why}\n처리하지 못한 {len(handed)}건: " + " / ".join(x[:200] for x in handed))
+
+
+def _untrack_runtime(repo, log):
+    """예전 판(≤0.15)이 커밋해 둔 drive 런타임 상태(state/drive.json·state/drive/)를 한 번 추적 해제한다(작업 트리 파일은 그대로).
+    경로 지정 커밋(git commit -- <경로>)은 작업 트리에 있는 파일을 다시 담으므로, 임시 인덱스로 HEAD에서 그 경로만 뺀 커밋을 만든다."""
+    def g(*args, env=None):
+        return subprocess.run(["git", *args], cwd=str(repo), capture_output=True, text=True, env=env)
+    if not g("ls-files", "--", *RUNTIME_STATE).stdout.strip():
+        return False
+    head, gdir = g("rev-parse", "-q", "--verify", "HEAD").stdout.strip(), g("rev-parse", "--absolute-git-dir").stdout.strip()
+    if not head or not gdir:
+        return False
+    tmp = Path(gdir) / "orca-kit-untrack.index"
+    env = dict(os.environ, GIT_INDEX_FILE=str(tmp))
+    try:
+        if g("read-tree", head, env=env).returncode != 0 or g("rm", "-r", "-q", "--cached", "--ignore-unmatch", "--", *RUNTIME_STATE, env=env).returncode != 0:
+            return False
+        tree = g("write-tree", env=env).stdout.strip()
+        trailer = os.environ.get("KIT_TRAILER", "").strip()
+        new = g("commit-tree", tree, "-p", head, "-m", "[L0] drive: 런타임 상태(state/drive*) 추적 해제" + (f"\n\n{trailer}" if trailer else "")).stdout.strip() if tree else ""
+        if not new or g("update-ref", "-m", "drive: untrack runtime state", "HEAD", new, head).returncode != 0:
+            return False
+    finally:
+        tmp.unlink(missing_ok=True)
+    g("rm", "-r", "-q", "--cached", "--ignore-unmatch", "--", *RUNTIME_STATE)
+    log("[자동] drive 런타임 상태(state/drive.json·state/drive/) 추적 해제 커밋")
+    return True
+
+
 def tick(repo, cfg, dry=False, log=print):
     """한 바퀴. 반환: 'done'(모든 작업 merged, 남은 일 없음) | 'idle' | 'busy'."""
     dc = lambda k, d: kitlib.cfg_get(cfg, f"drive.{k}", d)  # noqa: E731
@@ -370,7 +436,7 @@ def tick(repo, cfg, dry=False, log=print):
         if m.get("type") == "worker_done":
             log(f"[판단 세션 끝] {did}: {first[0][:200] if first else ''}")
             if st["active"] == did:
-                st["active"] = None
+                _judge_end(repo, cfg, st, True, "", dry, log)
             if not dry:
                 kitlib.log_event(repo, "judge:done", "", did=did, text=first[0][:300] if first else "")
         elif m.get("type") in ("question", "escalation"):   # 판단 세션은 묻지 않는다 — 온 것은 마스터로 넘기고, 멈췄으면 active를 푼다
@@ -378,14 +444,28 @@ def tick(repo, cfg, dry=False, log=print):
                 _send_orca(f"run:{mr}", "escalation", f"판단 세션 {did}: {m.get('subject', '')}", str(m.get("body") or ""))
             if st["active"] == did and (status.errored(m) or "ended its turn" in str(m.get("body") or "")):
                 log(f"[판단 세션 중단] {did}: {m.get('subject', '')}")
-                st["active"] = None
+                _judge_end(repo, cfg, st, False, "오류 중단", dry, log)
     if st["active"] and wr and not dry:   # 메일 없이 stopped·abandoned·cancelled로 끝난 판단 세션도 풀어 교착을 막는다
         ws, werr = status.all_workers(wr)
         if not werr:
             jw = next((w for w in ws if w.get("dispatchId") == st["active"]), None)
             if jw and str(jw.get("state")) in kitlib.SETTLED_WORKER_STATES:
                 log(f"[판단 세션 종료 확인] {st['active']} ({jw.get('state')})")
-                st["active"] = None
+                # succeeded는 보고 메일만 늦은 정상 종료로 본다. 그 밖(failed·stopped·abandoned·cancelled)은 안건을 되돌린다
+                _judge_end(repo, cfg, st, str(jw.get("state")) == "succeeded", f"보고 없이 종료({jw.get('state')})", dry, log)
+    if st["active"]:   # 살아 있지만 멈춘 판단 세션(승인 창 대기 등)이 전이·투입·감시를 끝없이 막지 않게 시간 제한을 둔다
+        max_s = int(dc("judge.max_s", 1800) or 0)
+        if not st.get("active_since"):
+            st["active_since"] = time.time()
+        elif max_s > 0 and time.time() - float(st["active_since"]) > max_s:
+            jd, mins = st["active"], int((time.time() - float(st["active_since"])) / 60)
+            log(f"[판단 세션 시간 초과] {jd}: {mins}분째 끝나지 않음(drive.judge.max_s {max_s}초) → 기다리지 않고 진행한다")
+            if mr and not dry:
+                _send_orca(f"run:{mr}", "escalation", f"drive: 판단 세션 {jd} 시간 초과",
+                           f"{mins}분째 끝나지 않아 기다리지 않고 진행한다. 세션이 승인 창·질문에 멈춰 있으면 닫는다(메인 체크아웃에서 돌고 있다).")
+            if not dry:
+                kitlib.log_event(repo, "judge:timeout", "", did=jd, minutes=mins)
+            _judge_end(repo, cfg, st, False, f"시간 초과 {mins}분", dry, log)
     # 1-1) 판단 세션이 남긴 투입·전송 요청(워커는 Run에 워커를 띄울 수 없다 — 요청 파일에 적으면 여기서 낸다)
     rq = routing.state_dir(repo) / "drive" / "requests.jsonl"
     if rq.is_file() and not st["active"]:
@@ -496,6 +576,7 @@ def tick(repo, cfg, dry=False, log=print):
             did = (r.get("result") or {}).get("dispatchId")
             if r.get("ok") and did:
                 st["active"], st["pending"] = did, []
+                st["handed"], st["active_since"] = list(items), time.time()
                 st["judges"].append(did)
                 kitlib.log_event(repo, "judge:start", "", did=did, n=n, items=len(items))
                 log(f"[판단 세션] {n}번({did})에 {len(items)}건을 넘겼다")
@@ -513,12 +594,14 @@ def tick(repo, cfg, dry=False, log=print):
         write_state(repo, st)
     # 6) 상태 커밋(판단 세션이 도는 동안은 그 세션이 같이 커밋한다. drive 런타임 상태 파일은 절대 담지 않는다)
     if not dry and not st["active"] and dc("commit", True):
+        _untrack_runtime(repo, log)
         run(["git", "add", "--", "orchestration"], repo)
-        run(["git", "reset", "-q", "--", "orchestration/state/drive.json", "orchestration/state/drive"], repo)
+        run(["git", "reset", "-q", "--", *RUNTIME_STATE], repo)
         if run(["git", "diff", "--cached", "--quiet", "--", "orchestration"], repo)[0] != 0:
             head = "; ".join(ln.split("] ", 1)[1][:70] for ln in autos[:3]) or "상태 갱신"
             trailer = os.environ.get("KIT_TRAILER", "").strip()
-            run(["git", "commit", "-q", "-m", f"[L0] drive: {head}" + (f"\n\n{trailer}" if trailer else ""), "--", "orchestration"], repo)
+            run(["git", "commit", "-q", "-m", f"[L0] drive: {head}" + (f"\n\n{trailer}" if trailer else ""),
+                 "--", "orchestration", *[f":(exclude){x}" for x in RUNTIME_STATE]], repo)
     # 7) 끝났나
     _, tasks = kitlib.all_tasks(repo, cfg)
     live = [t for t in tasks.values() if not kitlib.is_gate(t, cfg) and str(t.get("layer")) != "L1"]

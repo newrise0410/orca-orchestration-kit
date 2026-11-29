@@ -1379,15 +1379,162 @@ grep -q ".반례·경계 시험. 항목도 보장 목록과 똑같이 시험 존
 grep -q "### 반례·경계 시험 (반드시 시험으로 입증)" orchestration/specs/X-CE.review.md
 '
 
+# 7-4) v0.16.1: 사유 없는 hold는 해제하지 않는다 · --ready는 검토 통과 기록이 있는 것만 · 판단 세션 안건 복구·시간 제한 · 추적 중인 drive 런타임 상태 해제
+ho=$(python3 - "$T" <<'PY'
+import json, sys
+sys.path.insert(0, sys.argv[1])
+import drive, kitlib, routing, task_status
+repo = kitlib.repo_root(None); cfg = kitlib.load_config(repo)
+tp = kitlib.tasks_path(repo, cfg)
+tp.write_text(task_status.set_field(tp.read_text(encoding="utf-8"), "X-PC2", "hold", json.dumps("기준 동기화 대기", ensure_ascii=False)), encoding="utf-8")
+rq = routing.state_dir(repo) / "drive" / "requests.jsonl"
+rq.write_text('{"hold": {"task": "X-PC2"}}\n{"hold": {"task": "X-PC2", "reason": ""}}\n', encoding="utf-8")
+st = {"pending": [], "n": 1}
+drive._run_requests(repo, cfg, rq, st, False, print)
+t = kitlib.all_tasks(repo, cfg)[1]["X-PC2"]
+assert t.get("hold") == "기준 동기화 대기", t
+assert sum("hold 요청 거부(X-PC2)" in x for x in st["pending"]) == 2, st["pending"]
+rq.write_text('{"unhold": "X-PC2"}\n', encoding="utf-8")
+drive._run_requests(repo, cfg, rq, st, False, print)
+assert not kitlib.all_tasks(repo, cfg)[1]["X-PC2"].get("hold")
+print("HOLD-OK")
+PY
+)
+check "drive requests.jsonl: 사유 없는 hold는 거부하고 기존 보류를 지우지 않는다(해제는 unhold로만)" bash -c 'grep -q "HOLD-OK" <<<"$0" && grep -q "보류 요청 거부(사유 없음)" <<<"$0"' "$ho"
+
+git checkout -q -b req/X-RD int/api && echo rd > api/rd.txt && git add api/rd.txt && git commit -qm "[X-RD] ready" && git checkout -q main
+cat >> orchestration/tasks.yaml <<'YAML'
+- {id: X-RD, title: 검토 통과 작업, layer: L2, module: api, branch: req/X-RD, base: int/api, deps: [], write_scope: [api/], acceptance: "r", guarantees: ["r"], out_of_scope: ["x"], status: review}
+- {id: X-RW, title: 검토 진행 중 작업, layer: L2, module: api, branch: req/X-RD, base: int/api, deps: [], write_scope: [api/], acceptance: "r", guarantees: ["r"], out_of_scope: ["x"], status: review}
+- {id: X-RB, title: 검토 차단 작업, layer: L2, module: api, branch: req/X-RD, base: int/api, deps: [], write_scope: [api/], acceptance: "r", guarantees: ["r"], out_of_scope: ["x"], status: review}
+- {id: X-RR, title: 통과 뒤 보완 투입 작업, layer: L2, module: api, branch: req/X-RD, base: int/api, deps: [], write_scope: [api/], acceptance: "r", guarantees: ["r"], out_of_scope: ["x"], status: review}
+YAML
+{
+printf 'X-RD-RV\ttask_rd\tctx_rd_rv\tx-rd-rv\t2026-11-29 11:00:00\tcodex\tgpt\thigh\t\t\t\n'
+printf 'X-RW-RV\ttask_rw\tctx_rw_rv\tx-rw-rv\t2026-11-29 11:00:00\tcodex\tgpt\thigh\t\t\t\n'
+printf 'X-RB-RV\ttask_rb\tctx_rb_rv\tx-rb-rv\t2026-11-29 11:00:00\tcodex\tgpt\thigh\t\t\t\n'
+printf 'X-RR-RV\ttask_rr\tctx_rr_rv\tx-rr-rv\t2026-11-29 11:00:00\tcodex\tgpt\thigh\t\t\t\n'
+printf 'X-RR retry-r1\ttask_rr2\tctx_rr_r1\tx-rr-r1\t2026-11-29 11:20:00\tclaude\tclaude-opus-5-5\thigh\t\t\t\n'
+} >> orchestration/state/dispatch.tsv
+cp orchestration/state/route_feedback.tsv "$W/v16-bak/route_feedback.tsv" 2>/dev/null || true
+{
+printf '2026-11-29 11:10:00\tX-RD\t1.0\t검토 통과\t\n'
+printf '2026-11-29 10:00:00\tX-RW\t1.0\t이전 차수 통과(마지막 검토 투입보다 앞)\t\n'
+printf '2026-11-29 11:10:00\tX-RB\t0.3\t검토 차단\t계약\n'
+printf '2026-11-29 11:10:00\tX-RR\t1.0\t검토 통과\t\n'
+} >> orchestration/state/route_feedback.tsv
+ro=$(python3 $T/gate.py --ready --no-push 2>&1)
+check "gate --ready: 검토 통과 기록이 있는 것만 병합(검토 중·차단·보완 뒤·투입 기록 없음은 이유와 함께 제외, status 그대로)" bash -c '
+grep -q "제외 X-RW: 검토 판정 기록 없음" <<<"$0" && grep -q "제외 X-RB: 마지막 검토 판정이 차단" <<<"$0" &&
+grep -q "제외 X-RR: 마지막 검토 뒤에 보완 투입이 있다" <<<"$0" && grep -q "제외 X-PC2: 검토 투입 기록 없음" <<<"$0" && ! grep -q "제외 X-RD" <<<"$0" &&
+python3 -c "import yaml; t={x[\"id\"]:x for x in yaml.safe_load(open(\"orchestration/tasks.yaml\"))[\"tasks\"]}; assert t[\"X-RD\"][\"status\"]==\"merged\", t[\"X-RD\"]; assert all(t[k][\"status\"]==\"review\" for k in (\"X-RW\",\"X-RB\",\"X-RR\",\"X-PC2\"))" &&
+git show int/api:api/rd.txt | grep -qx rd
+' "$ro"
+
+cat > "$W/fake-orca-v161.py" <<'PY'
+import json, os, sys
+a = " ".join(sys.argv[1:]); open(os.environ["FAKE_V16_LOG"], "a").write(a + "\n")
+def out(o): print(json.dumps(o)); sys.exit(0)
+if "worker-list" in a:
+    out({"ok": True, "result": {"workers": json.load(open(os.environ["FAKE_WORKERS"]))}})
+if "worker-start" in a:
+    out({"ok": True, "result": {"dispatchId": os.environ.get("FAKE_NEW_DID", "ctx_jn")}})
+if "inbox" in a:
+    out({"ok": True, "result": {"messages": []}})
+if "task-list" in a:
+    out({"ok": True, "result": {"tasks": []}})
+if a.startswith("worktree list"):
+    out({"ok": True, "result": {"worktrees": []}})
+out({"ok": True, "result": {}})
+PY
+printf '#!/bin/sh\nexec python3 %s "$@"\n' "$W/fake-orca-v161.py" > "$W/fake-orca-v161"; chmod +x "$W/fake-orca-v161"
+python3 - <<'PY'
+import yaml
+p = "orchestration/kit.yaml"; d = yaml.safe_load(open(p))
+d["drive"] = {"auto_launch": False, "reconcile": False, "watch_s": 0, "commit": False, "judge": {"max_s": 60}}
+yaml.safe_dump(d, open(p, "w"), allow_unicode=True, sort_keys=False)
+PY
+jstate() { python3 - "$@" <<'PY'
+import json, sys, time
+p = "orchestration/state/drive.json"; d = json.load(open(p))
+d.update(json.loads(sys.argv[1]))
+if d.get("active_since") == "now":
+    d["active_since"] = time.time()
+json.dump(d, open(p, "w"), ensure_ascii=False)
+PY
+}
+V161="env ORCA_CLI_COMMAND=$W/fake-orca-v161 FAKE_V16_LOG=$W/v161.log FAKE_WORKERS=$W/v161-workers.json"
+jstate '{"active": "ctx_j1", "judges": ["ctx_j1"], "handed": ["안건 A: X-ORP 고아 복구"], "pending": ["안건 B: 뒤에 쌓인 일"], "active_since": "now", "judge_retry": 0, "n": 5}'
+echo '[{"dispatchId": "ctx_j1", "state": "failed"}]' > "$W/v161-workers.json"
+jo1=$($V161 FAKE_NEW_DID=ctx_j2 python3 $T/drive.py --once 2>&1)
+check "drive: 판단 세션이 보고 없이 실패로 끝나면 넘겼던 안건을 되돌려 다음 세션에 다시 넘긴다" bash -c '
+grep -q "\[판단 세션 안건 복구\] ctx_j1(보고 없이 종료(failed)): 넘겼던 1건" <<<"$0" && grep -q "\[판단 세션\] 6번(ctx_j2)" <<<"$0" &&
+grep -q "안건 A: X-ORP 고아 복구" orchestration/state/drive/judge-6.md && grep -q "안건 B: 뒤에 쌓인 일" orchestration/state/drive/judge-6.md &&
+python3 -c "import json; d=json.load(open(\"orchestration/state/drive.json\")); assert d[\"active\"]==\"ctx_j2\" and d[\"judge_retry\"]==1 and any(\"안건 A\" in x for x in d[\"handed\"]) and d[\"active_since\"] > 0, d"
+' "$jo1"
+echo '[{"dispatchId": "ctx_j2", "state": "stopped"}]' > "$W/v161-workers.json"
+jo2=$($V161 FAKE_NEW_DID=ctx_j3 python3 $T/drive.py --once 2>&1)
+check "drive: 같은 안건이 두 번 처리되지 못하면 다시 넘기지 않고 issues.md·마스터로 올린다(무한 재시도 없음)" bash -c '
+grep -q "\[판단 세션 안건 포기\] ctx_j2" <<<"$0" && grep -q "판단 세션이 두 번 처리하지 못한 안건.*안건 A: X-ORP 고아 복구" orchestration/state/issues.md &&
+python3 -c "import json; d=json.load(open(\"orchestration/state/drive.json\")); assert not any(\"안건 A\" in x for x in d[\"pending\"] + d[\"handed\"]) and d[\"judge_retry\"]==0, d"
+' "$jo2"
+echo '[{"dispatchId": "ctx_j3", "state": "succeeded"}]' > "$W/v161-workers.json"
+jstate '{"active": "ctx_j3", "judges": ["ctx_j1", "ctx_j2", "ctx_j3"], "handed": ["안건 S: 정상 종료"], "pending": [], "active_since": "now", "judge_retry": 0}'
+jo3=$($V161 FAKE_NEW_DID=ctx_j4 python3 $T/drive.py --once 2>&1)
+check "drive: 보고 메일 없이 succeeded로 끝난 판단 세션은 정상 종료로 닫는다(안건을 되돌리지 않음)" bash -c '
+grep -q "\[판단 세션 종료 확인\] ctx_j3 (succeeded)" <<<"$0" && ! grep -q "안건 복구" <<<"$0" &&
+python3 -c "import json; d=json.load(open(\"orchestration/state/drive.json\")); assert not any(\"안건 S\" in x for x in d[\"pending\"] + d[\"handed\"]), d"
+' "$jo3"
+echo '[{"dispatchId": "ctx_j8", "state": "running"}]' > "$W/v161-workers.json"
+jstate '{"active": "ctx_j8", "judges": ["ctx_j8"], "handed": ["안건 T: 승인 창에 멈춘 세션의 일"], "pending": [], "active_since": 1000, "judge_retry": 0}'
+: > "$W/v161.log"
+jo4=$($V161 FAKE_NEW_DID=ctx_j9 python3 $T/drive.py --once 2>&1)
+check "drive: 살아 있지만 끝나지 않는 판단 세션은 judge.max_s 뒤 풀고(전이 재개) 안건을 다시 넘긴다" bash -c '
+grep -q "\[판단 세션 시간 초과\] ctx_j8" <<<"$0" && grep -q "\[판단 세션 안건 복구\] ctx_j8(시간 초과" <<<"$0" &&
+grep -q "orchestration inbox" "$1" && grep -l "안건 T: 승인 창에 멈춘 세션의 일" orchestration/state/drive/judge-*.md >/dev/null &&
+python3 -c "import json; d=json.load(open(\"orchestration/state/drive.json\")); assert d[\"active\"]==\"ctx_j9\", d"
+' "$jo4" "$W/v161.log"
+jstate '{"active": "ctx_j9", "handed": ["안건 U"], "pending": [], "active_since": "now", "judge_retry": 0}'
+echo '[{"dispatchId": "ctx_j9", "state": "running"}]' > "$W/v161-workers.json"
+jo5=$($V161 python3 $T/drive.py --once 2>&1)
+check "drive: 시간 제한 안의 판단 세션은 그대로 기다린다" bash -c '! grep -q "시간 초과\|안건 복구" <<<"$0" && python3 -c "import json; d=json.load(open(\"orchestration/state/drive.json\")); assert d[\"active\"]==\"ctx_j9\" and d[\"handed\"]==[\"안건 U\"], d"' "$jo5"
+
+# 예전 판이 커밋해 둔 drive 런타임 상태: 추적만 풀고(파일은 그대로) 다른 스테이징은 건드리지 않으며, 그 뒤 drive 커밋에 다시 담기지 않는다
+git add -f orchestration/state/drive.json orchestration/state/drive >/dev/null 2>&1 && git commit -qm "[L0] (old kit) tracked drive state" -- orchestration/state/drive.json orchestration/state/drive
+echo probe > v161-user-staged.txt && git add v161-user-staged.txt
+jstate '{"active": null, "handed": [], "pending": [], "active_since": 0}'
+python3 - <<'PY'
+import yaml
+p = "orchestration/kit.yaml"; d = yaml.safe_load(open(p))
+d["drive"]["commit"] = True
+yaml.safe_dump(d, open(p, "w"), allow_unicode=True, sort_keys=False)
+PY
+echo '[]' > "$W/v161-workers.json"
+jo6=$($V161 FAKE_NEW_DID=ctx_j10 python3 $T/drive.py --once 2>&1)
+jstate '{"n": 99}'
+echo "- 추적 해제 뒤 변경" >> orchestration/state/issues.md
+jo7=$($V161 FAKE_NEW_DID=ctx_j11 python3 $T/drive.py --once 2>&1)
+check "drive: 추적 중이던 state/drive*를 한 번 추적 해제(파일 유지·사용자 스테이징 보존)하고 이후 커밋에 다시 담지 않는다" bash -c '
+grep -q "런타임 상태(state/drive.json·state/drive/) 추적 해제 커밋" <<<"$0" && ! grep -q "추적 해제 커밋" <<<"$1" &&
+test -z "$(git ls-files -- orchestration/state/drive.json orchestration/state/drive)" && test -f orchestration/state/drive.json &&
+git log --format=%s -8 | grep -q "^\[L0\] drive: 런타임 상태(state/drive\*) 추적 해제" &&
+git diff --cached --name-only | grep -qx v161-user-staged.txt &&
+! git log -6 --name-only --format= | grep -q "v161-user-staged.txt" &&
+git log -1 --format=%s | grep -q "^\[L0\] drive: 상태 갱신" && ! git show --name-only --format= HEAD | grep -q "orchestration/state/drive" &&
+python3 -c "import json; assert json.load(open(\"orchestration/state/drive.json\"))[\"n\"] >= 99"
+' "$jo6" "$jo7"
+git reset -q -- v161-user-staged.txt; rm -f v161-user-staged.txt
+
 # v0.16 시험 뒤 원상 복구 (뒤 대시보드 시험이 이전 상태를 그대로 쓰게)
 cp "$W/v16-bak/kit.yaml" orchestration/kit.yaml
 cp "$W/v16-bak/tasks.yaml" orchestration/tasks.yaml
 cp "$W/v16-bak/dispatch.tsv" orchestration/state/dispatch.tsv
 cp "$W/v16-bak/issues.md" orchestration/state/issues.md
+if [ -f "$W/v16-bak/route_feedback.tsv" ]; then cp "$W/v16-bak/route_feedback.tsv" orchestration/state/route_feedback.tsv; fi
 if [ -f "$W/v16-bak/events.jsonl" ]; then cp "$W/v16-bak/events.jsonl" orchestration/state/events.jsonl; else rm -f orchestration/state/events.jsonl; fi
 rm -rf orchestration/state/drive orchestration/state/drive.json orchestration/specs/X-PC2.extra.md orchestration/specs/X-CE.md orchestration/specs/X-CE.review.md
 git branch -f int/api "$v16_api_base"
-git branch -D req/X-PA req/X-PB1 req/X-PB2 req/X-PC1 req/X-PC2 2>/dev/null || true
+git branch -D req/X-PA req/X-PB1 req/X-PB2 req/X-PC1 req/X-PC2 req/X-RD 2>/dev/null || true
 git add -A && git commit -qm "[L0] post-v16 restore" --allow-empty >/dev/null 2>&1 || true
 
 # 대시보드 개요: 상태 열 보드 · 웨이브 × 모듈 격자 · 구독 칩(쿨다운) · 투입한 작업의 모델 칩
