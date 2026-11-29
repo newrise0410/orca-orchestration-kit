@@ -234,12 +234,22 @@ def cmd_route(a):
     mode = "review" if a.review else ("retry" if a.retry else "new")
     disc = routing.discover(repo, catalog)
     rc = 0
+    live = None   # 진행 중 dispatch: 알아야 '지금 도는 시도'를 직전 실패로 어림하지 않는다(조회 못 하면 None)
+    wr = str(kitlib.cfg_get(cfg, "orca.work_run", "") or "")
+    if wr and not wr.startswith("<") and not os.environ.get("KIT_NO_ORCA"):
+        try:
+            import status
+            ws, werr = status.all_workers(wr)
+            if not werr:
+                live = {w.get("dispatchId") for w in ws if str(w.get("state")) not in kitlib.SETTLED_WORKER_STATES}
+        except Exception:
+            live = None
     for tid in a.ids:
         if tid not in tasks:
             print(f"알 수 없는 작업 {tid}", file=sys.stderr)
             rc = 1
             continue
-        dec = routing.route(repo, cfg, tid, tasks, mode, catalog=catalog, pol=pol, disc=disc)
+        dec = routing.route(repo, cfg, tid, tasks, mode, live_dids=live, catalog=catalog, pol=pol, disc=disc)
         if a.json:
             print(json.dumps({"id": tid, **dec}, ensure_ascii=False))
         else:

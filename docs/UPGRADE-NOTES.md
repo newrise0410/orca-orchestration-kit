@@ -6,7 +6,7 @@
 적용 절차는 `skills/orca-orchestration-kit/references/upgrade.md`(적용 직전·끝에 매니저에게 알리고, 키트가 바꾼 경로만 커밋).
 아래는 매니저가 **한 번만 다시 익히면 되게** 묶음마다 바뀐 운영을 모은 것이다.
 
-## 다음 묶음: v0.8.4 → v0.16.1 (v0.8.5 · v0.9.0 · v0.9.1 · v0.10.0 · v0.10.1 · v0.11.0 · v0.12.0 · v0.12.1 · v0.12.2 · v0.12.3 · v0.13.0 · v0.14.0 · v0.14.1 · v0.14.2 · v0.15.0 · v0.16.0 · v0.16.1)
+## 다음 묶음: v0.8.4 → v0.16.2 (v0.8.5 · v0.9.0 · v0.9.1 · v0.10.0 · v0.10.1 · v0.11.0 · v0.12.0 · v0.12.1 · v0.12.2 · v0.12.3 · v0.13.0 · v0.14.0 · v0.14.1 · v0.14.2 · v0.15.0 · v0.16.0 · v0.16.1 · v0.16.2)
 
 ### 매니저가 새로 할 일
 1. **투입 전에 약속과 반례를 닫는다.** L1·L2 작업에 `guarantees`(보장하는 것)와 `out_of_scope`(범위 밖)를 적고, 판정·차단·가림·폴트 작업은 정상 입력에서 오판하지 않는 조건을 `counterexamples`(또는 `guarantees`)에 적는다. `validate_dag.py`가 빠진 항목과 열린·모호한 약속('언제나', '적절히' 등)을 경고한다(v0.9.0 · v0.16.0). 이미 돌고 있는 작업은 다음 차수(보완·이어받기)를 낼 때 적는다.
@@ -50,4 +50,5 @@
 - `python3 orchestration/tools/gate.py --plan` — `review` 상태 작업들의 파일 겹침·3방향 병합 가능 여부와 추천 병합 순서가 나오면 된다. `drive.py`를 쓰는 프로젝트는 `drive.{reconcile: true, watch_s: 180}`이 기본값으로 켜져 무응답 종료 고아와 주기 한도·멈춤 점검을 함께 돈다(v0.16.0)
 - (v0.16.1) `drive.py`를 쓰던 프로젝트는 적용 뒤 첫 바퀴에 `[L0] drive: 런타임 상태(state/drive*) 추적 해제` 커밋이 한 번 생긴다(예전 판이 커밋해 둔 `orchestration/state/drive.json`·`state/drive/`를 추적에서만 뺀다. 파일은 남는다). `git ls-files orchestration/state/drive.json`이 비면 된다.
 - (v0.16.1) `gate.py --ready`는 검토 통과 기록(`route_feedback.tsv`의 pass·minor)이 있는 작업만 병합한다. 손으로 검토를 확인한 작업은 ID를 지정한다. 판단 세션은 `drive.judge.max_s`(기본 1800초, kit.yaml에 없으면 기본값)를 넘기면 풀리고 마스터에 알림이 간다 — 알림이 오면 멈춘 판단 세션 창을 닫는다.
-- 커밋: `[L0] orchestration kit v0.16.1 upgrade`(apply 출력의 경로만)
+- (v0.16.2) `write_scope`의 glob이 경로 glob으로 읽힌다: `*`는 한 폴더 안에서만, 하위 폴더까지는 `**`(예: `src/**/*.py`) 또는 폴더 경로(`src/`)로 적는다. `scope: block`을 쓰는 프로젝트는 `*`로 하위 폴더를 허용하던 항목이 있는지 한 번 본다. `gate.py`에 ID를 여러 개 줄 때 없는 ID·브랜치가 섞이면 종료 코드 2로 끝난다. `drive.py`를 0.15 이하에서 올리면 그 전에 온 `status`·`reply` 메일은 판단 안건으로 올라오지 않는다.
+- 커밋: `[L0] orchestration kit v0.16.2 upgrade`(apply 출력의 경로만)

@@ -100,6 +100,14 @@ def session_files(worktree, since=0):
     return out
 
 
+def _local_ts(s):
+    """'2026-11-26T01:02:03'(events.jsonl의 로컬 시각) → epoch. 모르면 0."""
+    try:
+        return time.mktime(time.strptime(str(s)[:19], "%Y-%m-%dT%H:%M:%S"))
+    except (ValueError, TypeError):
+        return 0
+
+
 def _ts(s):
     """'2026-11-26T01:02:03.456Z' → epoch(UTC). 모르면 0."""
     try:

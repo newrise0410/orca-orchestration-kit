@@ -20,11 +20,23 @@ def set_status(text, tid, status):
     return set_field(text, tid, "status", status)
 
 
+def _drop_block(lines, j, key_indent):
+    """lines[j]부터 key_indent보다 깊게 들여쓴 줄(블록 스칼라 `|`·`>` 본문, 중첩 값)을 지운다. 본문 사이 빈 줄도 같이."""
+    while j < len(lines):
+        k = j
+        while k < len(lines) and not lines[k].strip():
+            k += 1
+        if k < len(lines) and len(lines[k]) - len(lines[k].lstrip()) > key_indent:
+            del lines[j:k + 1]
+        else:
+            break
+
+
 def set_field(text, tid, key, value):
     """작업 tid의 key 값을 바꾸거나 넣는다(주석·서식 보존). status 말고 hold 같은 칸에도 쓴다(값은 YAML 그대로 들어간다)."""
     lines = text.split("\n")
     id_re = re.compile(r"^(\s*)-\s*(\{\s*)?id:\s*['\"]?" + re.escape(tid) + r"['\"]?\s*(,|$|\})")
-    kv = re.compile(r"(?<![\w-])" + re.escape(key) + r":\s*(\"[^\"]*\"|'[^']*'|[^,}#\s][^,}#]*?)?(?=\s*(,|\}|#|$))")
+    kv = re.compile(r"(?<![\w-])" + re.escape(key) + r":\s*(\"(?:[^\"\\]|\\.)*\"|'(?:[^']|'')*'|[^,}#\s][^,}#]*?)?(?=\s*(,|\}|#|$))")
     for i, ln in enumerate(lines):
         m = id_re.match(ln)
         if not m:
@@ -47,10 +59,12 @@ def set_field(text, tid, key, value):
             l2 = lines[j]
             if (re.match(r"^\s*-\s", l2) and len(l2) - len(l2.lstrip()) <= indent) or (l2.strip() and len(l2) - len(l2.lstrip()) <= indent):
                 break
-            sm = re.match(r"^(\s*)" + re.escape(key) + r":\s*(\"[^\"]*\"|'[^']*'|[^#\n]*?)(\s*#.*)?$", l2)
+            sm = re.match(r"^(\s*)" + re.escape(key) + r":\s*(\"(?:[^\"\\]|\\.)*\"|'(?:[^']|'')*'|[^#\n]*?)(\s*#.*)?$", l2)
             if sm:
                 t = sm.group(3)
                 tail = (" " + t.lstrip() if not t.startswith(" ") else t) if t else ""
+                if re.match(r"^[|>][+-]?\d*$", sm.group(2).strip()):   # 블록 스칼라였으면 본문도 걷어 낸다
+                    _drop_block(lines, j + 1, len(sm.group(1)))
                 lines[j] = f"{sm.group(1)}{key}: {value}{tail}"
                 return "\n".join(lines)
             j += 1
@@ -66,8 +80,8 @@ def unset_field(text, tid, key):
     """작업 tid에서 key 칸을 지운다(없으면 그대로). hold 해제 등에 쓴다."""
     lines = text.split("\n")
     id_re = re.compile(r"^(\s*)-\s*(\{\s*)?id:\s*['\"]?" + re.escape(tid) + r"['\"]?\s*(,|$|\})")
-    rm_after = re.compile(r",\s*" + re.escape(key) + r":\s*(\"[^\"]*\"|'[^']*'|[^,}#]*?)(?=\s*(,|\}|#|$))")
-    rm_head = re.compile(r"(?<![\w-])" + re.escape(key) + r":\s*(\"[^\"]*\"|'[^']*'|[^,}#]*?)\s*,\s*")
+    rm_after = re.compile(r",\s*" + re.escape(key) + r":\s*(\"(?:[^\"\\]|\\.)*\"|'(?:[^']|'')*'|[^,}#]*?)(?=\s*(,|\}|#|$))")
+    rm_head = re.compile(r"(?<![\w-])" + re.escape(key) + r":\s*(\"(?:[^\"\\]|\\.)*\"|'(?:[^']|'')*'|[^,}#]*?)\s*,\s*")
     for i, ln in enumerate(lines):
         m = id_re.match(ln)
         if not m:
@@ -92,7 +106,9 @@ def unset_field(text, tid, key):
             if (re.match(r"^\s*-\s", l2) and len(l2) - len(l2.lstrip()) <= indent) or (l2.strip() and len(l2) - len(l2.lstrip()) <= indent):
                 break
             if re.match(r"^\s*" + re.escape(key) + r":(\s|$|#)", l2):
+                key_indent = len(l2) - len(l2.lstrip())
                 del lines[j]
+                _drop_block(lines, j, key_indent)
                 return "\n".join(lines)
             j += 1
         return "\n".join(lines)
