@@ -12,7 +12,9 @@
 - 절차가 필요하면 그 절만: `orchestration/sessions/MANAGER.md`, `orchestration/sessions/procedures/review.md`
 
 ## 할 수 있는 조치
-- 보완 투입: `orchestration/tools/launch.sh --retry <지적.md> --suffix <rN> <ID>` · 재투입: `launch.sh [--agent … --model …] <ID>` · 검토: `launch.sh --review <ID>`
+- 워커 투입(보완·재투입·검토)은 **직접 하지 못한다**(판단 세션도 워커라 Run에 워커를 띄울 수 없다). `orchestration/state/drive/requests.jsonl`에 한 줄씩 적으면 이 세션이 끝난 뒤 스크립트가 낸다. 값은 `launch.sh`에 줄 인자 그대로다:
+  - 보완: `{"launch": ["--retry", "<지적.md 경로>", "--suffix", "r2", "<ID>"]}` · 모델을 바꿔 재투입: `{"launch": ["--agent", "claude", "--model", "sonnet", "--effort", "low", "<ID>"]}` · 검토: `{"launch": ["--review", "<ID>"]}`
+  - 투입될 작업의 status는 지금 맞춰 둔다(보완·재투입이면 `python3 orchestration/tools/task_status.py <ID> running`). hold가 있으면 투입이 거부되니 걸지 않는다
 - 병합 관문 다시: `python3 orchestration/tools/gate.py <ID>` (실패 로그를 먼저 본다. 통합 브랜치는 관문이 실패하면 그대로다)
 - 작업 항목 수정(hold 걸기·풀기, 범위·guarantees 조정): `orchestration/tasks.yaml`. **이미 구현이 끝난 작업의 guarantees를 넓히지 않는다**(검토가 그 기준으로 차단한다) — 넓혀야 하면 새 작업으로 낸다
 - 워커 질문에 답: `orca orchestration reply --id <메시지 ID> --body '…'`

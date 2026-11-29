@@ -95,6 +95,24 @@ def tick(repo, cfg, dry=False, log=print):
                   "--body", str(m.get("body") or "")[:1500]])
             if st["active"] == did and "ended its turn" in str(m.get("body") or ""):
                 st["active"] = None
+    # 1-1) 판단 세션이 남긴 투입 요청(워커는 Run에 워커를 띄울 수 없다 — 요청 파일에 적으면 여기서 낸다)
+    rq = routing.state_dir(repo) / "drive" / "requests.jsonl"
+    if rq.is_file() and not st["active"] and not dry:
+        reqs = [ln for ln in rq.read_text(encoding="utf-8").splitlines() if ln.strip()]
+        rq.unlink()
+        for ln in reqs:
+            try:
+                args = [str(x) for x in json.loads(ln)["launch"]]
+            except (ValueError, KeyError, TypeError):
+                log(f"투입 요청을 읽지 못했다: {ln[:120]}")
+                continue
+            rc, o = run([str(T / "launch.sh"), *args], repo)
+            last = (o.splitlines() or ["?"])[-1][:200]
+            log(f"[자동] 판단 세션 요청 투입: launch.sh {' '.join(args)} → {'됨' if rc == 0 else '실패: ' + last}")
+            kitlib.log_event(repo, "drive:request", args[-1] if args else "", args=args, rc=rc)
+            acted = True
+            if rc != 0:
+                st["pending"].append(f"판단 세션이 요청한 투입이 실패했다: launch.sh {' '.join(args)} → {last}")
     # 2) 정해진 전이
     rc, out = (0, "") if not wr else run([sys.executable, str(T / "advance.py")] + (["--dry-run"] if dry else []), repo)
     lines = [ln for ln in out.splitlines() if ln.startswith("[")]

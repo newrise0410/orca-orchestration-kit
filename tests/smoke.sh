@@ -895,6 +895,9 @@ json.dump(ms, open(p, "w"), ensure_ascii=False)
 PY
 o=$($AD $SW python3 $T/drive.py --once 2>&1)
 check "drive: 할 일이 없으면 세션을 띄우지 않고 상태 변경을 [L0] drive: 로 커밋" bash -c '! grep -q "판단 세션\] 3번" <<<"$0" && git log -1 --format=%s | grep -q "^\[L0\] drive: " && test -z "$(git status --porcelain -- orchestration/tasks.yaml)"' "$o"
+mkdir -p orchestration/state/drive; printf '{"launch": ["--dry-run", "--review", "X-AD"]}\nnot-json\n' > orchestration/state/drive/requests.jsonl
+o=$($AD $SW python3 $T/drive.py --once 2>&1)
+check "drive: 판단 세션이 남긴 투입 요청(requests.jsonl)을 launch.sh 인자 그대로 내고 파일을 비운다" bash -c 'grep -q "판단 세션 요청 투입: launch.sh --dry-run --review X-AD → 됨" <<<"$0" && grep -q "투입 요청을 읽지 못했다: not-json" <<<"$0" && ! test -f orchestration/state/drive/requests.jsonl' "$o"
 cp "$W/kit.yaml.pre-drive" orchestration/kit.yaml; rm -f "$W/sw/done.json"
 unset FAKE_SW_DID FAKE_SW_TITLE
 $M cooldown claude --min 1440 --reason 'Orca에서 꺼진 에이전트' >/dev/null   # 위에서 푼 쿨다운을 되돌린다(뒤 대시보드 시험이 쓴다)
