@@ -155,6 +155,15 @@ def main(argv=None):
     trailer = os.environ.get("KIT_TRAILER", "").strip()
     co = ("\n\n" + trailer) if trailer else ""
     with kitlib.locked(repo, "gate"):
+        # 잠금을 기다리는 동안 앞 관문이 통합 브랜치를 옮겼을 수 있다 — 잠금 안에서 다시 읽는다(벤치 C1: 두 관문이 겹쳐 rc 4)
+        if rem:
+            git(repo, "fetch", "-q", rem, check=False)
+        try:
+            s, d = tip(repo, rem, src), tip(repo, rem, dst)
+        except RuntimeError as e:
+            return stop(2, str(e))
+        if git(repo, "merge-base", "--is-ancestor", s, d, check=False).returncode == 0:
+            return finish(d, f"{dst}가 이미 {src}를 포함 → status merged")
         if not (wt / ".git").exists():
             git(repo, "worktree", "prune")
             git(repo, "worktree", "add", "-q", "--detach", str(wt), d)

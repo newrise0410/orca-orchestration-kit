@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """메일함 대기 루프: 상주 매니저 세션 없이 정해진 전이를 돌리고, 판단이 필요한 것만 짧은 새 세션에 넘긴다.
 
-  orchestration/tools/drive.py            # Orca 터미널(일반 셸)에서 띄워 둔다. 모든 작업이 merged면 끝난다
+  orchestration/tools/drive.py [--create-run]   # Orca 터미널(일반 셸)에서 띄워 둔다. 모든 작업이 merged면 끝난다
+                                                # (Run은 만든 터미널에 묶인다 — 다른 터미널에서 대신 만들 수 없다)
   orchestration/tools/drive.py --once     # 한 바퀴만(기다리지 않는다)
   orchestration/tools/drive.py --dry-run  # 한 바퀴, 무엇을 할지만
 
@@ -30,7 +31,11 @@ def orca(args, timeout=60):
     cli = os.environ.get("ORCA_CLI_COMMAND") or "orca"
     try:
         p = subprocess.run([cli, *args, "--json"], capture_output=True, text=True, timeout=timeout)
-        return json.loads((p.stdout or "{}").strip().splitlines()[-1] if p.stdout.strip() else "{}")
+        out = (p.stdout or "").strip()
+        try:
+            return json.loads(out or "{}")          # 여러 줄로 찍히는 JSON
+        except json.JSONDecodeError:
+            return json.loads(out.splitlines()[-1])  # 앞에 다른 줄이 섞인 경우 마지막 줄
     except (OSError, subprocess.TimeoutExpired, json.JSONDecodeError, IndexError) as e:
         return {"ok": False, "error": {"message": str(e)[:200]}}
 
@@ -201,6 +206,7 @@ def tick(repo, cfg, dry=False, log=print):
 def main(argv=None):
     ap = argparse.ArgumentParser(description="메일함 대기 루프(정해진 전이는 스크립트, 판단만 짧은 새 세션)")
     ap.add_argument("--once", action="store_true")
+    ap.add_argument("--create-run", dest="create_run", action="store_true", help="orca.work_run이 비어 있으면 이 터미널에 묶인 Run을 만든다")
     ap.add_argument("--dry-run", dest="dry_run", action="store_true")
     ap.add_argument("--repo"), ap.add_argument("--config")
     a = ap.parse_args(argv)
@@ -210,8 +216,20 @@ def main(argv=None):
     while True:
         cfg = kitlib.load_config(repo, a.config)
         wr = kitlib.cfg_get(cfg, "orca.work_run", "")
+        if not wr and a.create_run and not a.dry_run:   # 이 터미널에 묶인 작업 Run을 만들고 kit.yaml에 적는다
+            import re
+            r = orca(["orchestration", "run-create", "--objective", f"{kitlib.cfg_get(cfg, 'project.name', '')} 작업 Run(drive)"])
+            m = re.search(r"run_[0-9a-f]+", json.dumps(r))
+            kp = Path(a.config) if a.config else repo / kitlib.CONFIG_REL
+            txt = kp.read_text(encoding="utf-8")
+            if not (r.get("ok") and m and re.search(r'(?m)^  work_run: ""', txt)):
+                print(f"작업 Run을 만들지 못했다: {(r.get('error') or {}).get('message') or 'kit.yaml에 work_run: \"\" 줄이 없다'}", file=sys.stderr)
+                return 1
+            kp.write_text(re.sub(r'(?m)^  work_run: ""', f'  work_run: "{m.group(0)}"', txt, count=1), encoding="utf-8")
+            stamp(f"작업 Run {m.group(0)}을 만들어 kit.yaml에 적었다")
+            continue
         if not wr:
-            print("kit.yaml orca.work_run이 비어 있다(orca orchestration run-create 뒤 적는다)", file=sys.stderr)
+            print("kit.yaml orca.work_run이 비어 있다(--create-run을 주거나 orca orchestration run-create 뒤 적는다)", file=sys.stderr)
             return 1
         with kitlib.locked(repo, "drive"):
             r = tick(repo, cfg, dry=a.dry_run, log=stamp)
