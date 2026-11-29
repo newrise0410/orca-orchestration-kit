@@ -42,11 +42,15 @@ M_RX = re.compile(r"(?<![A-Za-z])M\s*[:：]?\s*(\d+)")
 
 
 def orca(args, timeout=60):
-    cli = os.environ.get("ORCA_CLI_COMMAND") or "orca"
+    cli = kitlib.orca_cli()
     try:
         p = subprocess.run([cli, *args, "--json"], capture_output=True, text=True, timeout=timeout)
-        return json.loads(p.stdout or "{}")
-    except (OSError, subprocess.TimeoutExpired, json.JSONDecodeError) as e:
+        out = (p.stdout or "").strip()
+        try:
+            return json.loads(out or "{}")
+        except json.JSONDecodeError:
+            return json.loads(out.splitlines()[-1])
+    except (OSError, subprocess.TimeoutExpired, json.JSONDecodeError, IndexError) as e:
         return {"ok": False, "error": {"message": str(e)[:200]}}
 
 
@@ -123,7 +127,17 @@ def main(argv=None):
         return 1
     flow = lambda k, d: kitlib.cfg_get(cfg, f"flow.{k}", d)  # noqa: E731
     max_age = float(flow("max_age_hours", 24) or 24) * 3600
-    mb = orca(["orchestration", "inbox", "--terminal", f"run:{wr}", "--limit", "100", "--full"])
+    lim = str(int(flow("inbox_limit", 500) or 500))
+    lock_ctx = kitlib.locked(repo, "advance")
+    lock_ctx.__enter__()
+    try:
+        return _run_advance(repo, cfg, wr, flow, max_age, lim, a)
+    finally:
+        lock_ctx.__exit__(None, None, None)
+
+
+def _run_advance(repo, cfg, wr, flow, max_age, lim, a):
+    mb = orca(["orchestration", "inbox", "--terminal", f"run:{wr}", "--limit", lim, "--full"])
     if not mb.get("ok"):
         print(f"메일함 조회 실패: {(mb.get('error') or {}).get('message')}", file=sys.stderr)
         return 1
@@ -154,10 +168,9 @@ def main(argv=None):
         if not a.dry_run and tag != "건너뜀":
             kitlib.log_event(repo, "advance:" + tag, tid, text=text, **ev)
 
-    def gate(tid, lead, **ev):
-        """flow.auto_gate면 병합 관문(gate.py)까지 돈다. 통과만 [자동], 나머지는 이유와 함께 [판단]."""
-        if not flow("auto_gate", False):
-            return False
+    pending_gates = []
+
+    def run_gate(tid, lead, **ev):
         rc, o = run_tool([sys.executable, str(T / "gate.py"), tid], a.dry_run)
         last = o.splitlines()[-1] if o else "?"
         first = next((ln for ln in o.splitlines() if ln.startswith("관문 ")), last)
@@ -165,6 +178,12 @@ def main(argv=None):
             note("자동", tid, f"{lead} → 병합 관문 통과 · status merged: {last.split(': ', 1)[-1]}" if not a.dry_run else f"{lead} → 병합 관문(gate.py)", **ev)
         else:
             note("판단", tid, f"{lead} → 병합 관문에서 멈춤(통합 브랜치는 그대로, rc {rc}) → 원인을 보고 보완·재실행(tools/gate.py {tid}): {first}", **ev)
+
+    def gate(tid, lead, **ev):
+        """flow.auto_gate면 병합 관문(gate.py) 대상에 넣는다(여러 개면 루프 끝에 비겹침 순으로 실행)."""
+        if not flow("auto_gate", False):
+            return False
+        pending_gates.append((tid, lead, ev))
         return True
 
     for m in sorted(msgs, key=lambda x: str(x.get("createdAt") or x.get("id"))):
@@ -211,7 +230,7 @@ def main(argv=None):
                 verdict = "major"
                 args = [sys.executable, str(T / "models.py"), "feedback", tid, verdict, "--note", f"advance: 검토 {r['title']} 차단 H {p['h'] if p['h'] is not None else '?'}"]
                 if cats:
-                    args += ["--category", cats[0]]
+                    args += ["--category", ",".join(cats)]
                 rc, o = run_tool(args, a.dry_run)
                 import status
                 flag = None
@@ -286,8 +305,18 @@ def main(argv=None):
         elif p["result"] == "부분":
             note("판단", tid, "부분 완료 → 보고의 남은 목록으로 다음 차수(<ID>a/b)를 낸다", message=mid, did=did)
         else:
+            if p["result"] == "실패" or str(p["outcome"] or "").lower() == "failed":
+                run_tool([sys.executable, str(T / "models.py"), "feedback", tid, "fail", "--note", f"advance: {r['title']} 실패/거절"], a.dry_run)
             note("판단", tid, f"구현 결과 {p['result'] or '형식 없음'}(outcome {p['outcome'] or '?'}) → 원인을 보고 보완·재투입·질문", message=mid, did=did)
         mark()
+    if pending_gates:
+        if len(pending_gates) > 1:
+            import gate as gate_mod
+            order = gate_mod.plan_order(repo, cfg, kitlib.all_tasks(repo, cfg)[1], [x[0] for x in pending_gates])["order"]
+            rank = {tid: idx for idx, tid in enumerate(order)}
+            pending_gates.sort(key=lambda x: rank.get(x[0], 999))
+        for tid_, lead_, ev_ in pending_gates:
+            run_gate(tid_, lead_, **ev_)
     if not a.dry_run:
         st["processed"] = sorted(done)[-1000:]
         st["last_run"] = now

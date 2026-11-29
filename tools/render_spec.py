@@ -169,16 +169,24 @@ def retry_section(t, notes_text, cfg):
 
 
 def promise_section(t, review=False):
-    """보장하는 것 / 범위 밖(tasks.yaml guarantees·out_of_scope). 검토는 이 목록 안에서만 차단한다."""
-    g, o = kitlib.as_list(t.get("guarantees")), kitlib.as_list(t.get("out_of_scope"))
-    if not g and not o:
+    """보장하는 것 / 범위 밖 / 반례·경계 시험(tasks.yaml guarantees·out_of_scope·counterexamples). 검토는 이 목록 안에서만 차단한다."""
+    g = kitlib.as_list(t.get("guarantees"))
+    o = kitlib.as_list(t.get("out_of_scope"))
+    ce = kitlib.as_list(t.get("counterexamples"))
+    if not g and not o and not ce:
         return ""
-    head = ("## 보장하는 것 / 범위 밖 (닫힌 목록)\n"
-            + ("머지를 막는 H는 **아래 '보장하는 것' 항목을 깨는 실행 반례**만이다. '범위 밖'이나 목록에 없는 약속의 반례는 "
-               "'범위 밖'으로 적고 차단 사유로 삼지 않는다(정보로 남긴다).\n" if review else
-               "이 작업이 지키는 약속은 아래 '보장하는 것'이 전부다. 항목마다 그것을 확인하는 시험을 두고, `worker_done`에 '항목 → 시험 이름'을 적는다. "
-               "'범위 밖'은 하지 않는다(필요해 보이면 `ask`).\n"))
-    return (head + ("\n### 보장하는 것\n" + "\n".join(f"- {x}" for x in g) + "\n" if g else "")
+    if review:
+        ce_note = " '반례·경계 시험' 항목도 보장 목록과 똑같이 시험 존재와 실행 통과를 확인한다." if ce else ""
+        body = ("머지를 막는 H는 **아래 '보장하는 것' 항목을 깨는 실행 반례**만이다." + ce_note + " '범위 밖'이나 목록에 없는 약속의 반례는 "
+                "'범위 밖'으로 적고 차단 사유로 삼지 않는다(정보로 남긴다).\n")
+    else:
+        body = ("이 작업이 지키는 약속은 아래 '보장하는 것'이 전부다. 항목마다 그것을 확인하는 시험을 두고, "
+                "판정·차단·가림·폴트 항목은 **정상 입력에서 오탐하지 않는 반례 시험**을 함께 둔 뒤 `worker_done`에 '항목 → 시험 이름'을 적는다. "
+                "'범위 밖'은 하지 않는다(필요해 보이면 `ask`).\n")
+    return ("## 보장하는 것 / 범위 밖 (닫힌 목록)\n"
+            + body
+            + ("\n### 보장하는 것\n" + "\n".join(f"- {x}" for x in g) + "\n" if g else "")
+            + ("\n### 반례·경계 시험 (반드시 시험으로 입증)\n" + "\n".join(f"- {x}" for x in ce) + "\n" if ce else "")
             + ("\n### 범위 밖\n" + "\n".join(f"- {x}" for x in o) + "\n" if o else ""))
 
 

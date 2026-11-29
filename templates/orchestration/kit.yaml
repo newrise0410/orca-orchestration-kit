@@ -72,9 +72,11 @@ flow:
 # 메일함 대기 루프(tools/drive.py): 상주 매니저 세션 없이 정해진 전이를 돌리고 판단만 짧은 새 세션에 넘긴다(DESIGN-NOTES 13.4)
 drive:
   auto_launch: true            # 투입 가능한 작업(선행 충족·hold 없음)을 스스로 투입
-  max_running: 4               # running·review 작업이 이만큼이면 더 투입하지 않는다
+  max_running: 4               # running·review(hold 제외) 작업이 이만큼이면 더 투입하지 않는다
   tick_s: 300                  # 메일이 없어도 이 초마다 한 바퀴
-  commit: true                 # orchestration/ 아래 상태 변경을 [L0] drive: … 로 커밋(판단 세션이 도는 동안은 그 세션이 한다)
+  reconcile: true              # 매 바퀴 Orca 워커 실제 상태와 tasks.yaml을 대조해 무응답 종료 고아를 복구 후보로 올린다
+  watch_s: 180                 # 내장 주기 감시 간격(초, 0이면 끔): 예약 실행 없이도 한도 정지·풀린 대기·필터 중단·빈 변수 rm·긴 명령을 점검
+  commit: true                 # orchestration/ 아래 상태 변경을 [L0] drive: … 로 커밋(판단 세션이 도는 동안은 미룬다)
   exit_when_done: true         # 모든 작업이 merged면 마스터에 알리고 끝낸다
   judge: {agent: "", model: "", effort: ""}   # 판단 세션. 비우면 orca.agent·그 에이전트의 기본 모델
 

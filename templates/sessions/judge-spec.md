@@ -11,19 +11,22 @@
 - 워커 보고·증적: `git show {{REF}}req/<ID>:docs/…/report.md`, 검토 보고서는 `orchestration/state/advance/`
 - 절차가 필요하면 그 절만: `orchestration/sessions/MANAGER.md`, `orchestration/sessions/procedures/review.md`
 
-## 할 수 있는 조치
-- 워커 투입(보완·재투입·검토)은 **직접 하지 못한다**(판단 세션도 워커라 Run에 워커를 띄울 수 없다). `orchestration/state/drive/requests.jsonl`에 한 줄씩 적으면 이 세션이 끝난 뒤 스크립트가 낸다. 값은 `launch.sh`에 줄 인자 그대로다:
-  - 보완: `{"launch": ["--retry", "<지적.md 경로>", "--suffix", "r2", "<ID>"]}` · 모델을 바꿔 재투입: `{"launch": ["--agent", "claude", "--model", "sonnet", "--effort", "low", "<ID>"]}` · 검토: `{"launch": ["--review", "<ID>"]}`
-  - 투입될 작업의 status는 지금 맞춰 둔다(보완·재투입이면 `python3 orchestration/tools/task_status.py <ID> running`). hold가 있으면 투입이 거부되니 걸지 않는다
-- 병합 관문 다시: `python3 orchestration/tools/gate.py <ID>` (실패 로그를 먼저 본다. 통합 브랜치는 관문이 실패하면 그대로다)
-- 작업 항목 수정(hold 걸기·풀기, 범위·guarantees 조정): `orchestration/tasks.yaml`. **이미 구현이 끝난 작업의 guarantees를 넓히지 않는다**(검토가 그 기준으로 차단한다) — 넓혀야 하면 새 작업으로 낸다
-- 워커 질문에 답: `orca orchestration reply --id <메시지 ID> --body '…'`
-- 범위 결정·승인이 필요한 것, 여기서 풀 수 없는 것: 작업에 hold를 걸고 `orca orchestration send --to run:{master_run} --type escalation --subject '<ID> 결정 필요' --body '<선택지와 권고>'`. 답을 기다리지 않는다(답이 오면 다음 판단 세션이 처리한다)
+## 할 수 있는 조치 (정형 액션 우선: `orchestration/state/drive/requests.jsonl`)
+상태 변경·투입·전송은 가급적 파일을 직접 편집하지 않고 `orchestration/state/drive/requests.jsonl`에 JSON 객체를 한 줄씩 적어 커널(`drive.py`)이 검증·반영·커밋하게 한다:
+- 워커 투입(판단 세션은 워커라 직접 띄울 수 없다):
+  - 보완: `{"launch": ["--retry", "<지적.md 경로>", "--suffix", "r2", "<ID>"]}` · 모델을 바꿔 재투입: `{"launch": ["--agent", "claude", "--model", "opus", "--effort", "high", "<ID>"]}` · 검토: `{"launch": ["--review", "<ID>"]}`
+  - 투입이 성공하면 커널이 status(`running`·`review`)를 저절로 맞춘다. `hold`가 있으면 먼저 `{"unhold": "<ID>"}` 줄을 앞에 둔다
+- 상태·보류·인계·이슈 기록(커널이 DAG 검증 뒤 반영):
+  - 상태 변경: `{"status": {"task": "<ID>", "value": "ready"}}` · 보류 설정: `{"hold": {"task": "<ID>", "reason": "<사유>"}}` · 보류 해제: `{"unhold": "<ID>"}`
+  - 운영 결정 기록: `{"issue": "<결정한 조치와 이유 한 줄>"}` (`state/issues.md`에 시각과 함께 추가됨) · 인계 메모: `{"extra": {"task": "<ID>", "text": "<인계 사항>"}}`
+- 병합 관문·한도 전환: `{"gate": "<ID>"}`(여러 개면 `["<ID1>", "<ID2>"]`, 비겹침 순 정렬) · `{"quota_switch": []}` (여러 후보의 충돌 여부는 `python3 orchestration/tools/gate.py --plan`으로 미리 볼 수 있다)
+- 새 작업 추가처럼 `tasks.yaml` 본문 편집이 꼭 필요할 때만 직접 고치고 `python3 orchestration/tools/validate_dag.py` 오류 0을 확인한다. **이미 구현이 끝난 작업의 guarantees를 넓히지 않는다**(검토가 그 기준으로 차단한다) — 넓혀야 하면 새 작업으로 낸다
+- 워커 질문에 답: `{"reply": {"id": "<메시지 ID>", "body": "…"}}` (또는 직접 `orca orchestration reply --id <메시지 ID> --body '…'`)
+- 범위 결정·승인이 필요한 것, 여기서 풀 수 없는 것: `{"hold": {"task": "<ID>", "reason": "마스터 결정 대기: …"}}`와 `{"send": {"to": "run:{master_run}", "type": "escalation", "subject": "<ID> 결정 필요", "body": "<선택지와 권고>"}}`를 적는다(`{master_run}`이 비어 있으면 `send`는 생략하고 `issue`로 남긴다). 답을 기다리지 않는다(마스터가 `run:{work_run}`에 답을 보내면 다음 판단 세션이 처리한다)
 
 ## 규칙
-- 한 일마다 가장 작은 조치 하나. 워커를 기다리지 않는다(투입했으면 끝 — 보고는 스크립트가 받는다). `orca orchestration ask`·`check`는 쓰지 않는다.
-- 결정과 이유를 `orchestration/state/issues.md` 끝에 한 줄씩 남긴다(다음 판단 세션이 읽는다).
-- 끝에 `orchestration/` 아래 바뀐 것을 모두 커밋한다: `git add orchestration && git commit -m "[L0] 판단 {n}: <요약>"` (스크립트가 쌓아 둔 상태 변경도 같이 들어간다).
+- 한 일마다 가장 작은 조치 하나. 워커를 기다리지 않는다(투입 요청했으면 끝 — 보고는 스크립트가 받는다). `orca orchestration ask`·`check`는 쓰지 않는다.
+- 모든 조치를 `requests.jsonl`로만 남겼다면 커밋할 필요가 없다(세션 종료 직후 `drive.py`가 반영하고 `[L0] drive:`로 커밋한다). `tasks.yaml` 등을 직접 고쳤을 때만 `state/drive*`를 빼고 커밋한다: `git add -- orchestration && git reset -q -- orchestration/state/drive.json orchestration/state/drive && git commit -m "[L0] 판단 {n}: <요약>"`.
 - 코드·증적·통합 브랜치는 직접 고치지 않는다.
 
 ## 종료

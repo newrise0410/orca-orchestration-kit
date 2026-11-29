@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
-"""tasks.yaml에서 작업 하나의 status를 바꾼다. 주석·서식을 그대로 둔다(줄 단위 수정).
+"""tasks.yaml에서 작업 하나의 status·hold 등을 바꾼다. 주석·서식을 그대로 둔다(줄 단위 수정).
 
-사용: python3 orchestration/tools/task_status.py <작업ID> <todo|ready|running|review|merged> [--tasks PATH]
+사용:
+  python3 orchestration/tools/task_status.py <작업ID> <todo|ready|running|review|merged> [--tasks PATH]
+  python3 orchestration/tools/task_status.py <작업ID> [status] --hold <사유> | --unhold
 블록형(- id: X ... status: todo)과 흐름형({id: X, ..., status: todo}) 둘 다 지원한다.
 """
 import argparse
+import json
 import re
 import sys
 from pathlib import Path
@@ -44,9 +47,10 @@ def set_field(text, tid, key, value):
             l2 = lines[j]
             if (re.match(r"^\s*-\s", l2) and len(l2) - len(l2.lstrip()) <= indent) or (l2.strip() and len(l2) - len(l2.lstrip()) <= indent):
                 break
-            sm = re.match(r"^(\s*)" + re.escape(key) + r":\s*\S*(.*)$", l2)
+            sm = re.match(r"^(\s*)" + re.escape(key) + r":\s*(\"[^\"]*\"|'[^']*'|[^#\n]*?)(\s*#.*)?$", l2)
             if sm:
-                tail = sm.group(2) if sm.group(2).strip().startswith("#") else ""
+                t = sm.group(3)
+                tail = (" " + t.lstrip() if not t.startswith(" ") else t) if t else ""
                 lines[j] = f"{sm.group(1)}{key}: {value}{tail}"
                 return "\n".join(lines)
             j += 1
@@ -58,18 +62,71 @@ def set_field(text, tid, key, value):
     raise SystemExit(f"작업 ID {tid}를 찾지 못했다")
 
 
+def unset_field(text, tid, key):
+    """작업 tid에서 key 칸을 지운다(없으면 그대로). hold 해제 등에 쓴다."""
+    lines = text.split("\n")
+    id_re = re.compile(r"^(\s*)-\s*(\{\s*)?id:\s*['\"]?" + re.escape(tid) + r"['\"]?\s*(,|$|\})")
+    rm_after = re.compile(r",\s*" + re.escape(key) + r":\s*(\"[^\"]*\"|'[^']*'|[^,}#]*?)(?=\s*(,|\}|#|$))")
+    rm_head = re.compile(r"(?<![\w-])" + re.escape(key) + r":\s*(\"[^\"]*\"|'[^']*'|[^,}#]*?)\s*,\s*")
+    for i, ln in enumerate(lines):
+        m = id_re.match(ln)
+        if not m:
+            continue
+        if m.group(2):
+            j = i
+            while j < len(lines):
+                if rm_after.search(lines[j]):
+                    lines[j] = rm_after.sub("", lines[j], count=1)
+                    return "\n".join(lines)
+                if rm_head.search(lines[j]):
+                    lines[j] = rm_head.sub("", lines[j], count=1)
+                    return "\n".join(lines)
+                if "}" in lines[j]:
+                    return "\n".join(lines)
+                j += 1
+            return "\n".join(lines)
+        indent = len(m.group(1))
+        j = i + 1
+        while j < len(lines):
+            l2 = lines[j]
+            if (re.match(r"^\s*-\s", l2) and len(l2) - len(l2.lstrip()) <= indent) or (l2.strip() and len(l2) - len(l2.lstrip()) <= indent):
+                break
+            if re.match(r"^\s*" + re.escape(key) + r":(\s|$|#)", l2):
+                del lines[j]
+                return "\n".join(lines)
+            j += 1
+        return "\n".join(lines)
+    raise SystemExit(f"작업 ID {tid}를 찾지 못했다")
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("id")
-    ap.add_argument("status", choices=kitlib.STATUSES)
+    ap.add_argument("status", nargs="?", choices=kitlib.STATUSES)
+    g = ap.add_mutually_exclusive_group()
+    g.add_argument("--hold", help="보류 사유 설정")
+    g.add_argument("--unhold", action="store_true", help="보류(hold) 해제")
     ap.add_argument("--tasks"), ap.add_argument("--repo"), ap.add_argument("--config")
     a = ap.parse_args(argv)
+    if not a.status and a.hold is None and not a.unhold:
+        ap.error("status 또는 --hold/--unhold 중 하나는 지정해야 한다")
     repo = kitlib.repo_root(a.repo)
     p = kitlib.tasks_path(repo, kitlib.load_config(repo, a.config), a.tasks)
     with kitlib.locked(repo):
-        p.write_text(set_status(p.read_text(encoding="utf-8"), a.id, a.status), encoding="utf-8")
-    kitlib.log_event(repo, "status", a.id, status=a.status)
-    print(f"{a.id}: status {a.status}")
+        txt = p.read_text(encoding="utf-8")
+        if a.status:
+            txt = set_status(txt, a.id, a.status)
+        if a.hold is not None:
+            txt = set_field(txt, a.id, "hold", json.dumps(a.hold, ensure_ascii=False)) if a.hold else unset_field(txt, a.id, "hold")
+        elif a.unhold:
+            txt = unset_field(txt, a.id, "hold")
+        p.write_text(txt, encoding="utf-8")
+    if a.status:
+        kitlib.log_event(repo, "status", a.id, status=a.status)
+    if a.hold is not None or a.unhold:
+        kitlib.log_event(repo, "hold" if a.hold else "unhold", a.id, hold=a.hold or "")
+    parts = ([f"status {a.status}"] if a.status else []) + ([f"hold {a.hold!r}"] if a.hold else (["unhold"] if (a.unhold or a.hold == "") else []))
+    print(f"{a.id}: {' · '.join(parts)}")
     return 0
 
 

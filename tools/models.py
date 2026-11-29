@@ -347,7 +347,7 @@ def cmd_feedback(a):
         return 1
     p = routing.state_dir(repo) / "route_feedback.tsv"
     p.parent.mkdir(parents=True, exist_ok=True)
-    with open(p, "a", encoding="utf-8") as f:
+    with kitlib.locked(repo), open(p, "a", encoding="utf-8") as f:
         f.write("\t".join([dt.datetime.now().strftime("%F %T"), a.id, str(VERDICT[a.verdict]), (a.note or "").replace("\t", " "),
                            (a.category or "").replace("\t", " ").strip()]) + "\n")
     kitlib.log_event(repo, "feedback", a.id, verdict=a.verdict, category=(a.category or "").strip(), note=a.note or "")

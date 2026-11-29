@@ -25,10 +25,13 @@ T = Path(__file__).resolve().parent
 sys.path.insert(0, str(T))
 import kitlib  # noqa: E402
 import routing  # noqa: E402
+import status  # noqa: E402
+import task_status  # noqa: E402
+import validate_dag  # noqa: E402
 
 
 def orca(args, timeout=60):
-    cli = os.environ.get("ORCA_CLI_COMMAND") or "orca"
+    cli = kitlib.orca_cli()
     try:
         p = subprocess.run([cli, *args, "--json"], capture_output=True, text=True, timeout=timeout)
         out = (p.stdout or "").strip()
@@ -54,9 +57,18 @@ def read_state(repo):
         st = json.loads(state_path(repo).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         st = {}
-    for k, v in (("seen", []), ("pending", []), ("judges", []), ("active", None), ("n", 0), ("done_sent", False)):
+    for k, v in (("seen", []), ("pending", []), ("judges", []), ("active", None), ("n", 0), ("done_sent", False), ("last_watch", 0)):
         st.setdefault(k, v)
     return st
+
+
+def _send_orca(to, mtype, subject, body):
+    """Orca 메시지 전송. 코디네이터 일반 셸은 활성 Dispatch가 없어 escalation이 거부되므로 status로 자동 강등한다."""
+    r = orca(["orchestration", "send", "--to", to, "--type", mtype, "--subject", subject[:120], "--body", body[:1500]])
+    if not r.get("ok") and mtype == "escalation" and "No active Dispatch" in str((r.get("error") or {}).get("message", "")):
+        subj = subject if subject.startswith("[") else f"[에스컬레이션] {subject}"
+        r = orca(["orchestration", "send", "--to", to, "--type", "status", "--subject", subj[:120], "--body", body[:1500]])
+    return r
 
 
 def write_state(repo, st):
@@ -66,6 +78,276 @@ def write_state(repo, st):
     p.write_text(json.dumps(st, ensure_ascii=False, indent=1), encoding="utf-8")
 
 
+REQ_KEYS = ("launch", "reply", "send", "quota_switch", "status", "hold", "unhold", "issue", "extra", "gate")
+
+
+def _edit_tasks_checked(repo, cfg, fn):
+    """커널 정책 검사: tasks.yaml 수정 결과가 validate_dag 오류 0일 때만 반영한다. (성공 여부, 오류 문자열)"""
+    tpath = kitlib.tasks_path(repo, cfg)
+    with kitlib.locked(repo):
+        old = tpath.read_text(encoding="utf-8")
+        try:
+            new = fn(old)
+        except SystemExit as e:
+            return False, str(e)
+        res = validate_dag.validate(new, cfg, kitlib.load_archive(repo, cfg))
+        if res["errors"]:
+            return False, "; ".join(res["errors"][:3])
+        tpath.write_text(new, encoding="utf-8")
+    return True, ""
+
+
+def _run_requests(repo, cfg, rq, st, dry, log):
+    """판단 세션이 남긴 정형 액션(requests.jsonl: status·hold·unhold·issue·extra·gate·launch·reply·send·quota_switch)을 커널이 검증해 반영한다."""
+    reqs = [ln for ln in rq.read_text(encoding="utf-8").splitlines() if ln.strip()]
+    acted = False
+    for ln in reqs:
+        try:
+            req = json.loads(ln)
+            if not isinstance(req, dict) or not any(k in req for k in REQ_KEYS):
+                raise ValueError("지원 키 없음")
+        except ValueError:
+            log(f"투입 요청을 읽지 못했다: {ln[:120]}")
+            if not dry:
+                st["pending"].append(f"판단 세션 요청 형식이 잘못됐다(JSON 객체로 다시 적는다): {ln[:160]}")
+            continue
+        if "status" in req:
+            sreq = req["status"] if isinstance(req["status"], dict) else {}
+            tid = str(sreq.get("task") or "").strip()
+            val = str(sreq.get("value") or sreq.get("to") or sreq.get("status") or "").strip().lower()
+            if not tid or val not in kitlib.STATUSES:
+                log(f"상태 변경 거부(허용되지 않은 값): {ln[:120]}")
+                if not dry:
+                    st["pending"].append(f"판단 세션 status 요청 거부({tid} → {val!r}, 허용: {', '.join(kitlib.STATUSES)})")
+            elif dry:
+                log(f"[자동] 판단 세션 상태 변경(dry-run): {tid} → {val}")
+            else:
+                ok, err = _edit_tasks_checked(repo, cfg, lambda txt: task_status.set_status(txt, tid, val))
+                if ok:
+                    log(f"[자동] 판단 세션 상태 변경: {tid} → {val}")
+                    kitlib.log_event(repo, "status", tid, status=val, source="judge")
+                    acted = True
+                else:
+                    st["pending"].append(f"판단 세션 status 반영 실패({tid}): {err}")
+        if "hold" in req or "unhold" in req:
+            if "unhold" in req:
+                tid = str(req["unhold"].get("task") if isinstance(req["unhold"], dict) else req["unhold"]).strip()
+                reason = ""
+            else:
+                hreq = req["hold"] if isinstance(req["hold"], dict) else {}
+                tid, reason = str(hreq.get("task") or "").strip(), str(hreq.get("reason") or "").strip()
+            if not tid:
+                if not dry:
+                    st["pending"].append(f"판단 세션 hold 요청에 task가 없다: {ln[:120]}")
+            elif dry:
+                log(f"[자동] 판단 세션 {'보류 설정' if reason else '보류 해제'}(dry-run): {tid}")
+            else:
+                fn = (lambda txt: task_status.set_field(txt, tid, "hold", json.dumps(reason, ensure_ascii=False))) if reason \
+                    else (lambda txt: task_status.unset_field(txt, tid, "hold"))
+                ok, err = _edit_tasks_checked(repo, cfg, fn)
+                if ok:
+                    log(f"[자동] 판단 세션 {'보류 설정' if reason else '보류 해제'}: {tid}" + (f" ({reason[:60]})" if reason else ""))
+                    kitlib.log_event(repo, "hold" if reason else "unhold", tid, hold=reason, source="judge")
+                    acted = True
+                else:
+                    st["pending"].append(f"판단 세션 hold 반영 실패({tid}): {err}")
+        if "issue" in req and str(req["issue"] or "").strip():
+            note_txt = " ".join(str(req["issue"]).splitlines()).strip()
+            if dry:
+                log(f"[자동] 판단 세션 이슈 기록(dry-run): {note_txt[:80]}")
+            else:
+                ip = routing.state_dir(repo) / "issues.md"
+                ip.parent.mkdir(parents=True, exist_ok=True)
+                with kitlib.locked(repo), open(ip, "a", encoding="utf-8") as f:
+                    f.write(f"- [{time.strftime('%Y-%m-%d %H:%M')} · 판단 {st['n']}] {note_txt}\n")
+                log(f"[자동] 판단 세션 이슈 기록: {note_txt[:80]}")
+                acted = True
+        if "extra" in req and isinstance(req["extra"], dict):
+            tid, etxt = str(req["extra"].get("task") or "").strip(), str(req["extra"].get("text") or "").strip()
+            if tid and etxt:
+                if dry:
+                    log(f"[자동] 판단 세션 인계 메모(dry-run): {tid}")
+                else:
+                    ep = Path(repo) / kitlib.cfg_get(cfg, "paths.specs", "orchestration/specs") / f"{tid}.extra.md"
+                    ep.parent.mkdir(parents=True, exist_ok=True)
+                    with open(ep, "a", encoding="utf-8") as f:
+                        f.write(("\n" if ep.is_file() and ep.stat().st_size else "") + etxt + "\n")
+                    log(f"[자동] 판단 세션 인계 메모: {ep.relative_to(repo)}")
+                    acted = True
+        if "gate" in req:
+            gids = [str(x) for x in req["gate"]] if isinstance(req["gate"], list) else ([str(req["gate"])] if req["gate"] else [])
+            if gids:
+                rc, o = run([sys.executable, str(T / "gate.py")] + (["--dry-run"] if dry else []) + gids, repo)
+                last = (o.splitlines() or ["?"])[-1][:200]
+                log(f"[자동] 판단 세션 요청 관문: gate.py {' '.join(gids)} → {'통과' if rc == 0 else '실패: ' + last}")
+                acted = acted or not dry
+                if rc != 0 and not dry:
+                    st["pending"].append(f"판단 세션이 요청한 병합 관문이 멈췄다(gate.py {' '.join(gids)}, rc {rc}): {last}")
+        if "launch" in req:
+            raw = req["launch"]
+            if not isinstance(raw, list) or not raw:
+                log(f"투입 요청을 읽지 못했다(launch는 인자 배열이어야 한다): {ln[:120]}")
+                if not dry:
+                    st["pending"].append(f"판단 세션 launch 요청은 문자열 배열이어야 한다: {ln[:160]}")
+                continue
+            args = [str(x) for x in raw]
+            if dry:
+                log(f"[자동] 판단 세션 요청 투입(dry-run): launch.sh {' '.join(args)}")
+                continue
+            tid = args[-1]
+            rmode = "review" if "--review" in args else ("retry" if "--retry" in args else ("handoff" if "--handoff" in args else "new"))
+            tpath = kitlib.tasks_path(repo, cfg)
+            _, cur_tasks = kitlib.all_tasks(repo, cfg)
+            ct = cur_tasks.get(tid)
+            # 실패·거절된 워커 뒤 새 투입(mode=new)을 요청할 때 status가 running이면 launch.py가 보류한다 → ready로 맞춰 내보낸다
+            if ct and rmode == "new" and "--force" not in args and "--dry-run" not in args \
+                    and str(ct.get("status", "")).lower() == "running" and not ct.get("hold") and not kitlib.open_deps(ct, cur_tasks):
+                with kitlib.locked(repo):
+                    tpath.write_text(task_status.set_status(tpath.read_text(encoding="utf-8"), tid, "ready"), encoding="utf-8")
+            rc, o = run([str(T / "launch.sh"), *args], repo)
+            if rc == 0 and ct and "--dry-run" not in args and rmode in ("retry", "review"):
+                want = "running" if rmode == "retry" else "review"
+                with kitlib.locked(repo):
+                    tpath.write_text(task_status.set_status(tpath.read_text(encoding="utf-8"), tid, want), encoding="utf-8")
+            last = (o.splitlines() or ["?"])[-1][:200]
+            log(f"[자동] 판단 세션 요청 투입: launch.sh {' '.join(args)} → {'됨' if rc == 0 else '실패: ' + last}")
+            kitlib.log_event(repo, "drive:request", tid, args=args, rc=rc)
+            acted = True
+            if rc != 0:
+                st["pending"].append(f"판단 세션이 요청한 투입이 실패했다: launch.sh {' '.join(args)} → {last}")
+        if "reply" in req and isinstance(req["reply"], dict):
+            rp = req["reply"]
+            if dry:
+                log(f"[자동] 판단 세션 요청 답장(dry-run): {rp.get('id', '?')}")
+                continue
+            r = orca(["orchestration", "reply", "--id", str(rp.get("id", "")), "--body", str(rp.get("body", ""))])
+            acted = True
+            if not r.get("ok"):
+                st["pending"].append(f"판단 세션 답장 실패({rp.get('id', '?')}): {(r.get('error') or {}).get('message', '?')}")
+        if "send" in req and isinstance(req["send"], dict):
+            sd = req["send"]
+            to = str(sd.get("to") or (f"run:{kitlib.cfg_get(cfg, 'orca.master_run', '')}" if kitlib.cfg_get(cfg, "orca.master_run", "") else ""))
+            if dry or not to:
+                log(f"[자동] 판단 세션 요청 전송({'dry-run' if dry else '수신처 없음'}): {to or '?'}")
+                continue
+            r = _send_orca(to, str(sd.get("type") or "escalation"), str(sd.get("subject") or "판단 세션 보고"), str(sd.get("body") or ""))
+            acted = True
+            if not r.get("ok"):
+                st["pending"].append(f"판단 세션 메시지 전송 실패({to}): {(r.get('error') or {}).get('message', '?')}")
+        if "quota_switch" in req:
+            qargs = [str(x) for x in (req["quota_switch"] if isinstance(req["quota_switch"], list) else [])]
+            rc, o = run([sys.executable, str(T / "quota_switch.py")] + (["--dry-run"] if dry else []) + qargs, repo)
+            last = (o.splitlines() or ["?"])[-1][:200]
+            log(f"[자동] 판단 세션 요청 한도 전환: {last}")
+            acted = acted or not dry
+            if rc != 0 and not dry:
+                st["pending"].append(f"판단 세션이 요청한 quota_switch 실패: {last}")
+    if not dry:
+        rq.unlink(missing_ok=True)
+    return acted
+
+
+def _handled_dids(repo):
+    evp = routing.state_dir(repo) / "events.jsonl"
+    if not evp.is_file():
+        return set()
+    out = set()
+    for ln in evp.read_text(encoding="utf-8").splitlines():
+        if '"did"' not in ln:
+            continue
+        try:
+            j = json.loads(ln)
+            if str(j.get("kind", "")).startswith("advance:") and j.get("did"):
+                out.add(str(j["did"]))
+        except ValueError:
+            pass
+    return out
+
+
+def _reconcile(repo, cfg, wr, msgs, st, seen, dry, log):
+    """상태 재조정(Symphony식 수렴 루프): 메일을 놓쳐도 Orca 실제 워커 상태 × tasks.yaml을 대조해 고아·한도·멈춤을 복구한다."""
+    dc = lambda k, d: kitlib.cfg_get(cfg, f"drive.{k}", d)  # noqa: E731
+    if not wr or not dc("reconcile", True):
+        return [], False
+    ws, werr = status.all_workers(wr)
+    if werr:
+        return [], False
+    by_did = {w.get("dispatchId"): w for w in ws if w.get("dispatchId")}
+    live_dids = {d for d, w in by_did.items() if str(w.get("state")) not in kitlib.SETTLED_WORKER_STATES}
+    done_dids = {kitlib.msg_payload(m).get("dispatchId") for m in msgs if m.get("type") in ("worker_done", "escalation")} | _handled_dids(repo)
+    switched = routing.read_switches(repo)
+    _, tasks = kitlib.all_tasks(repo, cfg)
+    rows = routing.read_dispatch(repo, set(tasks))
+    items, acted = [], False
+    # 1) 무응답 종료 고아(running·review인데 최신 워커가 보고·처리 기록 없이 끝난 상태)
+    rechecked_inbox = False
+    cands = st.setdefault("orphan_cand", {})
+    for tid, t in tasks.items():
+        tst = str(t.get("status", "")).lower()
+        if tst not in ("running", "review") or t.get("hold") or str(t.get("layer")) == "L1" or kitlib.is_gate(t, cfg):
+            continue
+        trows = [r for r in rows if r["kit_id"] == tid]
+        if not trows or any(r["did"] in live_dids for r in trows):
+            continue
+        want_modes = ("review",) if tst == "review" else ("new", "retry", "handoff")
+        mrows = [r for r in trows if r["mode"] in want_modes]
+        if not mrows:
+            continue
+        last_r = mrows[-1]
+        did = last_r["did"]
+        w = by_did.get(did)
+        if not w or str(w.get("state")) not in kitlib.SETTLED_WORKER_STATES or did in done_dids or did in switched:
+            cands.pop(did, None)
+            continue
+        if not rechecked_inbox:   # tick 시작과 worker-list 조회 사이에 도착한 worker_done 경합 제거
+            rechecked_inbox = True
+            mb2 = orca(["orchestration", "inbox", "--terminal", f"run:{wr}", "--limit", "100", "--full"])
+            if mb2.get("ok"):
+                done_dids |= {kitlib.msg_payload(m).get("dispatchId") for m in ((mb2.get("result") or {}).get("messages") or [])
+                              if m.get("type") in ("worker_done", "escalation")} | _handled_dids(repo)
+            if did in done_dids:
+                cands.pop(did, None)
+                continue
+        wstate = str(w.get("state"))
+        if wstate == "succeeded" and cands.get(did, 0) < 1:   # 정상 종료(succeeded) 직후 메일 지연은 1바퀴 유예
+            cands[did] = cands.get(did, 0) + 1
+            continue
+        cands.pop(did, None)
+        okey = f"orphan:{did}"
+        if okey not in seen:
+            seen.add(okey)
+            log(f"[재조정] {tid}: 워커 {did}({last_r['mode']})가 보고 없이 끝남({wstate})")
+            items.append(f"상태 재조정(고아 감지) {tid}: 워커 {did}({last_r['mode']})가 worker_done 없이 종료(state={wstate}) "
+                         "→ 브랜치 커밋·화면(worker-read) 확인 뒤 재투입·관문·보류 결정")
+    # 2) 내장 주기 감시(orca automations 예약 실행 없이도 watch_s초마다 한도·필터·빈 변수 rm·긴 명령 점검)
+    watch_s = int(dc("watch_s", 180) or 0)
+    now = time.time()
+    if not dry and watch_s > 0 and live_dids:
+        if not st.get("last_watch"):
+            st["last_watch"] = now
+        elif now - float(st["last_watch"]) >= watch_s:
+            st["last_watch"] = now
+            import quota_watch
+            stalls, due, wake, snap = quota_watch.pending(repo, cfg)
+            denied = quota_watch.auto_deny(repo, cfg, snap, st) if snap else []
+            for dmsg in denied:
+                log(f"[자동] 내장 점검: {dmsg}")
+                acted = True
+            if stalls or due:
+                qrc, qo = run([sys.executable, str(T / "quota_switch.py")], repo)
+                qlast = (qo.splitlines() or ["?"])[-1][:200]
+                log(f"[자동] 내장 점검 → quota_switch.py: {qlast}")
+                acted = True
+                if qrc != 0:
+                    items.append(f"내장 점검 한도·필터 전환 실패(rc {qrc}): {qlast}")
+            for sig, wln in wake:
+                wkey = f"watch:{sig}"
+                if wkey not in seen:
+                    seen.add(wkey)
+                    items.append(f"내장 점검 멈춤 감지 — {wln}")
+    return items, acted
+
+
 def tick(repo, cfg, dry=False, log=print):
     """한 바퀴. 반환: 'done'(모든 작업 merged, 남은 일 없음) | 'idle' | 'busy'."""
     dc = lambda k, d: kitlib.cfg_get(cfg, f"drive.{k}", d)  # noqa: E731
@@ -73,11 +355,12 @@ def tick(repo, cfg, dry=False, log=print):
     mr = kitlib.cfg_get(cfg, "orca.master_run", "")
     st = read_state(repo)
     seen, acted = set(st["seen"]), False
-    mb = orca(["orchestration", "inbox", "--terminal", f"run:{wr}", "--limit", "100", "--full"])
+    lim = str(int(dc("inbox_limit", 500) or 500))
+    mb = orca(["orchestration", "inbox", "--terminal", f"run:{wr}", "--limit", lim, "--full"])
     msgs = (mb.get("result") or {}).get("messages") or [] if mb.get("ok") else []
     if not mb.get("ok"):
         log(f"메일함 조회 실패: {(mb.get('error') or {}).get('message')}")
-    # 1) 판단 세션의 보고·질문
+    # 1) 판단 세션의 보고·질문·비정상 종료
     for m in msgs:
         mid, did = m.get("id"), kitlib.msg_payload(m).get("dispatchId")
         if mid in seen or did not in st["judges"]:
@@ -90,74 +373,106 @@ def tick(repo, cfg, dry=False, log=print):
                 st["active"] = None
             if not dry:
                 kitlib.log_event(repo, "judge:done", "", did=did, text=first[0][:300] if first else "")
-        elif m.get("type") in ("question", "escalation") and mr and not dry:   # 판단 세션은 묻지 않는다 — 온 것은 마스터로 넘긴다
-            orca(["orchestration", "send", "--to", f"run:{mr}", "--type", "escalation", "--subject", f"판단 세션 {did}: {m.get('subject', '')}"[:120],
-                  "--body", str(m.get("body") or "")[:1500]])
-            if st["active"] == did and "ended its turn" in str(m.get("body") or ""):
+        elif m.get("type") in ("question", "escalation"):   # 판단 세션은 묻지 않는다 — 온 것은 마스터로 넘기고, 멈췄으면 active를 푼다
+            if mr and not dry:
+                _send_orca(f"run:{mr}", "escalation", f"판단 세션 {did}: {m.get('subject', '')}", str(m.get("body") or ""))
+            if st["active"] == did and (status.errored(m) or "ended its turn" in str(m.get("body") or "")):
+                log(f"[판단 세션 중단] {did}: {m.get('subject', '')}")
                 st["active"] = None
-    # 1-1) 판단 세션이 남긴 투입 요청(워커는 Run에 워커를 띄울 수 없다 — 요청 파일에 적으면 여기서 낸다)
+    if st["active"] and wr and not dry:   # 메일 없이 stopped·abandoned·cancelled로 끝난 판단 세션도 풀어 교착을 막는다
+        ws, werr = status.all_workers(wr)
+        if not werr:
+            jw = next((w for w in ws if w.get("dispatchId") == st["active"]), None)
+            if jw and str(jw.get("state")) in kitlib.SETTLED_WORKER_STATES:
+                log(f"[판단 세션 종료 확인] {st['active']} ({jw.get('state')})")
+                st["active"] = None
+    # 1-1) 판단 세션이 남긴 투입·전송 요청(워커는 Run에 워커를 띄울 수 없다 — 요청 파일에 적으면 여기서 낸다)
     rq = routing.state_dir(repo) / "drive" / "requests.jsonl"
-    if rq.is_file() and not st["active"] and not dry:
-        reqs = [ln for ln in rq.read_text(encoding="utf-8").splitlines() if ln.strip()]
-        rq.unlink()
-        for ln in reqs:
-            try:
-                args = [str(x) for x in json.loads(ln)["launch"]]
-            except (ValueError, KeyError, TypeError):
-                log(f"투입 요청을 읽지 못했다: {ln[:120]}")
-                continue
-            rc, o = run([str(T / "launch.sh"), *args], repo)
-            last = (o.splitlines() or ["?"])[-1][:200]
-            log(f"[자동] 판단 세션 요청 투입: launch.sh {' '.join(args)} → {'됨' if rc == 0 else '실패: ' + last}")
-            kitlib.log_event(repo, "drive:request", args[-1] if args else "", args=args, rc=rc)
-            acted = True
-            if rc != 0:
-                st["pending"].append(f"판단 세션이 요청한 투입이 실패했다: launch.sh {' '.join(args)} → {last}")
-    # 2) 정해진 전이
-    rc, out = (0, "") if not wr else run([sys.executable, str(T / "advance.py")] + (["--dry-run"] if dry else []), repo)
+    if rq.is_file() and not st["active"]:
+        acted = _run_requests(repo, cfg, rq, st, dry, log) or acted
+    # 2) 정해진 전이 (판단 세션이 메인 체크아웃에서 도는 동안은 파일·인덱스 경합을 피하려고 끝난 뒤에 돈다)
+    rc, out = (0, "") if (not wr or st["active"]) else run([sys.executable, str(T / "advance.py")] + (["--dry-run"] if dry else []), repo)
     lines = [ln for ln in out.splitlines() if ln.startswith("[")]
     for ln in lines:
         log(ln)
     autos = [ln for ln in lines if ln.startswith("[자동]")]
     acted = acted or bool(autos)
     new_items = [ln[len("[판단] "):] for ln in lines if ln.startswith("[판단]")]
-    # 3) 워커 질문·escalation(판단 세션 것이 아닌)
+    # 3) 워커 질문·escalation·마스터 지시/답변(status·reply)·예약 점검(quota_watch)
     for m in msgs:
-        mid = m.get("id")
-        if mid in seen or m.get("type") not in ("question", "escalation"):
+        mid, mtype = m.get("id"), m.get("type")
+        if mid in seen or mtype not in ("question", "escalation", "status", "reply", "decision_gate", "handoff"):
+            continue
+        if kitlib.msg_payload(m).get("dispatchId") in st["judges"]:
+            seen.add(mid)
+            continue
+        subj = str(m.get("subject") or "")
+        if mtype == "status" and subj.startswith("예약 점검:"):
+            if st["active"]:
+                continue   # 판단 세션이 끝난 뒤 quota_switch 실행
+            seen.add(mid)
+            if any(k in subj for k in ("한도 정지", "필터 중단", "한도 풀림")):
+                qrc, qo = run([sys.executable, str(T / "quota_switch.py")] + (["--dry-run"] if dry else []), repo)
+                qlast = (qo.splitlines() or ["?"])[-1][:200]
+                log(f"[자동] 예약 점검 → quota_switch.py: {qlast}")
+                acted = acted or not dry
+                if qrc != 0:
+                    new_items.append(f"예약 점검 한도 전환 실패(rc {qrc}): {qlast} — {subj}")
+            if "멈춤" in subj or "자동 거절" in subj:
+                new_items.append(f"메시지 {mid}(예약 점검) — {subj}: " + " ".join(str(m.get("body") or "").split())[:800])
             continue
         seen.add(mid)
-        if kitlib.msg_payload(m).get("dispatchId") in st["judges"]:
-            continue
-        new_items.append(f"메시지 {mid}({m.get('type')}, 보낸 곳 {m.get('from', '?')}) — {m.get('subject', '')}: " + " ".join(str(m.get("body") or "").split())[:800])
-    # 4) 투입 가능한 작업
+        new_items.append(f"메시지 {mid}({mtype}, 보낸 곳 {m.get('from', '?')}) — {subj}: " + " ".join(str(m.get("body") or "").split())[:800])
+    # 3-1) 상태 재조정(고아 워커 수렴·내장 주기 감시)
+    if not st["active"]:
+        ritems, racted = _reconcile(repo, cfg, wr, msgs, st, seen, dry, log)
+        new_items.extend(ritems)
+        acted = acted or racted
+    # 4) 투입 가능한 작업 + 게이트·통합 경계 알림
     _, tasks = kitlib.all_tasks(repo, cfg)
     live = [t for t in tasks.values() if not kitlib.is_gate(t, cfg) and str(t.get("layer")) != "L1"]
-    if dc("auto_launch", True) and wr:
-        cap = int(dc("max_running", 4) or 4)
-        busy = sum(1 for t in live if str(t.get("status", "")).lower() in ("running", "review"))
-        for t in live:
-            if busy >= cap:
-                break
-            if not kitlib.is_ready(t, tasks, cfg):
+    if not st["active"]:
+        for t in tasks.values():
+            tid, tst = str(t["id"]), str(t.get("status", "todo")).lower()
+            if tst == "merged" or t.get("hold"):
                 continue
-            tid = str(t["id"])
-            if dry:
+            if kitlib.is_gate(t, cfg) and tst in ("todo", "ready") and not kitlib.open_deps(t, tasks):
+                if any(tid in kitlib.as_list(x.get("deps")) and str(x.get("status", "")).lower() != "merged" for x in tasks.values()):
+                    gkey = f"gate_ready:{tid}"
+                    if gkey not in seen:
+                        seen.add(gkey)
+                        new_items.append(f"게이트 {tid}({t.get('title', '')}) 선행 완료 → 관문 절차(procedures/merge-gate.md) 진행 또는 마스터 보고")
+            elif str(t.get("layer")) == "L1":
+                deps = kitlib.as_list(t.get("deps"))
+                has_l2 = any(str((tasks.get(d) or {}).get("layer")) == "L2" for d in deps)
+                if has_l2 and all(str((tasks.get(d) or {}).get("status", "")).lower() == "merged" for d in deps):
+                    lkey = f"l1_ready:{tid}"
+                    if lkey not in seen:
+                        seen.add(lkey)
+                        new_items.append(f"통합 작업 {tid}({t.get('title', '')}) 하위 L2 전부 merged → 모듈 통합 확인·머지")
+    if dc("auto_launch", True) and wr and not st["active"]:
+        cap = int(dc("max_running", 4) or 4)
+        busy = sum(1 for t in live if str(t.get("status", "")).lower() in ("running", "review") and not t.get("hold"))
+        ready_batch = [str(t["id"]) for t in live if kitlib.is_ready(t, tasks, cfg)][:max(0, cap - busy)]
+        if dry:
+            for tid in ready_batch:
                 log(f"[자동] {tid}: 투입(dry-run)")
                 busy += 1
-                continue
-            rc, o = run([str(T / "launch.sh"), tid], repo)
-            now = str((kitlib.all_tasks(repo, cfg)[1].get(tid) or {}).get("status", "")).lower()
-            if rc == 0 or now == "running":
-                log(f"[자동] {tid}: 투입")
-                kitlib.log_event(repo, "drive:launch", tid)
-                busy, acted = busy + 1, True
-            else:
-                why = (o.splitlines() or ["?"])[-1][:300]
-                key = f"launch:{tid}:{why}"
-                if key not in seen:          # 같은 이유로 막힌 투입은 한 번만 판단에 올린다
-                    seen.add(key)
-                    new_items.append(f"{tid}: 투입 실패(launch.sh rc {rc}) → 원인을 보고 다시 투입하거나 hold: {why}")
+        elif ready_batch:
+            rc, o = run([str(T / "launch.sh"), *ready_batch], repo)
+            after_tasks = kitlib.all_tasks(repo, cfg)[1]
+            for tid in ready_batch:
+                now = str((after_tasks.get(tid) or {}).get("status", "")).lower()
+                if now == "running" or (rc == 0 and len(ready_batch) == 1):
+                    log(f"[자동] {tid}: 투입")
+                    kitlib.log_event(repo, "drive:launch", tid)
+                    busy, acted = busy + 1, True
+                else:
+                    why = (o.splitlines() or ["?"])[-1][:300]
+                    key = f"launch:{tid}:{why}"
+                    if key not in seen:          # 같은 이유로 막힌 투입은 한 번만 판단에 올린다
+                        seen.add(key)
+                        new_items.append(f"{tid}: 투입 실패(launch.sh rc {rc}) → 원인을 보고 다시 투입하거나 hold: {why}")
     st["pending"] += [x for x in new_items if x not in st["pending"]]
     # 5) 판단 세션(한 번에 하나)
     if st["pending"] and not st["active"]:
@@ -174,9 +489,9 @@ def tick(repo, cfg, dry=False, log=print):
             sp.write_text(spec, encoding="utf-8")
             args = ["orchestration", "worker-start", "--run", wr, "--spec-file", str(sp), "--task-title", f"판단 {n}",
                     "--worktree", f"path:{repo}", "--agent", str(dc("judge.agent", "") or kitlib.cfg_get(cfg, "orca.agent", "claude"))]
-            for k in ("model", "effort"):
-                if dc(f"judge.{k}", ""):
-                    args += [f"--{k}", str(dc(f"judge.{k}", ""))]
+            jm, je = str(dc("judge.model", "") or ""), str(dc("judge.effort", "") or "")
+            if jm:
+                args += ["--model", jm] + (["--effort", je] if je else [])
             r = orca(args, timeout=180)
             did = (r.get("result") or {}).get("dispatchId")
             if r.get("ok") and did:
@@ -191,11 +506,15 @@ def tick(repo, cfg, dry=False, log=print):
                 log(f"판단 세션 투입 실패(다음 바퀴에 다시): {why}")
                 if mr and "judge_fail" not in seen:
                     seen.add("judge_fail")
-                    orca(["orchestration", "send", "--to", f"run:{mr}", "--type", "escalation", "--subject", "drive: 판단 세션을 띄우지 못함",
-                          "--body", f"{why}\n밀린 일 {len(items)}건: " + " / ".join(x[:120] for x in items)])
-    # 6) 상태 커밋(판단 세션이 도는 동안은 그 세션이 같이 커밋한다)
+                    _send_orca(f"run:{mr}", "escalation", "drive: 판단 세션을 띄우지 못함",
+                               f"{why}\n밀린 일 {len(items)}건: " + " / ".join(x[:120] for x in items))
+    st["seen"] = sorted(seen)
+    if not dry:
+        write_state(repo, st)
+    # 6) 상태 커밋(판단 세션이 도는 동안은 그 세션이 같이 커밋한다. drive 런타임 상태 파일은 절대 담지 않는다)
     if not dry and not st["active"] and dc("commit", True):
         run(["git", "add", "--", "orchestration"], repo)
+        run(["git", "reset", "-q", "--", "orchestration/state/drive.json", "orchestration/state/drive"], repo)
         if run(["git", "diff", "--cached", "--quiet", "--", "orchestration"], repo)[0] != 0:
             head = "; ".join(ln.split("] ", 1)[1][:70] for ln in autos[:3]) or "상태 갱신"
             trailer = os.environ.get("KIT_TRAILER", "").strip()
@@ -209,15 +528,15 @@ def tick(repo, cfg, dry=False, log=print):
         result = "done"
         if not st["done_sent"] and not dry:
             st["done_sent"] = True
+            write_state(repo, st)
             if mr:
                 orca(["orchestration", "send", "--to", f"run:{mr}", "--type", "status", "--subject", "drive: 모든 작업 merged",
                       "--body", f"작업 {len(live)}개 merged. 지표: python3 orchestration/tools/metrics.py --since 1d"])
             log(f"모든 작업 merged({len(live)}개)")
-    elif left:
+    elif left and st["done_sent"]:
         st["done_sent"] = False
-    st["seen"] = sorted(seen)
-    if not dry:
-        write_state(repo, st)
+        if not dry:
+            write_state(repo, st)
     return result
 
 
@@ -261,7 +580,7 @@ def main(argv=None):
             time.sleep(min(wait, 30))        # Orca 터미널 밖: 짧게 쉬고 다시 본다
             continue
         t0 = time.time()
-        subprocess.run([os.environ.get("ORCA_CLI_COMMAND") or "orca", "orchestration", "check", "--run", wr, "--terminal", term,
+        subprocess.run([kitlib.orca_cli(), "orchestration", "check", "--run", wr, "--terminal", term,
                         "--wait", "--timeout-ms", str(wait * 1000), "--json"], capture_output=True, text=True)
         if time.time() - t0 < 2:             # 바로 돌아왔으면(오류·밀린 메일) 헛돌지 않게
             time.sleep(5)

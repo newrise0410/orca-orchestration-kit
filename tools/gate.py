@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """병합 관문을 한 번의 호출로: req/<ID> → 통합 브랜치(작업의 base) 병합 → build → 전체 시험 → (스모크) → 기록 → 반영 → status merged.
 
-  orchestration/tools/gate.py <작업ID>            # 관문 전체
+  orchestration/tools/gate.py <작업ID> [...]      # 관문 실행(여럿이면 비겹침·작은 변경 순으로 정렬해 차례로)
+  orchestration/tools/gate.py --ready             # review 상태(hold 없음)인 통합 대상 작업을 순서대로 모두 병합
+  orchestration/tools/gate.py --plan [작업ID ...] # 파일 겹침·3방향 충돌(git merge-tree)을 미리 재고 병합 순서만 출력
   orchestration/tools/gate.py --dry-run <작업ID>  # 무엇을 할지만
   orchestration/tools/gate.py --no-push <작업ID>  # 원격에는 올리지 않는다
 
@@ -16,6 +18,8 @@
 - 종료 코드: 0 통과 · 1 관문 실패(build·test·smoke·범위) · 2 전제 불충족 · 3 충돌 · 4 통합 브랜치가 그 사이 움직임
 """
 import argparse
+import fnmatch
+import json
 import os
 import re
 import subprocess
@@ -60,6 +64,105 @@ def wt_of(repo, b):
     return None
 
 
+def in_scope(f, allow):
+    for p in allow:
+        p = p.strip()
+        if not p:
+            continue
+        if any(c in p for c in "*?["):
+            if fnmatch.fnmatch(f, p) or fnmatch.fnmatch(f, p.rstrip("/") + "/*"):
+                return True
+        else:
+            d = p.rstrip("/")
+            if f == d or f.startswith(d + "/"):
+                return True
+    return False
+
+
+def outside_files(repo, d, s, allow):
+    if git(repo, "merge-base", "--is-ancestor", s, d, check=False).returncode == 0:
+        return []
+    base = git(repo, "merge-base", d, s, check=False).stdout.strip()
+    changed = git(repo, "-c", "core.quotePath=false", "diff", "--name-only", f"{base}..{s}").splitlines() if base else []
+    return [f for f in changed if not in_scope(f, allow)]
+
+
+def merge_clean(repo, a_sha, b_sha, base=None):
+    """인메모리 3방향 병합(git merge-tree --write-tree, 워크트리 불필요) → (깨끗한가 True|False|None, 충돌 파일[])."""
+    opt = [f"--merge-base={base}"] if base else []
+    p = git(repo, "-c", "core.quotePath=false", "merge-tree", "--write-tree", "--name-only", "--no-messages", *opt, a_sha, b_sha, check=False)
+    if p.returncode == 0:
+        return True, []
+    if p.returncode == 1:
+        return False, [ln.strip() for ln in (p.stdout or "").splitlines()[1:] if ln.strip()]
+    return None, []   # Git 2.38 미만 등: 파일 겹침으로만 어림
+
+
+def candidate_ids(cfg, tasks, tids=None):
+    if tids:
+        return list(dict.fromkeys(str(x) for x in tids))
+    ip = str(cfg.get("integration_prefix") or "int/")
+    return [str(t["id"]) for t in tasks.values() if str(t.get("layer")) != "L1" and not kitlib.is_gate(t, cfg)
+            and str(t.get("branch") or "") and str(t.get("base") or "").startswith(ip)
+            and str(t.get("status", "")).lower() == "review" and not t.get("hold")]
+
+
+def plan_order(repo, cfg, tasks, tids=None):
+    """병합 후보들의 파일 겹침·3방향 충돌을 비LLM으로 계산해 안전한 병합 순서를 돌려준다.
+    반환: {order[], items[{id, branch, base, files[], already, base_conflict[]}], overlaps[], conflicts[], skipped[]}."""
+    ids = candidate_ids(cfg, tasks, tids)
+    ip = str(cfg.get("integration_prefix") or "int/")
+    rem = kitlib.git_remote(cfg)
+    by_dst, items, skipped = {}, {}, []
+    for tid in ids:
+        t = tasks.get(tid)
+        if not t:
+            skipped.append((tid, "tasks.yaml에 없음"))
+            continue
+        src, dst = str(t.get("branch") or ""), str(t.get("base") or "")
+        if str(t.get("layer")) == "L1" or kitlib.is_gate(t, cfg) or not src or not dst.startswith(ip):
+            skipped.append((tid, "통합 브랜치 병합 대상 아님"))
+            continue
+        try:
+            s, d = tip(repo, rem, src), tip(repo, rem, dst)
+        except RuntimeError as e:
+            skipped.append((tid, str(e)))
+            continue
+        if not s or not d:
+            skipped.append((tid, f"브랜치 없음({src if not s else dst})"))
+            continue
+        already = git(repo, "merge-base", "--is-ancestor", s, d, check=False).returncode == 0
+        base = "" if already else git(repo, "merge-base", d, s, check=False).stdout.strip()
+        files = [] if (already or not base) else git(repo, "-c", "core.quotePath=false", "diff", "--name-only", f"{base}..{s}").splitlines()
+        ok_b, cf_b = (True, []) if already else merge_clean(repo, d, s)
+        ent = {"id": tid, "branch": src, "base": dst, "src_sha": s, "dst_sha": d, "files": sorted(set(files)),
+               "already": already, "base_conflict": cf_b if ok_b is False else []}
+        items[tid] = ent
+        by_dst.setdefault(dst, []).append(tid)
+    overlaps, conflicts, peer_conf, peer_ov = [], [], set(), set()
+    for dst, group in by_dst.items():
+        live = [i for i in group if not items[i]["already"] and not items[i]["base_conflict"]]
+        for idx, a_id in enumerate(live):
+            for b_id in live[idx + 1:]:
+                fa, fb = set(items[a_id]["files"]), set(items[b_id]["files"])
+                ov = sorted(fa & fb)
+                if not ov:
+                    continue
+                pa, pb = sorted((a_id, b_id))
+                ok_p, cf_p = merge_clean(repo, items[pa]["src_sha"], items[pb]["src_sha"], base=items[pa]["dst_sha"])
+                if ok_p is True:
+                    overlaps.append({"a": pa, "b": pb, "base": dst, "files": ov})
+                    peer_ov.update((pa, pb))
+                else:
+                    conflicts.append({"a": pa, "b": pb, "base": dst, "files": cf_p or ov})
+                    peer_conf.update((pa, pb))
+    # 정렬: 이미 포함됨 → 겹침 없는 작은 변경 → 파일은 겹치지만 자동 병합 가능 → 후보끼리 충돌(작은 쪽 먼저) → 기준과 이미 충돌
+    order = sorted(items, key=lambda i: (
+        0 if items[i]["already"] else (4 if items[i]["base_conflict"] else (3 if i in peer_conf else (2 if i in peer_ov else 1))),
+        len(items[i]["files"]), i))
+    return {"order": order, "items": [items[i] for i in order], "overlaps": overlaps, "conflicts": conflicts, "skipped": skipped}
+
+
 def stage(repo, wt, name, cmd, limit, logdir, slot):
     """명령 하나를 run_logged로. (rc, 초, 로그 경로, 출력 끝)"""
     log = logdir / f"{name}.log"
@@ -71,18 +174,30 @@ def stage(repo, wt, name, cmd, limit, logdir, slot):
     return p.returncode, time.time() - t0, log, (p.stdout + p.stderr).strip()
 
 
-def main(argv=None):
-    ap = argparse.ArgumentParser(description="병합 관문: req → 통합 브랜치 병합·build·전체 시험·기록·반영")
-    ap.add_argument("task")
-    ap.add_argument("--dry-run", dest="dry_run", action="store_true")
-    ap.add_argument("--no-push", dest="no_push", action="store_true")
-    ap.add_argument("--force", action="store_true", help="status가 review·running이 아니어도 돈다")
-    ap.add_argument("--repo"), ap.add_argument("--config")
-    a = ap.parse_args(argv)
-    repo = kitlib.repo_root(a.repo)
-    cfg = kitlib.load_config(repo, a.config)
-    _, tasks = kitlib.all_tasks(repo, cfg)
-    tid = a.task
+def print_plan(pl, as_json=False):
+    if as_json:
+        print(json.dumps(pl, ensure_ascii=False, indent=2))
+        return 0
+    if not pl["items"] and not pl["skipped"]:
+        print("병합 계획 대상 없음(review 상태 작업 없음)")
+        return 0
+    print(f"# 병합 계획 (추천 순서: {' → '.join(pl['order']) or '없음'})")
+    conf_ids = {x["a"] for x in pl["conflicts"]} | {x["b"] for x in pl["conflicts"]}
+    ov_ids = {x["a"] for x in pl["overlaps"]} | {x["b"] for x in pl["overlaps"]}
+    for it in pl["items"]:
+        tag = ("이미 포함됨" if it["already"] else f"기준 충돌({', '.join(it['base_conflict'][:4])})" if it["base_conflict"]
+               else "후보 간 충돌 예상" if it["id"] in conf_ids else "같은 파일 수정(자동 병합 가능)" if it["id"] in ov_ids else "겹침 없음")
+        print(f"- {it['id']} ({it['branch']} → {it['base']}, 변경 {len(it['files'])}개): {tag}")
+    for c in pl["conflicts"]:
+        print(f"  ! 충돌 예상 {c['a']} ↔ {c['b']} ({c['base']}): {', '.join(c['files'][:6])}")
+    for o in pl["overlaps"]:
+        print(f"  ~ 파일 겹침(3방향 병합 깨끗함) {o['a']} ↔ {o['b']}: {', '.join(o['files'][:6])}")
+    for tid, why in pl["skipped"]:
+        print(f"  - 제외 {tid}: {why}")
+    return 0
+
+
+def run_one(repo, cfg, tasks, tid, a):
     t = tasks.get(tid)
 
     def stop(code, msg):
@@ -120,10 +235,8 @@ def main(argv=None):
     # 범위 밖 변경(교훈 L-08): 쓰기 범위·자기 증적 폴더 밖 파일
     ev_pat = str(kitlib.cfg_get(cfg, "paths.evidence", "docs/06_evidence/{id}/report.md"))
     ev_root = str(Path(ev_pat.replace("{id}", "\0")).parent).split("\0")[0]      # docs/06_evidence/
-    allow = [str(x) for x in kitlib.as_list(t.get("write_scope"))] + [f"{ev_root}{tid}"]
-    base = git(repo, "merge-base", d, s, check=False).stdout.strip()
-    changed = git(repo, "-c", "core.quotePath=false", "diff", "--name-only", f"{base}..{s}").splitlines() if base and not merged_already else []
-    outside = [f for f in changed if not any(f == p.rstrip("/") or f.startswith(p.rstrip("/") + "/") or f.startswith(p) for p in allow)]
+    allow = [str(x) for x in kitlib.as_list(t.get("write_scope"))] + [f"{ev_root}{tid}/"]
+    outside = outside_files(repo, d, s, allow)
     l1 = next((str(x["id"]) for x in tasks.values() if str(x.get("layer")) == "L1" and kitlib.task_module(x) == kitlib.task_module(t)), None) \
         or "I-" + kitlib.task_module(t).upper()
     rec = Path(ev_pat.replace("{id}", l1)).parent / f"merge_{tid}.md"
@@ -144,8 +257,19 @@ def main(argv=None):
         print(f"관문 통과({tid}): {text}")
         return 0
 
+    def finish_already(commit):
+        pushed = ""
+        if rem and not a.no_push:
+            rtip = git(repo, "rev-parse", "-q", "--verify", f"refs/remotes/{rem}/{dst}", check=False).stdout.strip()
+            if rtip != commit:
+                p = git(repo, "push", "-q", rem, f"{commit}:refs/heads/{dst}", check=False)
+                if p.returncode != 0:
+                    return stop(4, f"로컬 {dst}는 {src}를 포함하지만 {rem} push 실패: {(p.stderr or p.stdout).strip()[:200]}")
+                pushed = f" · {rem} 반영"
+        return finish(commit, f"{dst}가 이미 {src}를 포함 → status merged{pushed}")
+
     if merged_already:
-        return finish(d, f"{dst}가 이미 {src}를 포함 → status merged")
+        return finish_already(d)
     if outside and scope_block:
         return stop(1, f"범위 밖 변경 {len(outside)}개: " + ", ".join(outside[:8]))
     common = kitlib.slots_dir(repo).parent                     # <공용 git>/orca-kit
@@ -163,7 +287,10 @@ def main(argv=None):
         except RuntimeError as e:
             return stop(2, str(e))
         if git(repo, "merge-base", "--is-ancestor", s, d, check=False).returncode == 0:
-            return finish(d, f"{dst}가 이미 {src}를 포함 → status merged")
+            return finish_already(d)
+        outside = outside_files(repo, d, s, allow)
+        if outside and scope_block:
+            return stop(1, f"범위 밖 변경 {len(outside)}개: " + ", ".join(outside[:8]))
         if not (wt / ".git").exists():
             git(repo, "worktree", "prune")
             git(repo, "worktree", "add", "-q", "--detach", str(wt), d)
@@ -224,6 +351,44 @@ def main(argv=None):
             pushed = f" · {rem} 반영"
         git(wt, "checkout", "-q", "--detach", new)
     return finish(new, f"{src} → {dst} {new[:9]} · {summary}{pushed}" + (f" · 범위 밖 변경 {len(outside)}개(경고)" if outside else ""))
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description="병합 관문: req → 통합 브랜치 병합·build·전체 시험·기록·반영(다중 작업은 비겹침 순 정렬)")
+    ap.add_argument("tasks", nargs="*")
+    ap.add_argument("--plan", action="store_true", help="파일 겹침·3방향 충돌을 미리 재고 병합 순서만 출력")
+    ap.add_argument("--ready", action="store_true", help="status가 review(hold 없음)인 통합 대상 작업을 순서대로 병합")
+    ap.add_argument("--json", action="store_true", help="--plan 결과를 JSON으로")
+    ap.add_argument("--dry-run", dest="dry_run", action="store_true")
+    ap.add_argument("--no-push", dest="no_push", action="store_true")
+    ap.add_argument("--force", action="store_true", help="status가 review·running이 아니어도 돈다")
+    ap.add_argument("--repo"), ap.add_argument("--config")
+    a = ap.parse_args(argv)
+    repo = kitlib.repo_root(a.repo)
+    cfg = kitlib.load_config(repo, a.config)
+    _, tasks = kitlib.all_tasks(repo, cfg)
+    if a.plan:
+        rem = kitlib.git_remote(cfg)
+        if rem and not a.dry_run:
+            git(repo, "fetch", "-q", rem, check=False)
+        return print_plan(plan_order(repo, cfg, tasks, a.tasks or None), as_json=a.json)
+    if not a.tasks and not a.ready:
+        ap.error("작업 ID를 주거나 --ready 또는 --plan을 지정한다")
+    if len(a.tasks) == 1 and not a.ready:
+        return run_one(repo, cfg, tasks, a.tasks[0], a)
+    pl = plan_order(repo, cfg, tasks, a.tasks or None)
+    if not pl["order"]:
+        print("병합할 대상 작업 없음")
+        return 0
+    if len(pl["order"]) > 1:
+        print(f"병합 순서(비겹침·작은 변경 우선): {' → '.join(pl['order'])}")
+    rc_last = 0
+    for tid in pl["order"]:
+        _, tasks = kitlib.all_tasks(repo, cfg)
+        rc = run_one(repo, cfg, tasks, tid, a)
+        if rc != 0:
+            rc_last = rc
+    return rc_last
 
 
 if __name__ == "__main__":

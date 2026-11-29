@@ -258,6 +258,12 @@ v0.4.1(10장)에서 snap 설치본은 작업 폴더 신뢰 확인 창에 막혔�
 - 시험 165/165(이전 157 + 8): 이메일 도메인(example.com·하위 도메인 통과, notexample.com 걸림), pre-push(설정 못 읽으면 막고 이유 출력, `KIT_HOOK_NO_CONFIG_OK=1`이면 통과), cleanup(둘째 쪽 워커 목록의 진행 중 디스패치로 보류, `--cursor` 호출), launch(JSON `result.task.id`로 Task ID — 출력 속 다른 `task_…` 문자열에 속지 않음, worker-start 실패면 `task-update --status failed --result cancelled`), 쓰기 잠금(두 스레드가 차례로, 잠금 파일은 .gitignore), quota_watch 안전장치(실행 기록에 completed가 있으면 `automations edit --disabled`와 매니저 알림, 사전 확인은 그래도 1).
 - 시험이 잡은 시험 결함: pre-push 시험이 상대 경로로 훅을 불러 `cd` 뒤 파일을 못 찾았고, '막는다' 시험은 그 오류(종료코드 2)로 잘못 통과하고 있었다. 절대 경로로 부르고 막은 이유 문구까지 확인한다.
 
+## 34. v0.16.0: 사전 충돌 정렬·정형 판단 액션·상태 재조정·반례 점검 및 10작업 실기동 A/B 검증 (2026-11-30)
+- 스모크 244/244: (1) `gate.py --plan [--json]` 및 다중 작업 정렬 병합(비겹침 → 같은 파일 깨끗한 3방향 병합 → 충돌 작은 변경 우선), (2) `task_status.py --hold/--unhold` 및 `drive.py` 정형 `requests.jsonl`(`status`·`hold`·`unhold`·`issue`·`extra`·`gate` 원자 반영 및 잘못된 `status` 거부), (3) `drive.py` `_reconcile` 무응답 종료 고아 감지 및 내장 주기 점검(`watch_s`, 빈 변수 `rm` 확인 창 자동 거절), (4) `validate_dag.py`·`render_spec.py`의 `out_of_scope` 누락·모호한 약속·판정 작업 반례(`counterexamples`) 누락 경고 및 명세 렌더링, (5) 앞선 코드 검토 결함 수정 포함 전수 통과.
+- 실제 Orca `1.4.277` 10작업 대칭 A/B 실기동(`benchmarks/ab_prove/`, EventLedger 10작업·숨은 채점 50문항):
+  - **Run 1(장애 자가 치유 확인):** `T-04`(`grok`)가 `/tmp` 신뢰 확인 창에서 멈췄으나 나머지 병렬 작업은 계속 병합됐고, 판단 세션이 `grok` 쿨다운 + `requests.jsonl`(`status`·`launch`·`issue`·`gate`)로 `T-04`를 `codex-terra`에 재투입해 `10/10 merged`·숨은 채점 **50/50(100%)** 완주. 실기동에서 드러난 코디네이터 `send --type escalation` 거부(`_send_orca` 자동 강등), `_reconcile` 틱 내 `inbox` 도착 경합(재조회 + `succeeded` 1틱 유예), `drive.py` 일괄 `launch.sh` 호출을 즉시 수정.
+  - **Run 2(대칭 산출물 무개입 대조):** Arm A(단독 `claude-opus-5-5 high`) **50/50** vs Arm B(`v0.16.0` 다중 구독 라우팅) **50/50**. Arm B는 **판단 세션 0회(조율 토큰 0) · 재시도 0회 · 자동 전이 10/10 · 공용 `plugins.py` 3방향 무충돌 병합(`T-05`+`T-08`)** 으로 완주했고, 호출당 최대 문맥 **`180.6k → 75.2k`(`2.40×` 감소)**, 8개 작업 완료 시점 **`10.43분 → 8.03분`(`1.30×` 단축, 5개 시점 `1.52×` 단축)**, 고갈 직전(94%)이던 Claude 주간 한도 **소모 0**(Codex 자동 분산)을 실측으로 입증(`benchmarks/ab_prove/RESULTS.md`).
+
 ## 33. v0.14.0: 메일함 대기 루프·판단 세션 (2026-11-29)
 - 스모크 222(루프 6건 추가): --dry-run 투입 계획과 max_running, [판단] 줄+워커 질문을 판단 세션 하나에, 세션이 도는 동안 온 일은 쌓기, 세션 보고 수신 뒤 다음 세션, 할 일 없으면 상태 커밋만, advance가 판단 세션 보고를 건드리지 않음.
 - 가짜 Orca로만 확인했다. 실제 Orca에서 `check --wait` 대기, 메인 체크아웃 판단 세션, 끝까지 한 묶음 완주는 미확인.

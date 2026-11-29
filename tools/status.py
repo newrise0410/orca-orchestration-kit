@@ -50,15 +50,19 @@ import validate_dag  # noqa: E402
 
 
 def orca_json(args):
-    cli = os.environ.get("ORCA_CLI_COMMAND") or "orca"
+    cli = kitlib.orca_cli()
     try:
         p = subprocess.run([cli, *args, "--json"], capture_output=True, text=True, timeout=60)
     except (OSError, subprocess.TimeoutExpired) as e:
         return {"ok": False, "error": {"message": str(e)}}
+    out = (p.stdout or "").strip()
     try:
-        return json.loads(p.stdout or "{}")
+        return json.loads(out or "{}")
     except json.JSONDecodeError:
-        return {"ok": False, "error": {"message": (p.stderr or p.stdout).strip()[:200]}}
+        try:
+            return json.loads(out.splitlines()[-1]) if out else {"ok": False, "error": {"message": (p.stderr or "").strip()[:200]}}
+        except (json.JSONDecodeError, IndexError):
+            return {"ok": False, "error": {"message": (p.stderr or out).strip()[:200]}}
 
 
 def all_workers(run_id, pages=20):
@@ -186,7 +190,7 @@ def collect(repo, cfg, a):
            "gates_ready": [i for i in active_ids if kitlib.is_gate(tasks[i], cfg)
                            and str(tasks[i].get("status", "todo")).lower() in ("todo", "ready") and not kitlib.open_deps(tasks[i], tasks)],
            "held": [(i, str(tasks[i]["hold"])) for i in active_ids if tasks[i].get("hold")
-                    and str(tasks[i].get("status", "todo")).lower() in ("todo", "ready")],
+                    and str(tasks[i].get("status", "todo")).lower() != "merged"],
            "running": [i for i in active_ids if str(tasks[i].get("status", "")).lower() == "running"],
            "orca": None}
     ip = repo / ".orca-kit/installed.json"
@@ -598,11 +602,13 @@ def scope_flags(repo, cfg, tasks, n=None):
             if f["score"] >= 0.7:   # pass·minor에서 끊긴다
                 break
             tail.append(f)
-        cats = [f["category"] for f in tail[:n]]
-        if len(tail) >= n and cats[0] and all(c == cats[0] for c in cats):
-            out.append((tid, "범위 결정 필요", len(tail), cats[0]))
+        csets = [{x.strip() for x in f["category"].split(",") if x.strip()} for f in tail[:n]]
+        common = set.intersection(*csets) if len(tail) >= n and all(csets) else set()
+        if common:
+            out.append((tid, "범위 결정 필요", len(tail), sorted(common)[0]))
         elif len(tail) >= n + 1:
-            out.append((tid, "검토 반복", len(tail), ", ".join(sorted({c for c in (f["category"] for f in tail) if c})) or ""))
+            all_c = sorted({x.strip() for f in tail for x in f["category"].split(",") if x.strip()})
+            out.append((tid, "검토 반복", len(tail), ", ".join(all_c) or ""))
     return out
 
 

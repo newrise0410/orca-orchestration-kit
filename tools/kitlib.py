@@ -4,6 +4,7 @@
 """
 import json
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -25,6 +26,18 @@ def workspace_path(v):
         v = v.get("path") or v.get("worktreePath") or ""
     v = str(v or "")
     return v.split("::", 1)[1] if "::" in v else v
+
+
+def orca_cli():
+    """Orca CLI 실행 파일. Linux 일반 셸·예약 실행에서는 PATH의 orca가 화면 낭독기(/usr/bin/orca)일 수 있어 orca-ide를 먼저 쓴다."""
+    if os.environ.get("ORCA_CLI_COMMAND"):
+        return os.environ["ORCA_CLI_COMMAND"]
+    if os.environ.get("ORCA_DEV_REPO_ROOT") and shutil.which("orca-dev"):
+        return shutil.which("orca-dev")
+    p = shutil.which("orca")
+    if p and p != "/usr/bin/orca" and os.path.realpath(p) != "/usr/bin/orca":
+        return p
+    return shutil.which("orca-ide") or p or "orca"
 
 
 class locked:
@@ -109,7 +122,7 @@ def log_event(repo, kind, task="", **fields):
         p.parent.mkdir(parents=True, exist_ok=True)
         rec = {"ts": _t.strftime("%Y-%m-%dT%H:%M:%S"), "kind": kind, "task": task}
         rec.update({k: v for k, v in fields.items() if v not in (None, "")})
-        with open(p, "a", encoding="utf-8") as f:
+        with locked(repo, "events"), open(p, "a", encoding="utf-8") as f:
             f.write(json.dumps(rec, ensure_ascii=False) + "\n")
     except OSError:
         pass

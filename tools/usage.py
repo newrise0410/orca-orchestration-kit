@@ -17,6 +17,7 @@
 - KIT_TRANSCRIPT_DIRS(콜론 구분)를 주면 Claude 설정 폴더 목록을 그것으로 바꾼다(시험용).
 """
 import argparse
+import calendar
 import glob
 import json
 import os
@@ -100,9 +101,9 @@ def session_files(worktree, since=0):
 
 
 def _ts(s):
-    """'2026-11-26T01:02:03.456Z' → epoch. 모르면 0."""
+    """'2026-11-26T01:02:03.456Z' → epoch(UTC). 모르면 0."""
     try:
-        return time.mktime(time.strptime(str(s)[:19], "%Y-%m-%dT%H:%M:%S")) - time.timezone
+        return calendar.timegm(time.strptime(str(s)[:19], "%Y-%m-%dT%H:%M:%S"))
     except (ValueError, TypeError):
         return 0
 

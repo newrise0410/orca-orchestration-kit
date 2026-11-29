@@ -4,7 +4,8 @@
 오류(종료코드 1): YAML 파싱 실패, tasks 형식 오류, id 누락, 중복 ID(보관 파일 포함), 없는 deps, 자기 의존, 순환,
                  한 작업 안의 중복 키(PyYAML은 조용히 덮어써서 값이 사라진다)
 경고:            알 수 없는 layer·status·module, 빈 acceptance, L2의 기준 브랜치가 통합 브랜치가 아님,
-                 선행작업이 더 늦은 웨이브, 동시에 돌 수 있는 작업끼리 write_scope 겹침, model 없는 effort
+                 선행작업이 더 늦은 웨이브, 동시에 돌 수 있는 작업끼리 write_scope 겹침, model 없는 effort,
+                 투입 전 L1·L2의 guarantees/out_of_scope 누락 · 열린/모호한 약속 · 판정·차단·폴트 작업의 반례 조건 누락
 보관 파일(orchestration/tasks.archive.yaml, archive_tasks.py가 만든다)의 작업은 merged 선행 작업으로 인정한다.
 
 사용:
@@ -95,6 +96,12 @@ def scope_overlap(a, b):
 
 OPEN_PROMISE = re.compile(r"언제나|언제 \S*도|항상|어떤 경우에도|모든 경우|모든 입력|완전히|절대|무엇이든|빠짐없이|"
                           r"\balways\b|\bany (?:input|case|time)\b|\ball (?:cases|inputs)\b|\bnever\b|\bguarantee[sd]? (?:that )?no\b", re.I)
+VAGUE_PROMISE = re.compile(r"적절히|적절한|적절하게|안정적으로|원활히|원활하게|충분히|충분한|알맞게|합리적으로|"
+                           r"\bproperly\b|\bappropriately\b|\brobustly\b|\bgracefully\b|\badequately\b", re.I)
+CONCRETE_ANCHOR = re.compile(r"\d|`[^`]+`|\b(?:true|false|null|none|http|json|tsv|yaml|ms|초|분|건|회|개|바이트|줄)\b", re.I)
+DETECT_TASK = re.compile(r"판정|차단|거부|가림|마스킹|폴트|고장|\bstale\b|타임아웃|시간\s*초과|경보|감지|검출|필터|격리", re.I)
+GUARD_CLAUSE = re.compile(r"정상|비해당|아닌|않는|않음|외에는|유지|통과|오탐|오판|그대로|무시|미발생|"
+                          r"\bnormal\b|\bvalid\b|\bfalse[\s-]?positive\b|\bno[\s-]?op\b", re.I)
 
 
 def validate(text, cfg, archived=()):
@@ -168,12 +175,26 @@ def validate(text, cfg, archived=()):
             warnings.append(f"{tid}: objective {t['objective']!r}는 quality/balanced/economy/speed")
         if t.get("route") and (t.get("agent") or t.get("model")):
             warnings.append(f"{tid}: route와 agent/model을 같이 주면 agent/model이 이긴다")
-        # 보장하는 것 / 범위 밖(닫힌 목록, 교훈 L-22): 끝없이 반례가 나오는 열린 약속을 요구로 걸지 않는다
-        if layer in ("L1", "L2") and st in ("todo", "ready") and not kitlib.is_gate(t, cfg) and not kitlib.as_list(t.get("guarantees")):
-            warnings.append(f"{tid}: guarantees(보장하는 것) 없음 — 투입 전에 닫힌 목록으로 적고 out_of_scope도 적는다")
-        for g in kitlib.as_list(t.get("guarantees")):
-            if OPEN_PROMISE.search(str(g)):
-                warnings.append(f"{tid}: 열린 약속 '{str(g)[:50]}' — 검토자가 찾을 때마다 반례가 나온다. 조건(입력·경로·횟수)을 닫아 적는다")
+        # 보장하는 것 / 범위 밖 / 반례(닫힌 목록, 교훈 L-22 · 설계 노트 13.5): 열린·모호한 약속과 정상 오탐 누락을 투입 전에 잡는다
+        guarantees = kitlib.as_list(t.get("guarantees"))
+        out_of_scope = kitlib.as_list(t.get("out_of_scope"))
+        counterexamples = kitlib.as_list(t.get("counterexamples"))
+        if layer in ("L1", "L2") and st in ("todo", "ready") and not kitlib.is_gate(t, cfg):
+            if not guarantees:
+                warnings.append(f"{tid}: guarantees(보장하는 것) 없음 — 투입 전에 닫힌 목록으로 적고 out_of_scope도 적는다")
+            else:
+                if not out_of_scope:
+                    warnings.append(f"{tid}: out_of_scope(범위 밖) 없음 — 경계를 닫아야 워커·검토·판단 세션이 임의로 범위를 줄이거나 넓히지 않는다")
+                probe = " ".join([str(t.get("title") or ""), str(t.get("acceptance") or "")] + [str(x) for x in guarantees])
+                guards = " ".join(str(x) for x in (guarantees + counterexamples))
+                if DETECT_TASK.search(probe) and not GUARD_CLAUSE.search(guards):
+                    warnings.append(f"{tid}: 반례(정상 유지·오탐 방지) 조건 없음 — 판정·차단·가림·폴트 작업은 정상 입력에서 오판하지 않는 조건을 counterexamples(또는 보장 목록)에 적는다")
+        for g in guarantees + counterexamples:
+            gs = str(g)
+            if OPEN_PROMISE.search(gs):
+                warnings.append(f"{tid}: 열린 약속 '{gs[:50]}' — 검토자가 찾을 때마다 반례가 나온다. 조건(입력·경로·횟수)을 닫아 적는다")
+            elif VAGUE_PROMISE.search(gs) and not CONCRETE_ANCHOR.search(gs):
+                warnings.append(f"{tid}: 모호한 약속 '{gs[:50]}' — 수치·입력·관찰 가능한 결과로 바꾼다")
         if layer == "L2" and t.get("base") and not str(t["base"]).startswith(int_prefix):
             warnings.append(f"{tid}: L2인데 base가 통합 브랜치({int_prefix}*)가 아님: {t['base']}")
     cycles = find_cycles(ids, {k: [d for d in v if d in idset] for k, v in deps.items()})

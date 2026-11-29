@@ -97,7 +97,7 @@ def switch_count(repo, tid):
 
 
 def orca(*args):
-    cli = os.environ.get("ORCA_CLI_COMMAND") or "orca"
+    cli = kitlib.orca_cli()
     p = subprocess.run([cli, *args, "--json"], capture_output=True, text=True, timeout=120)
     try:
         d = json.loads((p.stdout or "").splitlines()[0]) if p.stdout.strip() else {}

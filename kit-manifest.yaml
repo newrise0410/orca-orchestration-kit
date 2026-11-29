@@ -3,10 +3,10 @@
 #   dst:   대상 저장소 기준 경로. {{...}} 자리표시자를 쓸 수 있다(경로 안 YYYYMMDD는 설치일로 바뀐다)
 #   kind:  managed — 키트 소유. upgrade가 diff를 보여 주고 갱신한다
 #          seed    — 한 번만 깐다. 이후 프로젝트 소유(upgrade는 키트 쪽 변경만 알려 준다)
-#   module: core(항상) / run(실행 격리) / ros2(ROS 2 프로필) / review(검토 단계)
+#   module: core(항상) / run(실행 격리) / ros2(ROS 2 프로필)  (검토 단계 review는 kit.py가 kit.yaml·docs/README.md에 렌더링)
 #   render: true면 {{...}}를 채운다. keep: 설치 때 남겨 둘 자리표시자(부트스트랩에서 채움)
 #   mode:  실행 권한 등 (기본 644)
-version: 0.15.0
+version: 0.16.0
 
 files:
   # ── 공통 규칙
@@ -98,4 +98,4 @@ dirs: [orchestration/specs, docs/05_reports, docs/07_process/snapshots]
 
 # .gitignore에 넣을 줄 (표시 블록 안에서 관리. init이 넣고 upgrade가 이 목록과 맞춘다)
 # /dashboard/는 저장소 루트의 대시보드 출력만 가리킨다. 앞의 /가 없으면 orchestration/tools/dashboard/(도구)까지 무시된다.
-gitignore: [/dashboard/, .runs/, "*.kit-new", __pycache__/, orchestration/state/models_cache.json, orchestration/state/cooldown.json, orchestration/state/jev_cache.json, orchestration/state/cli_update.json, orchestration/state/bench_scores.yaml, orchestration/state/quota_cache.json, orchestration/state/quota_wait.json, orchestration/state/quota_watch.json, orchestration/state/sweep.json, orchestration/state/sweep.log, orchestration/state/quota_accounts.json, orchestration/state/dispatch_accounts.tsv, orchestration/state/advance.json, orchestration/state/advance/, orchestration/state/events.jsonl, "orchestration/state/.*.lock"]
+gitignore: [/dashboard/, .runs/, "*.kit-new", __pycache__/, orchestration/state/models_cache.json, orchestration/state/cooldown.json, orchestration/state/jev_cache.json, orchestration/state/cli_update.json, orchestration/state/bench_scores.yaml, orchestration/state/quota_cache.json, orchestration/state/quota_wait.json, orchestration/state/quota_watch.json, orchestration/state/sweep.json, orchestration/state/sweep.log, orchestration/state/quota_accounts.json, orchestration/state/dispatch_accounts.tsv, orchestration/state/advance.json, orchestration/state/advance/, orchestration/state/drive.json, orchestration/state/drive/, orchestration/state/events.jsonl, "orchestration/state/.*.lock"]

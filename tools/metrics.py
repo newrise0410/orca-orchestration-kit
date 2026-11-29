@@ -96,13 +96,18 @@ def hours(s):
 
 
 def token_rows(repo, cfg, rows, since, ids):
-    """{작업 ID: {total, calls, review, test}} — 지금 있는 워크트리와, 지워진 워커 워크트리(같은 부모 폴더 + dispatch.tsv 이름)."""
+    """({작업 ID: {total, calls, review, test}}, 조율(매니저·판단 세션) 토큰 합) — 지금 있는 워크트리와 지워진 워커 워크트리."""
     wts = usage.worktrees(repo, cfg)
     parents = {str(Path(p).parent) for tid, p in wts if tid != "매니저"}
     by_name = {r["name"]: (r["kit_id"], r["mode"] == "review") for r in rows if r["kit_id"] and r["name"]}
-    paths = {}   # 경로 → (작업 ID, 검토인가)
+    paths, coord = {}, 0
     for tid, p in wts:
-        if tid != "매니저":
+        if tid == "매니저":
+            for kind, f in usage.session_files(p, since):
+                s = usage.summarize(kind, f, since)
+                if s:
+                    coord += s["total"]
+        else:
             base = str(tid).replace(" 검토", "")
             paths[p] = (base, str(tid).endswith(" 검토")) if base in ids else by_name.get(Path(p).name, (None, False))
     for r in rows:
@@ -124,7 +129,7 @@ def token_rows(repo, cfg, rows, since, ids):
             e["test"] += s["test"]
             if rv:
                 e["review"] += s["total"]
-    return out
+    return out, coord
 
 
 def collect(repo, cfg, since, tokens=False):
@@ -207,10 +212,10 @@ def collect(repo, cfg, since, tokens=False):
         "per_task": per,
     }
     if tokens:
-        tk = token_rows(repo, cfg, rows, since, set(tasks))
+        tk, coord_tok = token_rows(repo, cfg, rows, since, set(tasks))
         mt = [tk[t]["total"] for t in tk if t in per and per[t]["merged"]]
-        out["tokens"] = {"per_task": tk, "merged_median": statistics.median(mt) if mt else None,
-                         "total": sum(e["total"] for e in tk.values()),
+        out["tokens"] = {"per_task": tk, "coord": coord_tok, "merged_median": statistics.median(mt) if mt else None,
+                         "total": sum(e["total"] for e in tk.values()) + coord_tok,
                          "review": sum(e["review"] for e in tk.values()),
                          "test": sum(e["test"] for e in tk.values())}
     return out
@@ -256,10 +261,12 @@ def render(m, label):
         tk = m["tokens"]
         L += ["", "## 토큰(호출 수 × 문맥)"]
         if tk["total"]:
-            L.append(f"- 합계 {usage.k(tk['total'])} · 검토 몫 {tk['review'] / tk['total'] * 100:.0f}% · 시험 관련 {tk['test'] / tk['total'] * 100:.0f}%"
+            ct = f" · 조율(매니저·판단) {tk['coord'] / tk['total'] * 100:.0f}%" if tk.get("coord") else ""
+            L.append(f"- 합계 {usage.k(tk['total'])}{ct} · 검토 몫 {tk['review'] / tk['total'] * 100:.0f}% · 시험 관련 {tk['test'] / tk['total'] * 100:.0f}%"
                      + (f" · 병합 작업당 중앙값 {usage.k(tk['merged_median'])}" if tk["merged_median"] else ""))
             top = sorted(tk["per_task"].items(), key=lambda kv: -kv[1]["total"])[:5]
-            L.append("- 많이 쓴 작업: " + " · ".join(f"{t} {usage.k(e['total'])}" for t, e in top))
+            if top:
+                L.append("- 많이 쓴 작업: " + " · ".join(f"{t} {usage.k(e['total'])}" for t, e in top))
         else:
             L.append("- 세션 기록 없음")
     L += ["", "단일 에이전트와 비교하려면 같은 작업을 한 세션으로도 돌린 기준선이 따로 있어야 한다(키트 docs/DESIGN-NOTES.md 13장)."]

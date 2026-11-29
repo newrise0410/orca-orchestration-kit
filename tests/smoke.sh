@@ -46,6 +46,8 @@ echo "[1] init (로컬 전용 운영)"
 R="$W/proj"; rm -rf "${R:?}"; mkdir -p "$R"; git -C "$R" init -q -b main; git -C "$R" commit -q --allow-empty -m root
 out=$($KIT init --target "$R" --answers "$K/examples/demo-project/answers.yaml" --git-remote '' 2>&1); echo "$out" | tail -3 >/dev/null
 check "init 종료코드 0" test -f "$R/.orca-kit/installed.json"
+check "VERSION 파일과 kit-manifest.yaml version 일치" test "$(tr -d '[:space:]' < "$K/VERSION")" = "$(python3 -c "import yaml;print(yaml.safe_load(open('$K/kit-manifest.yaml'))['version'])")"
+check ".gitignore: drive 상태 파일(drive.json·drive/) 무시" bash -c "cd $R && git check-ignore -q orchestration/state/drive.json && git check-ignore -q orchestration/state/drive/requests.jsonl"
 left=$(grep -rl '{{[A-Z_]*}}' "$R/orchestration" "$R/AGENTS.md" "$R/docs" | grep -v 'sessions/MANAGER.md' || true)
 check "남은 {{자리표시자}} 없음(MANAGER 제외)" test -z "$left"
 check "kit.yaml git_remote 빈 값" grep -q 'git_remote: ""' "$R/orchestration/kit.yaml"
@@ -840,6 +842,18 @@ o=$($GT X-GC 2>&1); rc=$?
 check "gate: 충돌 → rc 3 · 충돌 파일 · 통합 브랜치 그대로" bash -c 'test "$1" = 3 && grep -q "충돌 req/X-GC → int/api: api/gt/a.txt" <<<"$0" && test "$(git rev-parse int/api)" = "$2"' "$o" "$rc" "$i1"
 sed -i 's/^    scope: warn.*/    scope: block/' orchestration/kit.yaml; python3 $T/task_status.py X-GT review >/dev/null
 o=$($GT --force X-GT 2>&1); check "gate: 이미 포함된 브랜치는 status만 merged" has "$o" "이미 req/X-GT를 포함"
+check "gate: 범위 밖 검사(in_scope) — R-01 허용이 R-01-RV·R-010·접두 폴더를 통과시키지 않는다" python3 -c "
+import sys; sys.path.insert(0,'$T'); import gate
+al=['api/gt','docs/06_evidence/X-GT/']
+assert gate.in_scope('api/gt/a.txt',al) and gate.in_scope('docs/06_evidence/X-GT/report.md',al)
+assert not gate.in_scope('api/gt2/a.txt',al) and not gate.in_scope('docs/06_evidence/X-GT-RV/report.md',al) and not gate.in_scope('docs/06_evidence/X-GT0/r.md',al)"
+# 원격 push가 실패해 로컬 int/api만 앞서 있던 작업을 다시 돌리면 원격까지 반영한 뒤 merged로 닫는다
+cp orchestration/kit.yaml "$W/kit.yaml.pre-gpush"; sed -i "s/^  git_remote: .*/  git_remote: 'origin'/" orchestration/kit.yaml
+git push -q origin "$(git rev-parse int/api~1):refs/heads/int/api"
+python3 $T/task_status.py X-GT review >/dev/null
+o=$(python3 $T/gate.py X-GT 2>&1)
+check "gate: 로컬엔 이미 병합됐고 원격만 뒤처진 경우 재실행이 원격 push까지 마친다" bash -c 'grep -q "origin 반영" <<<"$0" && test "$(git rev-parse int/api)" = "$(git --git-dir="$1" rev-parse refs/heads/int/api)"' "$o" "$B"
+cp "$W/kit.yaml.pre-gpush" orchestration/kit.yaml
 o=$($GT I-API 2>&1); check "gate: L1·게이트 작업은 거부(rc 2)" has "$o" "병합 작업이 아니다"
 # advance + flow.auto_gate: 검토 통과 → 관문까지 자동
 printf 'X-GA-RV\ttask_ga\tctx_ga_rv\tx-ga-rv\t%s\tclaude\tclaude-opus-5-5\thigh\t\t\t\n' "$(date -d '-1 hour' '+%F %T')" >> orchestration/state/dispatch.tsv
@@ -904,7 +918,52 @@ o=$($AD $SW python3 $T/drive.py --once 2>&1)
 check "drive: 할 일이 없으면 세션을 띄우지 않고 상태 변경을 [L0] drive: 로 커밋" bash -c '! grep -q "판단 세션\] 3번" <<<"$0" && git log -1 --format=%s | grep -q "^\[L0\] drive: " && test -z "$(git status --porcelain -- orchestration/tasks.yaml)"' "$o"
 mkdir -p orchestration/state/drive; printf '{"launch": ["--dry-run", "--review", "X-AD"]}\nnot-json\n' > orchestration/state/drive/requests.jsonl
 o=$($AD $SW python3 $T/drive.py --once 2>&1)
-check "drive: 판단 세션이 남긴 투입 요청(requests.jsonl)을 launch.sh 인자 그대로 내고 파일을 비운다" bash -c 'grep -q "판단 세션 요청 투입: launch.sh --dry-run --review X-AD → 됨" <<<"$0" && grep -q "투입 요청을 읽지 못했다: not-json" <<<"$0" && ! test -f orchestration/state/drive/requests.jsonl' "$o"
+check "drive: 판단 세션이 남긴 투입 요청(requests.jsonl)을 launch.sh 인자 그대로 내고 잘못된 줄은 다음 판단으로" bash -c 'grep -q "판단 세션 요청 투입: launch.sh --dry-run --review X-AD → 됨" <<<"$0" && grep -q "투입 요청을 읽지 못했다: not-json" <<<"$0" && grep -q "\[판단 세션\] 3번" <<<"$0" && ! test -f orchestration/state/drive/requests.jsonl' "$o"
+check "drive: drive.json·drive/는 git에 커밋되지 않아 sync_main이 막히지 않는다" bash -c 'test -z "$(git ls-files orchestration/state/drive.json orchestration/state/drive)" && test -z "$(git status --porcelain --untracked-files=no)"'
+# master_run이 비어 있어도 판단 세션이 오류 중단(escalation)되면 active가 풀려 교착되지 않는다 + 마스터 status 답장과 예약 점검 처리 + running 작업 재투입
+jd3=$(python3 -c 'import json; print(json.load(open("orchestration/state/drive.json"))["active"])')
+python3 - "$W/sw/done.json" "$jd3" <<'PY'
+import json, sys
+p, did = sys.argv[1:3]; ms = json.load(open(p))
+ms.append({"id": "msg_j3_err", "type": "escalation", "handled": True, "createdAt": 0, "subject": "Worker stopped on an error without reporting",
+           "body": f"Dispatch {did} ended its turn on an error.", "payload": json.dumps({"dispatchId": did, "stopReason": "errored"})})
+ms.append({"id": "msg_master_1", "type": "status", "handled": False, "createdAt": 0, "from": "run_master", "subject": "X-AD 범위 결정",
+           "body": "범위 밖으로 두고 hold를 풀어라", "payload": "{}"})
+json.dump(ms, open(p, "w"), ensure_ascii=False)
+PY
+o=$($AD $SW python3 $T/drive.py --once 2>&1)
+check "drive: master_run 없이 판단 세션이 오류 중단돼도 active 해제 · 마스터 status 답장을 다음 판단 세션에 전달" bash -c 'grep -q "\[판단 세션 중단\] $1" <<<"$0" && grep -q "\[판단 세션\] 4번" <<<"$0" && grep -q "메시지 msg_master_1(status.*X-AD 범위 결정" orchestration/state/drive/judge-4.md' "$o" "$jd3"
+jd4=$(python3 -c 'import json; print(json.load(open("orchestration/state/drive.json"))["active"])')
+python3 - "$W/sw/done.json" "$jd4" <<'PY'
+import json, sys
+p, did = sys.argv[1:3]; ms = json.load(open(p))
+ms.append({"id": "msg_j4", "type": "worker_done", "handled": True, "createdAt": 0, "subject": "done", "body": "판단: 완료", "payload": json.dumps({"dispatchId": did})})
+ms.append({"id": "msg_watch_1", "type": "status", "handled": False, "createdAt": 0, "from": "watch", "subject": "예약 점검: 한도 풀림 1", "body": "예약 점검(quota_watch): 한도 풀림", "payload": "{}"})
+json.dump(ms, open(p, "w"), ensure_ascii=False)
+PY
+python3 $T/task_status.py X-DR running >/dev/null
+printf '{"launch": ["--agent", "claude", "X-DR"]}\n{"launch": "--review X-AD"}\n' > orchestration/state/drive/requests.jsonl
+o=$($AD $SW python3 $T/drive.py --once 2>&1)
+check "drive: running 작업의 새 재투입 요청도 거부되지 않고 투입 · 문자열 launch 오용 차단 · 예약 점검에 quota_switch 실행" bash -c 'grep -q "판단 세션 요청 투입: launch.sh --agent claude X-DR → 됨" <<<"$0" && grep -q "launch는 인자 배열이어야 한다" <<<"$0" && grep -q "\[자동\] 예약 점검 → quota_switch.py" <<<"$0" && grep -A10 "id: X-DR" orchestration/tasks.yaml | grep -q "status: running"' "$o"
+check "status: review 상태에 hold가 걸린 작업(X-AD)도 보류 목록에 표시" bash -c 'python3 orchestration/tools/status.py --no-orca | grep -q "보류 X-AD: 범위 결정 필요"'
+check "routing: 검토 없이 보완(retry)을 다시 낼 때 직전 실패·거절 모델을 피하고 난이도를 올린다" python3 -c "
+import sys; sys.path.insert(0,'$T'); import routing, kitlib
+cfg=kitlib.load_config('.'); _,tasks=kitlib.all_tasks('.',cfg)
+open('orchestration/state/dispatch.tsv','a').write('X-DR retry-r1\ttask_dr1\tctx_dr_fail\tx-dr\t2027-01-02 10:00:00\tcodex\tgpt-6.2-sol\thigh\tcodex-sol\t3.0\t\n')
+d=routing.route('.',cfg,'X-DR',tasks,'retry',quota={})
+assert d['key']!='codex-sol' and any('앞선 시도 실패' in r for r in d['reasons']), d"
+check "status·task_status·orca_cli: 복수 계열 교집합 판정 · 공백 값 뒤 주석 보존 · /usr/bin/orca 회피" python3 -c "
+import os, sys, tempfile; sys.path.insert(0,'$T'); import kitlib, status, task_status
+s=task_status.set_field('- id: A\n  hold: \"기다리는 중\" # 비고\n','A','hold','\"새 사유\"')
+assert s.endswith('hold: \"새 사유\" # 비고\n'), s
+d=tempfile.mkdtemp(); open(d+'/orca-ide','w').write('#!/bin/sh\n'); os.chmod(d+'/orca-ide',0o755)
+old_cmd,old_path=os.environ.pop('ORCA_CLI_COMMAND',None),os.environ.get('PATH','')
+try:
+    os.environ['PATH']=d+':/usr/bin'
+    assert kitlib.orca_cli().endswith('/orca-ide'), kitlib.orca_cli()
+finally:
+    if old_cmd is not None: os.environ['ORCA_CLI_COMMAND']=old_cmd
+    os.environ['PATH']=old_path"
 cp "$W/kit.yaml.pre-drive" orchestration/kit.yaml; rm -f "$W/sw/done.json"
 unset FAKE_SW_DID FAKE_SW_TITLE
 $M cooldown claude --min 1440 --reason 'Orca에서 꺼진 에이전트' >/dev/null   # 위에서 푼 쿨다운을 되돌린다(뒤 대시보드 시험이 쓴다)
@@ -1137,6 +1196,199 @@ o=$(TYPESAFE_API_KEY=wrong $M route --json X-DOC 2>/dev/null)
 check "JEV 실패하면 규칙 분류로" python3 -c "import json,sys;d=json.loads(sys.argv[1]);sys.exit(0 if 'error' in d['jev'] and d['difficulty']==float(sys.argv[2]) else 1)" "$o" "$base"
 kill $jpid 2>/dev/null; wait $jpid 2>/dev/null
 cp "$W/models.yaml.pre-jev" orchestration/models.yaml
+
+# v0.16.0: (1) 비LLM 사전 충돌 감지·병합 순서 결정(gate.py --plan·다중 병합) (2) 정형 판단 액션(requests.jsonl·task_status --hold/--unhold)
+#          (3) 자가 치유 상태 재조정(무응답 고아 감지·내장 주기 점검) (4) 투입 전 명세 반례·모호한 약속·out_of_scope 검증
+echo "[11] v0.16 사전 충돌 정렬 · 정형 판단 액션 · 상태 재조정 · 반례 검증"
+mkdir -p "$W/v16-bak"
+cp orchestration/kit.yaml orchestration/tasks.yaml orchestration/state/dispatch.tsv orchestration/state/issues.md "$W/v16-bak/"
+cp orchestration/state/events.jsonl "$W/v16-bak/events.jsonl" 2>/dev/null || true
+v16_api_base=$(git rev-parse int/api)
+
+# 11-1) gate.py --plan · 다중 작업 정렬 병합 (겹침 없음 → 같은 파일 깨끗한 3방향 병합 → 후보 간 충돌 작은 쪽 먼저)
+git checkout -q int/api
+mkdir -p api
+printf 'L1\nL2\nL3\nL4\nL5\n' > api/shared.txt
+git add api/shared.txt && git commit -qm "[I-API] shared base"
+git checkout -q -b req/X-PA int/api && echo ok > api/disjoint.txt && git add api/disjoint.txt && git commit -qm "[X-PA] disjoint"
+git checkout -q -b req/X-PB1 int/api && sed -i '1s/L1/L1_PB1/' api/shared.txt && git add api/shared.txt && git commit -qm "[X-PB1] top"
+git checkout -q -b req/X-PB2 int/api && sed -i '5s/L5/L5_PB2/' api/shared.txt && git add api/shared.txt && git commit -qm "[X-PB2] bottom"
+git checkout -q -b req/X-PC1 int/api && sed -i '3s/L3/L3_PC1/' api/shared.txt && git add api/shared.txt && git commit -qm "[X-PC1] mid1"
+git checkout -q -b req/X-PC2 int/api && sed -i '3s/L3/L3_PC2/' api/shared.txt && echo a > api/c2a.txt && echo b > api/c2b.txt && git add api/ && git commit -qm "[X-PC2] mid2+2"
+git checkout -q main
+cat >> orchestration/tasks.yaml <<'YAML'
+- {id: X-PA, title: 비겹침 변경, layer: L2, module: api, branch: req/X-PA, base: int/api, deps: [], write_scope: [api/], acceptance: "a", guarantees: ["a"], out_of_scope: ["x"], status: review}
+- {id: X-PB1, title: 상단 수정, layer: L2, module: api, branch: req/X-PB1, base: int/api, deps: [], write_scope: [api/], acceptance: "b1", guarantees: ["b1"], out_of_scope: ["x"], status: review}
+- {id: X-PB2, title: 하단 수정, layer: L2, module: api, branch: req/X-PB2, base: int/api, deps: [], write_scope: [api/], acceptance: "b2", guarantees: ["b2"], out_of_scope: ["x"], status: review}
+- {id: X-PC1, title: 중단 충돌 소, layer: L2, module: api, branch: req/X-PC1, base: int/api, deps: [], write_scope: [api/], acceptance: "c1", guarantees: ["c1"], out_of_scope: ["x"], status: review}
+- {id: X-PC2, title: 중단 충돌 대, layer: L2, module: api, branch: req/X-PC2, base: int/api, deps: [], write_scope: [api/], acceptance: "c2", guarantees: ["c2"], out_of_scope: ["x"], status: review}
+YAML
+python3 - <<'PY'
+import yaml
+p = "orchestration/kit.yaml"; d = yaml.safe_load(open(p))
+d["project"]["git_remote"] = ""
+d["project"]["build_cmd"] = "true"
+d["project"]["test_cmd"] = "true"
+d["flow"] = {"auto_review": True, "auto_retry": True, "auto_gate": True, "gate": {"evidence": False}}
+d["drive"] = {"auto_launch": False, "reconcile": True, "watch_s": 60}
+d["orca"]["work_run"] = "run_v16"
+yaml.safe_dump(d, open(p, "w"), allow_unicode=True, sort_keys=False)
+PY
+pj=$(python3 $T/gate.py --plan --json X-PC2 X-PB2 X-PA X-PB1 X-PC1)
+check "gate --plan --json: 비겹침 → 깨끗한 3방향 겹침 → 충돌(작은 변경 먼저) 순서" python3 -c '
+import json, sys
+d = json.loads(sys.argv[1])
+assert d["order"] == ["X-PA", "X-PB1", "X-PB2", "X-PC1", "X-PC2"], d["order"]
+assert any({o["a"], o["b"]} == {"X-PB1", "X-PB2"} and "api/shared.txt" in o["files"] for o in d["overlaps"]), d["overlaps"]
+assert any({c["a"], c["b"]} == {"X-PC1", "X-PC2"} and "api/shared.txt" in c["files"] for c in d["conflicts"]), d["conflicts"]
+' "$pj"
+pt=$(python3 $T/gate.py --plan X-PC2 X-PB2 X-PA X-PB1 X-PC1 2>&1)
+check "gate --plan 텍스트: 추천 순서·자동 병합 가능·충돌 예상 출력" bash -c 'grep -q "추천 순서: X-PA → X-PB1 → X-PB2 → X-PC1 → X-PC2" <<<"$0" && grep -q "같은 파일 수정(자동 병합 가능)" <<<"$0" && grep -q "! 충돌 예상 X-PC1 ↔ X-PC2" <<<"$0"' "$pt"
+gm=$(python3 $T/gate.py --no-push X-PB2 X-PA X-PB1 2>&1)
+check "gate 다중 실행: X-PA → X-PB1 → X-PB2 순으로 한 번에 병합·merged 전이" bash -c '
+grep -q "병합 순서(비겹침·작은 변경 우선): X-PA → X-PB1 → X-PB2" <<<"$0" &&
+python3 -c "import yaml; t={x[\"id\"]:x for x in yaml.safe_load(open(\"orchestration/tasks.yaml\"))[\"tasks\"]}; assert all(t[k][\"status\"]==\"merged\" for k in (\"X-PA\",\"X-PB1\",\"X-PB2\"))" &&
+git show int/api:api/disjoint.txt | grep -qx ok &&
+git show int/api:api/shared.txt | grep -qx L1_PB1 &&
+git show int/api:api/shared.txt | grep -qx L5_PB2
+' "$gm"
+
+# 7-2) task_status --hold/--unhold · drive 정형 requests.jsonl(status·hold·unhold·issue·extra·gate·검증 거부) · 상태 재조정(_reconcile)
+python3 $T/task_status.py X-PC1 --hold "충돌 조정 대기" >/dev/null
+check "task_status --hold: 흐름형 항목에 hold 추가" python3 -c "import yaml; t={x['id']:x for x in yaml.safe_load(open('orchestration/tasks.yaml'))['tasks']}; assert t['X-PC1'].get('hold')=='충돌 조정 대기', t['X-PC1']"
+python3 $T/task_status.py X-PC1 review --unhold >/dev/null
+check "task_status --unhold: 흐름형 항목에서 hold 제거·status 유지" python3 -c "import yaml; t={x['id']:x for x in yaml.safe_load(open('orchestration/tasks.yaml'))['tasks']}; assert not t['X-PC1'].get('hold') and t['X-PC1']['status']=='review', t['X-PC1']"
+cat >> orchestration/tasks.yaml <<'YAML'
+- id: X-ORP
+  title: 무응답 종료 고아 작업
+  layer: L2
+  module: api
+  branch: req/X-PC1
+  base: int/api
+  deps: []
+  write_scope: [api/]
+  acceptance: "고아 복구 확인"
+  guarantees: ["고아 감지"]
+  out_of_scope: ["외부"]
+  status: running
+YAML
+printf 'X-ORP\ttask_orp\tctx_orp1\tx-orp\t2026-11-29 10:00:00\tclaude\tclaude-opus-5-5\thigh\tclaude-opus\t3.0\t\n' >> orchestration/state/dispatch.tsv
+printf 'X-PC2\ttask_w2\tctx_rm1\tx-pc2\t2026-11-29 10:05:00\tclaude\tclaude-opus-5-5\thigh\tclaude-opus\t3.0\t\n' >> orchestration/state/dispatch.tsv
+cat > "$W/fake-orca-v16.py" <<'PY'
+import json, os, sys, time
+a = " ".join(sys.argv[1:]); open(os.environ["FAKE_V16_LOG"], "a").write(a + "\n")
+def out(o): print(json.dumps(o)); sys.exit(0)
+now, h = time.time() * 1000, 3600 * 1000
+if a.startswith("account list"):
+    w = {"usedPercent": 20, "windowMinutes": 300, "resetsAt": now + 3 * h}
+    out({"ok": True, "result": {"rateLimits": {p: {"provider": p, "status": "ok", "session": w, "weekly": w} for p in ("claude", "codex", "grok", "antigravity")}}})
+if "worker-list" in a:
+    out({"ok": True, "result": {"workers": [
+        {"dispatchId": "ctx_orp1", "taskId": "task_orp", "state": "failed", "liveness": "exited", "workspace": "ws::/tmp/x-orp"},
+        {"dispatchId": "ctx_rm1", "taskId": "task_w2", "state": "running", "liveness": "alive", "workspace": "ws::/tmp/x-pc2"}]}})
+if "task-list" in a:
+    out({"ok": True, "result": {"tasks": [{"id": "task_orp", "title": "X-ORP"}, {"id": "task_w2", "title": "X-PC2"}]}})
+if "worker-show" in a and "ctx_rm1" in a:
+    out({"ok": True, "result": {"waitingOnHuman": True, "observation": {"agentWait": {"evidence": "prompt-text",
+         "prompt": 'Bash: rm -rf "$EMPTY/out" · Do you want to proceed?'}}}})
+if "worker-show" in a:
+    out({"ok": True, "result": {"waitingOnHuman": False}})
+if "worker-read" in a:
+    out({"ok": True, "result": {"transcript": {"messages": []}, "terminal": {"tail": ["ok"]}}})
+if "orchestration deny" in a:
+    out({"ok": True, "result": {"denied": True}})
+if a.startswith("worktree list"):
+    out({"ok": True, "result": {"worktrees": []}})
+if "inbox" in a:
+    out({"ok": True, "result": {"messages": [
+        {"id": "msg_perm_v16", "type": "escalation", "handled": False, "subject": "Worker is waiting on a permission prompt",
+         "body": 'rm -rf "$EMPTY/out"', "payload": json.dumps({"dispatchId": "ctx_rm1", "approvalId": "apr_v16"})}]}})
+if "worker-start" in a:
+    out({"ok": True, "result": {"dispatchId": "ctx_judge_v16"}})
+if "orchestration send" in a or "orchestration reply" in a:
+    out({"ok": True, "result": {}})
+out({"ok": False, "error": {"message": "unhandled: " + a}})
+PY
+printf '#!/bin/sh\nexec python3 %s "$@"\n' "$W/fake-orca-v16.py" > "$W/fake-orca-v16"; chmod +x "$W/fake-orca-v16"
+mkdir -p orchestration/state/drive
+cat > orchestration/state/drive.json <<'JSON'
+{"seen": ["msg_perm_v16"], "pending": [], "judges": [], "active": null, "n": 0, "done_sent": false, "last_watch": 1}
+JSON
+cat > orchestration/state/drive/requests.jsonl <<'JSONL'
+{"hold": {"task": "X-PC1", "reason": "임시 보류"}}
+{"unhold": "X-PC1", "status": {"task": "X-PC1", "value": "review"}}
+{"issue": "X-PC1 먼저 병합하고 X-PC2는 기준 동기화하기로 결정"}
+{"extra": {"task": "X-PC2", "text": "## 추가 지시\napi/shared.txt 3행 충돌을 정리한다."}}
+{"status": {"task": "X-PC2", "value": "invalid_state"}}
+{"gate": ["X-PC1"]}
+JSONL
+: > "$W/v16.log"
+do_out=$(ORCA_CLI_COMMAND="$W/fake-orca-v16" FAKE_V16_LOG="$W/v16.log" python3 $T/drive.py --once 2>&1)
+check "drive requests.jsonl: hold→unhold→status·issue·extra·gate 원자 반영 + 잘못된 status 거부" bash -c '
+python3 -c "import yaml; t={x[\"id\"]:x for x in yaml.safe_load(open(\"orchestration/tasks.yaml\"))[\"tasks\"]}; assert t[\"X-PC1\"][\"status\"]==\"merged\" and not t[\"X-PC1\"].get(\"hold\") and t[\"X-PC2\"][\"status\"]==\"review\"" &&
+grep -q "X-PC1 먼저 병합하고 X-PC2는 기준 동기화하기로 결정" orchestration/state/issues.md &&
+grep -q "api/shared.txt 3행 충돌을 정리한다" orchestration/specs/X-PC2.extra.md &&
+grep -q "판단 세션 status 요청 거부(X-PC2" orchestration/state/drive/judge-1.md &&
+! test -f orchestration/state/drive/requests.jsonl
+' "$do_out"
+check "drive _reconcile: 보고 없이 끝난 고아 워커(ctx_orp1) 감지 + 내장 주기 점검(rm 자동 거절)" bash -c '
+grep -q "\[재조정\] X-ORP: 워커 ctx_orp1(new)가 보고 없이 끝남(failed)" <<<"$0" &&
+grep -q "상태 재조정(고아 감지) X-ORP: 워커 ctx_orp1(new)가 worker_done 없이 종료(state=failed)" orchestration/state/drive/judge-1.md &&
+grep -q "orchestration deny --dispatch ctx_rm1 --prompt apr_v16" "$1"
+' "$do_out" "$W/v16.log"
+
+# 7-3) validate_dag · render_spec: out_of_scope 누락 · 모호한 약속 · 판정/차단 반례 누락 경고 및 해소
+cat >> orchestration/tasks.yaml <<'YAML'
+- id: X-CE
+  title: 폴트 차단 판정기
+  layer: L2
+  module: api
+  branch: req/X-CE
+  base: int/api
+  deps: []
+  write_scope: [api/fault/]
+  acceptance: "연속 결측 시 폴트로 차단한다"
+  guarantees: ["오류를 적절히 처리한다", "연속 3회 결측 시 폴트 상태를 올린다"]
+  status: todo
+YAML
+vo1=$(python3 $T/validate_dag.py 2>&1)
+check "validate_dag: out_of_scope 없음 · 모호한 약속('적절히') · 판정 작업 반례 조건 없음 경고" bash -c '
+grep -q "X-CE: out_of_scope(범위 밖) 없음" <<<"$0" &&
+grep -q "X-CE: 모호한 약속 .오류를 적절히 처리한다." <<<"$0" &&
+grep -q "X-CE: 반례(정상 유지·오탐 방지) 조건 없음" <<<"$0"
+' "$vo1"
+python3 - <<'PY'
+import yaml
+p = "orchestration/tasks.yaml"; d = yaml.safe_load(open(p))
+for t in d["tasks"]:
+    if t["id"] == "X-CE":
+        t["guarantees"] = ["연속 3회 결측 시 `fault=true`와 오류 코드 503을 반환한다"]
+        t["out_of_scope"] = ["하드웨어 전원 물리 차단"]
+        t["counterexamples"] = ["결측 2회 이하 정상 신호는 폴트로 올리지 않고 200으로 통과시킨다"]
+yaml.safe_dump(d, open(p, "w"), allow_unicode=True, sort_keys=False)
+PY
+vo2=$(python3 $T/validate_dag.py 2>&1)
+check "validate_dag: 구체 수치·out_of_scope·counterexamples를 채우면 X-CE 경고 0" bash -c '! grep -q "X-CE:" <<<"$0"' "$vo2"
+python3 $T/render_spec.py --no-extra X-CE >/dev/null
+python3 $T/render_spec.py --review X-CE >/dev/null
+check "render_spec: 구현·검토 명세에 반례·경계 시험 절과 정상 오탐 안내 렌더링" bash -c '
+grep -q "정상 입력에서 오탐하지 않는 반례 시험" orchestration/specs/X-CE.md &&
+grep -q "### 반례·경계 시험 (반드시 시험으로 입증)" orchestration/specs/X-CE.md &&
+grep -q "결측 2회 이하 정상 신호는 폴트로 올리지 않고 200으로 통과시킨다" orchestration/specs/X-CE.md &&
+grep -q ".반례·경계 시험. 항목도 보장 목록과 똑같이 시험 존재와 실행 통과를 확인한다" orchestration/specs/X-CE.review.md &&
+grep -q "### 반례·경계 시험 (반드시 시험으로 입증)" orchestration/specs/X-CE.review.md
+'
+
+# v0.16 시험 뒤 원상 복구 (뒤 대시보드 시험이 이전 상태를 그대로 쓰게)
+cp "$W/v16-bak/kit.yaml" orchestration/kit.yaml
+cp "$W/v16-bak/tasks.yaml" orchestration/tasks.yaml
+cp "$W/v16-bak/dispatch.tsv" orchestration/state/dispatch.tsv
+cp "$W/v16-bak/issues.md" orchestration/state/issues.md
+if [ -f "$W/v16-bak/events.jsonl" ]; then cp "$W/v16-bak/events.jsonl" orchestration/state/events.jsonl; else rm -f orchestration/state/events.jsonl; fi
+rm -rf orchestration/state/drive orchestration/state/drive.json orchestration/specs/X-PC2.extra.md orchestration/specs/X-CE.md orchestration/specs/X-CE.review.md
+git branch -f int/api "$v16_api_base"
+git branch -D req/X-PA req/X-PB1 req/X-PB2 req/X-PC1 req/X-PC2 2>/dev/null || true
+git add -A && git commit -qm "[L0] post-v16 restore" --allow-empty >/dev/null 2>&1 || true
 
 # 대시보드 개요: 상태 열 보드 · 웨이브 × 모듈 격자 · 구독 칩(쿨다운) · 투입한 작업의 모델 칩
 python3 $T/dashboard/build.py --out $W/dash2.html >/dev/null 2>&1

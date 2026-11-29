@@ -730,7 +730,7 @@ def read_quota(repo, refresh=False, net=True, timeout=15):
         return c.get("providers") or {}
     if not net:
         return {}
-    code, out, err = _run([os.environ.get("ORCA_CLI_COMMAND") or "orca", "account", "list", "--json"], timeout)
+    code, out, err = _run([kitlib.orca_cli(), "account", "list", "--json"], timeout)
     prov = {}
     try:
         d = json.loads(out)
@@ -1168,16 +1168,27 @@ def route(repo, cfg, tid, tasks, mode="new", live_dids=None, refresh=False, cata
     catalog = resolve_catalog(catalog, disc)
     t = tasks[tid]
     rows = read_dispatch(repo, set(tasks))
-    outs = outcomes(rows, tasks, read_feedback(repo), catalog["models"], skip=read_switches(repo))
+    switches = read_switches(repo)
+    outs = outcomes(rows, tasks, read_feedback(repo), catalog["models"], skip=switches)
     fails = failed_keys(outs, tid)
-    prior = len([o for o in outs if o["kit_id"] == tid and o["score"] < 0.5])
-    c = classify(t, tasks, pol, mode, prior_fails=prior if mode == "new" else 0)
+    hard_fails = {o["key"] for o in outs if o["kit_id"] == tid and o["score"] <= 0.0}
+    # 검토를 거치지 않고 같은 모드를 다시 낼 때(워커 실패·거절 직후 재투입): 살아 있지 않은 직전 시도의 모델도 실패로 피한다
+    trows = [r for r in rows if r["kit_id"] == tid and r["did"] not in switches]
+    if trows and mode in ("new", "retry") and not (live_dids and trows[-1]["did"] in live_dids):
+        last_r = trows[-1]
+        if (mode == "retry" and last_r["mode"] == "retry") or (mode == "new" and last_r["mode"] in ("new", "handoff")):
+            lk = key_of_row(last_r, catalog["models"])
+            if lk:
+                fails.add(lk)
+                hard_fails.add(lk)
+    prior = len([o for o in outs if o["kit_id"] == tid and o["score"] < 0.5]) if mode == "new" else len(hard_fails)
+    c = classify(t, tasks, pol, mode, prior_fails=prior if mode in ("new", "retry") else 0)
     jv = apply_jev(c, t, repo, pol, mode, net=jev_net)
     impl = [r for r in rows if r["kit_id"] == tid and r["mode"] in ("new", "retry", "handoff") and r["agent"]]
     ctx = {"objective": str(t.get("objective") or rcfg(pol, "objective", "balanced")),
            "learned": learned(outs), "running": running_by_agent(rows, tasks, live_dids),
            "usage": orca_usage(1) if rcfg(pol, "daily_soft_tokens") else {},
-           "failed": fails if mode in ("new", "handoff") else set(),
+           "failed": fails if mode in ("new", "handoff") else (hard_fails if mode == "retry" else set()),
            # 교차 검토: 이 작업의 코드를 쓴 구독 전부(한도로 이어받았으면 앞뒤 구독 모두)
            "avoid_agents": sorted({r["agent"] for r in impl}) if mode == "review" and rcfg(pol, "cross_review", True) else [],
            # 같은 모델이 자기 구현을 검토하는 것은 가장 나쁘다: 구독 회피와 별도로 더 깎는다

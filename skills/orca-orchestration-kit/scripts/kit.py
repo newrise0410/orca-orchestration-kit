@@ -454,7 +454,9 @@ def set_kit_yaml(target, key, value, dry):
 
 
 def orca_cmd():
-    return os.environ.get("ORCA_CLI_COMMAND") or "orca"
+    sys.path.insert(0, str(KIT_ROOT / "tools"))
+    import kitlib
+    return kitlib.orca_cli()
 
 
 def run_orca(args, dry):

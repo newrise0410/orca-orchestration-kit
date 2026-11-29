@@ -46,7 +46,7 @@ NEW_WT = ("new-top-level", "new-child")
 
 
 def orca():
-    return os.environ.get("ORCA_CLI_COMMAND") or "orca"
+    return kitlib.orca_cli()
 
 
 def ref_exists(repo, name):

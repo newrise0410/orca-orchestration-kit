@@ -37,7 +37,7 @@ REMIND_MIN = 30
 
 
 def orca_cli():
-    return os.environ.get("ORCA_CLI_COMMAND") or shutil.which("orca") or "orca"
+    return kitlib.orca_cli()
 
 
 def run_json(args, timeout=120):
