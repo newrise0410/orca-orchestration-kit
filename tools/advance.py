@@ -9,7 +9,7 @@
 
 전이 (kit.yaml flow.*, 없으면 기본값):
   구현 '결과: 통과'           → tasks.yaml review → 검토 투입(launch --review, 2회차부터 --suffix rN)      [flow.auto_review]
-  검토 '판정: 통과'           → 실적 pass(M 있으면 minor) 기록 → [판단] 병합 관문(procedures/merge-gate.md)
+  검토 '판정: 통과'           → 실적 pass(M 있으면 minor) 기록 → flow.auto_gate면 병합 관문(gate.py)까지 [자동], 아니면 [판단]
   검토 '판정: 차단 · 계열: X'  → 실적 major + 계열 기록 → 같은 계열이 review.scope_escalate_after회 연속이면
                                 tasks.yaml hold + [판단] 범위 결정, 아니면 보고서를 지적으로 보완 투입(launch --retry)  [flow.auto_retry]
   그 밖(부분·실패·형식 없음·L1·게이트·review: false) → [판단]
@@ -150,6 +150,19 @@ def main(argv=None):
         if not a.dry_run and tag != "건너뜀":
             kitlib.log_event(repo, "advance:" + tag, tid, text=text, **ev)
 
+    def gate(tid, lead, **ev):
+        """flow.auto_gate면 병합 관문(gate.py)까지 돈다. 통과만 [자동], 나머지는 이유와 함께 [판단]."""
+        if not flow("auto_gate", False):
+            return False
+        rc, o = run_tool([sys.executable, str(T / "gate.py"), tid], a.dry_run)
+        last = o.splitlines()[-1] if o else "?"
+        first = next((ln for ln in o.splitlines() if ln.startswith("관문 ")), last)
+        if rc == 0:
+            note("자동", tid, f"{lead} → 병합 관문 통과 · status merged: {last.split(': ', 1)[-1]}" if not a.dry_run else f"{lead} → 병합 관문(gate.py)", **ev)
+        else:
+            note("판단", tid, f"{lead} → 병합 관문에서 멈춤(통합 브랜치는 그대로, rc {rc}) → 원인을 보고 보완·재실행(tools/gate.py {tid}): {first}", **ev)
+        return True
+
     for m in sorted(msgs, key=lambda x: str(x.get("createdAt") or x.get("id"))):
         mid = m.get("id")
         if mid in done and not a.message:
@@ -183,8 +196,9 @@ def main(argv=None):
             if p["verdict"] == "통과":
                 verdict = "minor" if (p["m"] or 0) > 0 else "pass"
                 rc, o = run_tool([sys.executable, str(T / "models.py"), "feedback", tid, verdict, "--note", f"advance: 검토 {r['title']} 통과"], a.dry_run)
-                note("판단", tid, f"검토 통과(실적 {verdict}) → 병합 관문(procedures/merge-gate.md): 보고서 경로 가져오기 → build → 전체 시험 → 스모크",
-                     message=mid, did=did, verdict=verdict)
+                if not gate(tid, f"검토 통과(실적 {verdict})", message=mid, did=did, verdict=verdict):
+                    note("판단", tid, f"검토 통과(실적 {verdict}) → 병합 관문(tools/gate.py {tid} — build → 전체 시험 → 반영을 한 번에. flow.auto_gate를 켜면 자동)",
+                         message=mid, did=did, verdict=verdict)
             elif p["verdict"] == "차단":
                 cats = p["categories"]
                 verdict = "major"
@@ -240,7 +254,8 @@ def main(argv=None):
             note("건너뜀", tid, f"구현 보고인데 작업 status가 {stat or '?'}(running 아님)")
         elif p["result"] == "통과" and str(p["outcome"] or "succeeded") != "failed":
             if t.get("review") is False or not flow("auto_review", True):
-                note("판단", tid, "구현 통과 → 검토 없이 가는 작업(review: false 또는 flow.auto_review 꺼짐): 병합 관문", message=mid, did=did)
+                if not gate(tid, "구현 통과(검토 없는 작업)", message=mid, did=did):
+                    note("판단", tid, f"구현 통과 → 검토 없이 가는 작업(review: false 또는 flow.auto_review 꺼짐): 병합 관문(tools/gate.py {tid})", message=mid, did=did)
             else:
                 prior = sum(1 for x in rows if x["kit_id"] == tid and x["mode"] == "review")
                 args = [str(T / "launch.sh"), "--review"] + (["--suffix", next_suffix(rows, tid, "review", repo, "review")] if prior else []) + [tid]
