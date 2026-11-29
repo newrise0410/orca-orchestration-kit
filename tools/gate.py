@@ -2,7 +2,7 @@
 """병합 관문을 한 번의 호출로: req/<ID> → 통합 브랜치(작업의 base) 병합 → build → 전체 시험 → (스모크) → 기록 → 반영 → status merged.
 
   orchestration/tools/gate.py <작업ID> [...]      # 관문 실행(여럿이면 비겹침·작은 변경 순으로 정렬해 차례로)
-  orchestration/tools/gate.py --ready             # review 상태(hold 없음)인 통합 대상 작업을 순서대로 모두 병합
+  orchestration/tools/gate.py --ready             # review 상태(hold 없음)이고 검토 통과 기록이 있는 통합 대상 작업을 순서대로 병합
   orchestration/tools/gate.py --plan [작업ID ...] # 파일 겹침·3방향 충돌(git merge-tree)을 미리 재고 병합 순서만 출력
   orchestration/tools/gate.py --dry-run <작업ID>  # 무엇을 할지만
   orchestration/tools/gate.py --no-push <작업ID>  # 원격에는 올리지 않는다
@@ -105,6 +105,28 @@ def candidate_ids(cfg, tasks, tids=None):
     return [str(t["id"]) for t in tasks.values() if str(t.get("layer")) != "L1" and not kitlib.is_gate(t, cfg)
             and str(t.get("branch") or "") and str(t.get("base") or "").startswith(ip)
             and str(t.get("status", "")).lower() == "review" and not t.get("hold")]
+
+
+def review_passed(repo, cfg, tasks, tid):
+    """--ready용: 검토가 끝나 통과했는가 → (bool, 아니면 이유). status review는 검토 워커를 띄운 직후부터라 그것만으로는 통과가 아니다.
+    마지막 검토 투입 뒤에 구현 투입(보완)이 없고, 그 검토 뒤의 마지막 실적(route_feedback.tsv)이 pass·minor여야 한다."""
+    import routing
+    t = tasks.get(tid) or {}
+    if t.get("review") is False or not kitlib.cfg_get(cfg, "flow.auto_review", True):
+        return True, ""
+    rows = [r for r in routing.read_dispatch(repo, set(tasks)) if r["kit_id"] == tid]
+    rv = [r for r in rows if r["mode"] == "review"]
+    if not rv:
+        return False, "검토 투입 기록 없음"
+    last = rv[-1]
+    if any(r["mode"] != "review" and r["ts"] > last["ts"] for r in rows):
+        return False, "마지막 검토 뒤에 보완 투입이 있다(다시 검토 전)"
+    fb = [f for f in routing.read_feedback(repo) if f["kit_id"] == tid and f["ts"] >= last["ts"]]
+    if not fb:
+        return False, "검토 판정 기록 없음(검토 진행 중이거나 보고 미처리)"
+    if fb[-1]["score"] < 0.7:
+        return False, "마지막 검토 판정이 차단"
+    return True, ""
 
 
 def plan_order(repo, cfg, tasks, tids=None):
@@ -357,7 +379,7 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description="병합 관문: req → 통합 브랜치 병합·build·전체 시험·기록·반영(다중 작업은 비겹침 순 정렬)")
     ap.add_argument("tasks", nargs="*")
     ap.add_argument("--plan", action="store_true", help="파일 겹침·3방향 충돌을 미리 재고 병합 순서만 출력")
-    ap.add_argument("--ready", action="store_true", help="status가 review(hold 없음)인 통합 대상 작업을 순서대로 병합")
+    ap.add_argument("--ready", action="store_true", help="status가 review(hold 없음)이고 검토 통과 기록이 있는 통합 대상 작업을 순서대로 병합")
     ap.add_argument("--json", action="store_true", help="--plan 결과를 JSON으로")
     ap.add_argument("--dry-run", dest="dry_run", action="store_true")
     ap.add_argument("--no-push", dest="no_push", action="store_true")
@@ -376,7 +398,19 @@ def main(argv=None):
         ap.error("작업 ID를 주거나 --ready 또는 --plan을 지정한다")
     if len(a.tasks) == 1 and not a.ready:
         return run_one(repo, cfg, tasks, a.tasks[0], a)
-    pl = plan_order(repo, cfg, tasks, a.tasks or None)
+    want = a.tasks or None
+    if not want:   # --ready: 검토 통과가 확인된 것만. 나머지는 이유를 보이고 건드리지 않는다
+        want = []
+        for tid in candidate_ids(cfg, tasks):
+            ok, why = review_passed(repo, cfg, tasks, tid)
+            if ok:
+                want.append(tid)
+            else:
+                print(f"제외 {tid}: {why} — 검토 통과를 직접 확인했으면 ID를 지정해 실행한다(gate.py {tid})")
+        if not want:
+            print("병합할 대상 작업 없음")
+            return 0
+    pl = plan_order(repo, cfg, tasks, want)
     if not pl["order"]:
         print("병합할 대상 작업 없음")
         return 0
