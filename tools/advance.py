@@ -132,6 +132,10 @@ def main(argv=None):
     _, tasks = kitlib.all_tasks(repo, cfg)
     rows = routing.read_dispatch(repo, set(tasks))
     by_did = {r["did"]: r for r in rows}
+    try:   # drive.py가 띄운 판단 세션의 보고는 drive가 받는다
+        judges = set(json.loads((routing.state_dir(repo) / "drive.json").read_text(encoding="utf-8")).get("judges") or [])
+    except (OSError, ValueError):
+        judges = set()
     ws = {}
     try:
         import status
@@ -173,6 +177,9 @@ def main(argv=None):
         ts = float(m.get("createdAt") or 0) / (1000 if float(m.get("createdAt") or 0) > 1e11 else 1)
         mark = lambda: done.add(mid)  # noqa: E731
         if ts and now - ts > max_age:
+            mark()
+            continue
+        if did in judges:
             mark()
             continue
         if not r or not r["kit_id"]:

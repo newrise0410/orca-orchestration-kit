@@ -56,6 +56,7 @@
 | **worker_done이 오면 먼저** | `python3 orchestration/tools/advance.py` — 정해진 전이(구현 통과 → 검토 투입, 검토 차단 → 실적·보완 투입, 같은 계열 2회 → hold)는 도구가 하고 `[판단]` 줄만 남긴다. `--dry-run`으로 미리 본다 |
 | 긴 명령(시간 제한·한 번의 호출) | `orchestration/tools/run_logged.sh <초> <로그> -- <명령>` (병합 확인의 빌드·전체 시험·스모크도) |
 | 작업별 토큰(호출 수 × 문맥) | `python3 orchestration/tools/usage.py --since 6h` (지표 문서의 작업별 행) |
+| 상주 매니저 없이 돌리기(정해진 전이·투입은 스크립트, `[판단]`·질문만 짧은 새 판단 세션에) | Orca 터미널의 일반 셸에서 `orchestration/tools/drive.py` (kit.yaml `drive:`·`flow.auto_gate`). 이때 이 문서의 메일함 운영 절은 스크립트가 대신한다 |
 | 병합 관문(req → 통합 브랜치: 병합·build·전체 시험·기록·반영·merged를 한 번에. 실패면 통합 브랜치 그대로) | `python3 orchestration/tools/gate.py [--dry-run] <ID>` (`flow.auto_gate: true`면 advance가 자동으로) |
 | 효과 지표(처리 시간·겹침·재작업·복구·자동 전이) | `python3 orchestration/tools/metrics.py --since 7d [--tokens]` (이정표마다 지표 문서에) |
 | 전체 시험 동시 수 제한 | `orchestration/tools/slot.sh test -- <시험 명령>` (줄은 status.py의 '슬롯 대기'·'슬롯 줄', 수는 kit.yaml `slots.test`) |

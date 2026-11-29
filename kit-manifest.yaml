@@ -6,7 +6,7 @@
 #   module: core(항상) / run(실행 격리) / ros2(ROS 2 프로필) / review(검토 단계)
 #   render: true면 {{...}}를 채운다. keep: 설치 때 남겨 둘 자리표시자(부트스트랩에서 채움)
 #   mode:  실행 권한 등 (기본 644)
-version: 0.13.0
+version: 0.14.0
 
 files:
   # ── 공통 규칙
@@ -19,6 +19,7 @@ files:
   - {src: templates/sessions/worker-spec.md, dst: orchestration/templates/worker-spec.md, kind: managed, module: core, render: true}
   - {src: templates/sessions/integration-spec.md, dst: orchestration/templates/integration-spec.md, kind: managed, module: core, render: true}
   - {src: templates/sessions/review-spec.md, dst: orchestration/templates/review-spec.md, kind: managed, module: core, render: true}
+  - {src: templates/sessions/judge-spec.md, dst: orchestration/templates/judge-spec.md, kind: managed, module: core, render: true}
   - {src: templates/sessions/procedures/merge-gate.md, dst: orchestration/sessions/procedures/merge-gate.md, kind: managed, module: core, render: true}
   - {src: templates/sessions/procedures/review.md, dst: orchestration/sessions/procedures/review.md, kind: managed, module: core, render: true}
   # ── 오케스트레이션
@@ -57,6 +58,7 @@ files:
   - {src: tools/advance.py, dst: orchestration/tools/advance.py, kind: managed, module: core, mode: "755"}
   - {src: tools/metrics.py, dst: orchestration/tools/metrics.py, kind: managed, module: core, mode: "755"}
   - {src: tools/gate.py, dst: orchestration/tools/gate.py, kind: managed, module: core, mode: "755"}
+  - {src: tools/drive.py, dst: orchestration/tools/drive.py, kind: managed, module: core, mode: "755"}
   - {src: tools/worktree_sweep.py, dst: orchestration/tools/worktree_sweep.py, kind: managed, module: core, mode: "755"}
   - {src: tools/bench_scores.yaml, dst: orchestration/tools/bench_scores.yaml, kind: managed, module: core}
   - {src: tools/archive_tasks.py, dst: orchestration/tools/archive_tasks.py, kind: managed, module: core, mode: "755"}
