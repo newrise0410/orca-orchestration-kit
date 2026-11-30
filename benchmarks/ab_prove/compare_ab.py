@@ -78,7 +78,7 @@ def _git_task_commits(repo: Path, branch: str = "int/app") -> list[tuple[str, fl
     완료 시각은 그 작업 ID가 나오는 **마지막** 커밋(수정·병합·관문 기록 포함)이다 — 첫 구현 커밋을 완료로 잡으면 병합·관문 시간이 빠진다."""
     p = subprocess.run(["git", "-C", str(repo), "log", "--reverse", "--format=%ct%x09%s", branch],
                        capture_output=True, text=True)
-    rx = re.compile(r"(?:\[(T-\d{2})\]|Merge (?:branch ')?req/(T-\d{2}))")
+    rx = re.compile(r"(?:\[(T-\d{2})\]|\breq/(T-\d{2})\b)")   # 작업 커밋 · 병합 커밋 · 관문 기록 커밋(`[I-APP] req/T-01 병합 관문 기록`)
     last = {}
     for ln in (p.stdout or "").splitlines():
         ts_s, _, subj = ln.partition("\t")

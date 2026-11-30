@@ -78,7 +78,7 @@ drive:
   watch_s: 180                 # 내장 주기 감시 간격(초, 0이면 끔): 예약 실행 없이도 한도 정지·풀린 대기·필터 중단·빈 변수 rm·긴 명령을 점검
   commit: true                 # orchestration/ 아래 상태 변경을 [L0] drive: … 로 커밋(판단 세션이 도는 동안은 미룬다)
   exit_when_done: true         # 모든 작업이 merged면 마스터에 알리고 끝낸다
-  judge: {agent: "", model: "", effort: "", max_s: 1800}   # 판단 세션. 비우면 orca.agent·그 에이전트의 기본 모델. max_s: 이 초를 넘겨도 안 끝나면 기다리지 않고 진행(0이면 무제한)
+  judge: {agent: "", model: "", effort: "", max_s: 1800}   # 판단 세션. 비우면 orca.agent·그 에이전트의 기본 모델. max_s: 이 초를 넘겨도 안 끝나면 세션을 멈추고(worker-stop) 진행. 못 멈추면 끝날 때까지 기다리며 마스터에 알린다(0이면 무제한)
 
 # 멈춤 감시: status.py 정지 점검과 예약 점검(quota_watch.py install)이 쓴다
 watch:

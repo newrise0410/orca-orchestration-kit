@@ -233,6 +233,14 @@ def is_gate(t, cfg):
     return tid.startswith("G-") or tid in [str(g) for g in (cfg.get("gates") or [])]
 
 
+def is_gate_target(t, cfg):
+    """병합 관문(gate.py)이 다루는 작업인가: L1·게이트가 아니고, req 브랜치가 있고, base가 통합 브랜치(int/…)다.
+    L0 공통 작업(int/common → main)처럼 관문 대상이 아닌 작업은 status로 직접 닫는다."""
+    ip = str(cfg.get("integration_prefix") or "int/")
+    return (str(t.get("layer")) != "L1" and not is_gate(t, cfg)
+            and bool(str(t.get("branch") or "")) and str(t.get("base") or "").startswith(ip))
+
+
 def open_deps(t, tasks):
     """아직 merged가 아닌 선행 작업. L1 통합 작업은 상시 세션이라 L2 선행은 기다리지 않는다(먼저 띄워 두고 req마다 머지)."""
     out = []

@@ -32,38 +32,98 @@ def _drop_block(lines, j, key_indent):
             break
 
 
+BLOCK_HEAD = re.compile(r"^[|>][+\-0-9]*$")   # 블록 스칼라 머리: |  >  |-  >+  |2-  >-2 …
+
+
+def _flow_scan(lines, i, key):
+    """흐름형 항목({id: X, …})을 따옴표·중첩을 따라가며 훑어 맨 바깥 key를 찾는다(값·제목 안의 'key: …' 글자는 건너뛴다).
+    반환: ("found", 줄, 키 시작, 값 끝) | ("end", 줄, 닫는 } 위치) | None(닫는 }가 없다)"""
+    key_rx = re.compile(re.escape(key) + r":(?=[\s,}]|$)")
+    j, col, depth, q, at_start, found = i, lines[i].index("{") + 1, 1, None, True, None
+
+    def done(ve):
+        ln = lines[found[0]]
+        while ve > found[2] and ln[ve - 1].isspace():
+            ve -= 1
+        return ("found", found[0], found[1], ve)
+
+    while j < len(lines):
+        ln = lines[j]
+        while col < len(ln):
+            ch = ln[col]
+            if q == '"':
+                if ch == "\\":
+                    col += 2
+                    continue
+                if ch == '"':
+                    q = None
+            elif q == "'":
+                if ch == "'":
+                    if ln[col + 1:col + 2] == "'":
+                        col += 2
+                        continue
+                    q = None
+            elif ch in "\"'":
+                q, at_start = ch, False
+            elif ch == "#" and (col == 0 or ln[col - 1].isspace()):
+                break
+            elif ch in "[{":
+                depth, at_start = depth + 1, False
+            elif ch in "]}":
+                depth -= 1
+                if depth == 0:
+                    return done(col) if found else ("end", j, col)
+            elif ch == "," and depth == 1:
+                if found:
+                    return done(col)
+                at_start = True
+            elif depth == 1 and at_start and not ch.isspace():
+                m = key_rx.match(ln, col)
+                if m:
+                    found = (j, col, m.end())
+                at_start = False
+            col += 1
+        if found:   # 값은 한 줄 안에 있다고 본다
+            return done(min(col, len(ln)))
+        j, col = j + 1, 0
+    return None
+
+
+def _key_indent(ln, m):
+    """블록형 항목(`- id: X`)에서 그 항목 키들의 들여쓰기."""
+    return len(m.group(1)) + len(ln[len(m.group(1)):]) - len(ln[len(m.group(1)) + 1:].lstrip())
+
+
 def set_field(text, tid, key, value):
     """작업 tid의 key 값을 바꾸거나 넣는다(주석·서식 보존). status 말고 hold 같은 칸에도 쓴다(값은 YAML 그대로 들어간다)."""
     lines = text.split("\n")
     id_re = re.compile(r"^(\s*)-\s*(\{\s*)?id:\s*['\"]?" + re.escape(tid) + r"['\"]?\s*(,|$|\})")
-    kv = re.compile(r"(?<![\w-])" + re.escape(key) + r":\s*(\"(?:[^\"\\]|\\.)*\"|'(?:[^']|'')*'|[^,}#\s][^,}#]*?)?(?=\s*(,|\}|#|$))")
     for i, ln in enumerate(lines):
         m = id_re.match(ln)
         if not m:
             continue
         if m.group(2):  # 흐름형: 같은 줄(또는 닫는 } 까지)
-            j = i
-            while j < len(lines):
-                if kv.search(lines[j]):
-                    lines[j] = kv.sub(lambda _m: f"{key}: {value}", lines[j], count=1)
-                    return "\n".join(lines)
-                if "}" in lines[j]:
-                    k = lines[j].rindex("}")
-                    lines[j] = lines[j][:k].rstrip() + f", {key}: {value}" + lines[j][k:]
-                    return "\n".join(lines)
-                j += 1
-            raise SystemExit(f"{tid}: 흐름형 항목의 끝(}})을 찾지 못했다")
-        indent = len(m.group(1))
+            r = _flow_scan(lines, i, key)
+            if not r:
+                raise SystemExit(f"{tid}: 흐름형 항목의 끝(}})을 찾지 못했다")
+            if r[0] == "found":
+                _, j, ks, ve = r
+                lines[j] = lines[j][:ks] + f"{key}: {value}" + lines[j][ve:]
+            else:
+                _, j, k = r
+                lines[j] = lines[j][:k].rstrip() + f", {key}: {value}" + lines[j][k:]
+            return "\n".join(lines)
+        indent, kind = len(m.group(1)), _key_indent(ln, m)
         j = i + 1
         while j < len(lines):
             l2 = lines[j]
             if (re.match(r"^\s*-\s", l2) and len(l2) - len(l2.lstrip()) <= indent) or (l2.strip() and len(l2) - len(l2.lstrip()) <= indent):
                 break
             sm = re.match(r"^(\s*)" + re.escape(key) + r":\s*(\"(?:[^\"\\]|\\.)*\"|'(?:[^']|'')*'|[^#\n]*?)(\s*#.*)?$", l2)
-            if sm:
+            if sm and len(sm.group(1)) == kind:   # 그 항목의 키 줄만(블록 스칼라 본문 안의 'key: …' 줄은 아니다)
                 t = sm.group(3)
                 tail = (" " + t.lstrip() if not t.startswith(" ") else t) if t else ""
-                if re.match(r"^[|>][+-]?\d*$", sm.group(2).strip()):   # 블록 스칼라였으면 본문도 걷어 낸다
+                if BLOCK_HEAD.match(sm.group(2).strip()):   # 블록 스칼라였으면 본문도 걷어 낸다
                     _drop_block(lines, j + 1, len(sm.group(1)))
                 lines[j] = f"{sm.group(1)}{key}: {value}{tail}"
                 return "\n".join(lines)
@@ -71,7 +131,7 @@ def set_field(text, tid, key, value):
         # 그 칸이 없으면 항목 끝에 추가(뒤 빈 줄 앞)
         while j > i + 1 and not lines[j - 1].strip():
             j -= 1
-        lines.insert(j, " " * (indent + 2) + f"{key}: {value}")
+        lines.insert(j, " " * kind + f"{key}: {value}")
         return "\n".join(lines)
     raise SystemExit(f"작업 ID {tid}를 찾지 못했다")
 
@@ -80,39 +140,44 @@ def unset_field(text, tid, key):
     """작업 tid에서 key 칸을 지운다(없으면 그대로). hold 해제 등에 쓴다."""
     lines = text.split("\n")
     id_re = re.compile(r"^(\s*)-\s*(\{\s*)?id:\s*['\"]?" + re.escape(tid) + r"['\"]?\s*(,|$|\})")
-    rm_after = re.compile(r",\s*" + re.escape(key) + r":\s*(\"(?:[^\"\\]|\\.)*\"|'(?:[^']|'')*'|[^,}#]*?)(?=\s*(,|\}|#|$))")
-    rm_head = re.compile(r"(?<![\w-])" + re.escape(key) + r":\s*(\"(?:[^\"\\]|\\.)*\"|'(?:[^']|'')*'|[^,}#]*?)\s*,\s*")
     for i, ln in enumerate(lines):
         m = id_re.match(ln)
         if not m:
             continue
         if m.group(2):
-            j = i
-            while j < len(lines):
-                if rm_after.search(lines[j]):
-                    lines[j] = rm_after.sub("", lines[j], count=1)
-                    return "\n".join(lines)
-                if rm_head.search(lines[j]):
-                    lines[j] = rm_head.sub("", lines[j], count=1)
-                    return "\n".join(lines)
-                if "}" in lines[j]:
-                    return "\n".join(lines)
-                j += 1
+            r = _flow_scan(lines, i, key)
+            if r and r[0] == "found":
+                _, j, ks, ve = r
+                l2 = lines[j]
+                rest = l2[ve:].lstrip()
+                if rest.startswith(","):                 # 뒤 쉼표와 함께 지운다
+                    lines[j] = l2[:ks] + rest[1:].lstrip()
+                else:                                    # 마지막 칸: 앞 쉼표와 함께 지운다
+                    head = l2[:ks].rstrip()
+                    lines[j] = (head[:-1].rstrip() if head.endswith(",") else l2[:ks]) + l2[ve:].lstrip(" ")
             return "\n".join(lines)
-        indent = len(m.group(1))
+        indent, kind = len(m.group(1)), _key_indent(ln, m)
         j = i + 1
         while j < len(lines):
             l2 = lines[j]
             if (re.match(r"^\s*-\s", l2) and len(l2) - len(l2.lstrip()) <= indent) or (l2.strip() and len(l2) - len(l2.lstrip()) <= indent):
                 break
-            if re.match(r"^\s*" + re.escape(key) + r":(\s|$|#)", l2):
-                key_indent = len(l2) - len(l2.lstrip())
+            if re.match(r"^\s*" + re.escape(key) + r":(\s|$|#)", l2) and len(l2) - len(l2.lstrip()) == kind:
                 del lines[j]
-                _drop_block(lines, j, key_indent)
+                _drop_block(lines, j, kind)
                 return "\n".join(lines)
             j += 1
         return "\n".join(lines)
     raise SystemExit(f"작업 ID {tid}를 찾지 못했다")
+
+
+def checked(text):
+    """수정 결과가 YAML로 읽히는지 저장 전에 확인한다(줄 단위 수정이 파일을 깨면 쓰지 않는다)."""
+    try:
+        kitlib.yaml.safe_load(text)
+    except Exception as e:   # noqa: BLE001
+        raise SystemExit(f"수정 결과가 YAML로 읽히지 않아 저장하지 않았다: {str(e)[:200]}")
+    return text
 
 
 def main(argv=None):
@@ -136,7 +201,7 @@ def main(argv=None):
             txt = set_field(txt, a.id, "hold", json.dumps(a.hold, ensure_ascii=False)) if a.hold else unset_field(txt, a.id, "hold")
         elif a.unhold:
             txt = unset_field(txt, a.id, "hold")
-        p.write_text(txt, encoding="utf-8")
+        p.write_text(checked(txt), encoding="utf-8")
     if a.status:
         kitlib.log_event(repo, "status", a.id, status=a.status)
     if a.hold is not None or a.unhold:

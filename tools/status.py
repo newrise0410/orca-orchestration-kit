@@ -607,10 +607,10 @@ def scope_flags(repo, cfg, tasks, n=None):
         csets = [{x.strip() for x in f["category"].split(",") if x.strip()} for f in blocks[:n]]
         common = set.intersection(*csets) if len(blocks) >= n and all(csets) else set()
         if common:
-            out.append((tid, "범위 결정 필요", len(tail), sorted(common)[0]))
-        elif len(tail) >= n + 1:
-            all_c = sorted({x.strip() for f in tail for x in f["category"].split(",") if x.strip()})
-            out.append((tid, "검토 반복", len(tail), ", ".join(all_c) or ""))
+            out.append((tid, "범위 결정 필요", len(blocks), sorted(common)[0]))
+        elif len(blocks) >= n + 1:
+            all_c = sorted({x.strip() for f in blocks for x in f["category"].split(",") if x.strip()})
+            out.append((tid, "검토 반복", len(blocks), ", ".join(all_c) or ""))
     return out
 
 

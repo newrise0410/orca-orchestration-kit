@@ -1439,6 +1439,8 @@ if "worker-list" in a:
     out({"ok": True, "result": {"workers": json.load(open(os.environ["FAKE_WORKERS"]))}})
 if "worker-start" in a:
     out({"ok": True, "result": {"dispatchId": os.environ.get("FAKE_NEW_DID", "ctx_jn")}})
+if "worker-stop" in a and os.environ.get("FAKE_STOP_FAIL"):
+    out({"ok": False, "error": {"message": "stop_unknown"}})
 if "inbox" in a:
     f = os.environ.get("FAKE_INBOX", "")
     out({"ok": True, "result": {"messages": json.load(open(f)) if f and os.path.exists(f) else []}})
@@ -1453,6 +1455,7 @@ python3 - <<'PY'
 import yaml
 p = "orchestration/kit.yaml"; d = yaml.safe_load(open(p))
 d["drive"] = {"auto_launch": False, "reconcile": False, "watch_s": 0, "commit": False, "judge": {"max_s": 60}}
+d["orca"]["master_run"] = "run_master"
 yaml.safe_dump(d, open(p, "w"), allow_unicode=True, sort_keys=False)
 PY
 jstate() { python3 - "$@" <<'PY'
@@ -1471,14 +1474,15 @@ jo1=$($V161 FAKE_NEW_DID=ctx_j2 python3 $T/drive.py --once 2>&1)
 check "drive: 판단 세션이 보고 없이 실패로 끝나면 넘겼던 안건을 되돌려 다음 세션에 다시 넘긴다" bash -c '
 grep -q "\[판단 세션 안건 복구\] ctx_j1(보고 없이 종료(failed)): 넘겼던 1건" <<<"$0" && grep -q "\[판단 세션\] 6번(ctx_j2)" <<<"$0" &&
 grep -q "안건 A: X-ORP 고아 복구" orchestration/state/drive/judge-6.md && grep -q "안건 B: 뒤에 쌓인 일" orchestration/state/drive/judge-6.md &&
-python3 -c "import json; d=json.load(open(\"orchestration/state/drive.json\")); assert d[\"active\"]==\"ctx_j2\" and d[\"judge_retry\"]==1 and any(\"안건 A\" in x for x in d[\"handed\"]) and d[\"active_since\"] > 0, d"
+python3 -c "import json; d=json.load(open(\"orchestration/state/drive.json\")); assert d[\"active\"]==\"ctx_j2\" and d[\"judge_tries\"]=={\"안건 A: X-ORP 고아 복구\": 1} and any(\"안건 A\" in x for x in d[\"handed\"]) and d[\"active_since\"] > 0, d"
 ' "$jo1"
 echo '[{"dispatchId": "ctx_j2", "state": "stopped"}]' > "$W/v161-workers.json"
 jo2=$($V161 FAKE_NEW_DID=ctx_j3 python3 $T/drive.py --once 2>&1)
-check "drive: 같은 안건이 두 번 처리되지 못하면 다시 넘기지 않고 issues.md·마스터로 올린다(무한 재시도 없음)" bash -c '
-grep -q "\[판단 세션 안건 포기\] ctx_j2" <<<"$0" && grep -q "판단 세션이 두 번 처리하지 못한 안건.*안건 A: X-ORP 고아 복구" orchestration/state/issues.md &&
-python3 -c "import json; d=json.load(open(\"orchestration/state/drive.json\")); assert not any(\"안건 A\" in x for x in d[\"pending\"] + d[\"handed\"]) and d[\"judge_retry\"]==0, d"
-' "$jo2"
+check "drive: 두 번 처리되지 못한 안건만 issues.md·마스터로 올리고(무한 재시도 없음), 한 번만 실패한 안건은 다시 넘긴다(횟수는 안건별)" bash -c '
+grep -q "\[판단 세션 안건 포기\] ctx_j2.*: 1건" <<<"$0" && grep -q "판단 세션이 두 번 처리하지 못한 안건.*안건 A: X-ORP 고아 복구" orchestration/state/issues.md &&
+! grep -q "처리하지 못한 안건.*안건 B" orchestration/state/issues.md && grep -q "drive: 판단 세션이 안건을 두 번 처리하지 못함" "$1" &&
+python3 -c "import json; d=json.load(open(\"orchestration/state/drive.json\")); assert not any(\"안건 A\" in x for x in d[\"pending\"] + d[\"handed\"]) and d[\"active\"]==\"ctx_j3\" and d[\"handed\"]==[\"안건 B: 뒤에 쌓인 일\"] and d[\"judge_tries\"]=={\"안건 B: 뒤에 쌓인 일\": 1}, d"
+' "$jo2" "$W/v161.log"
 echo '[{"dispatchId": "ctx_j3", "state": "succeeded"}]' > "$W/v161-workers.json"
 jstate '{"active": "ctx_j3", "judges": ["ctx_j1", "ctx_j2", "ctx_j3"], "handed": ["안건 S: 정상 종료"], "pending": [], "active_since": "now", "judge_retry": 0}'
 jo3=$($V161 FAKE_NEW_DID=ctx_j4 python3 $T/drive.py --once 2>&1)
@@ -1490,15 +1494,54 @@ echo '[{"dispatchId": "ctx_j8", "state": "running"}]' > "$W/v161-workers.json"
 jstate '{"active": "ctx_j8", "judges": ["ctx_j8"], "handed": ["안건 T: 승인 창에 멈춘 세션의 일"], "pending": [], "active_since": 1000, "judge_retry": 0}'
 : > "$W/v161.log"
 jo4=$($V161 FAKE_NEW_DID=ctx_j9 python3 $T/drive.py --once 2>&1)
-check "drive: 살아 있지만 끝나지 않는 판단 세션은 judge.max_s 뒤 풀고(전이 재개) 안건을 다시 넘긴다" bash -c '
-grep -q "\[판단 세션 시간 초과\] ctx_j8" <<<"$0" && grep -q "\[판단 세션 안건 복구\] ctx_j8(시간 초과" <<<"$0" &&
-grep -q "orchestration inbox" "$1" && grep -l "안건 T: 승인 창에 멈춘 세션의 일" orchestration/state/drive/judge-*.md >/dev/null &&
+check "drive: 살아 있지만 끝나지 않는 판단 세션은 judge.max_s 뒤 멈추고(worker-stop) 안건을 다시 넘긴다" bash -c '
+grep -q "\[판단 세션 시간 초과\] ctx_j8.*세션을 멈추고 진행" <<<"$0" && grep -q "\[판단 세션 안건 복구\] ctx_j8(시간 초과" <<<"$0" &&
+grep -q "worker-stop --dispatch ctx_j8" "$1" && grep -l "안건 T: 승인 창에 멈춘 세션의 일" orchestration/state/drive/judge-*.md >/dev/null &&
 python3 -c "import json; d=json.load(open(\"orchestration/state/drive.json\")); assert d[\"active\"]==\"ctx_j9\", d"
 ' "$jo4" "$W/v161.log"
 jstate '{"active": "ctx_j9", "handed": ["안건 U"], "pending": [], "active_since": "now", "judge_retry": 0}'
 echo '[{"dispatchId": "ctx_j9", "state": "running"}]' > "$W/v161-workers.json"
 jo5=$($V161 python3 $T/drive.py --once 2>&1)
 check "drive: 시간 제한 안의 판단 세션은 그대로 기다린다" bash -c '! grep -q "시간 초과\|안건 복구" <<<"$0" && python3 -c "import json; d=json.load(open(\"orchestration/state/drive.json\")); assert d[\"active\"]==\"ctx_j9\" and d[\"handed\"]==[\"안건 U\"], d"' "$jo5"
+jstate '{"active": "ctx_j9", "handed": ["안건 U"], "pending": ["안건 V"], "active_since": 1000}'
+: > "$W/v161.log"
+jo5b=$($V161 FAKE_STOP_FAIL=1 FAKE_NEW_DID=ctx_jx python3 $T/drive.py --once 2>&1)
+jo5c=$($V161 FAKE_STOP_FAIL=1 FAKE_NEW_DID=ctx_jx python3 $T/drive.py --once 2>&1)
+check "drive: 시간 초과한 판단 세션을 멈추지 못하면 풀지 않는다(새 세션·전이 없음) · 마스터 보고는 한 번" bash -c '
+grep -q "worker-stop 실패" <<<"$0" && ! grep -q "안건 복구\|\[판단 세션\] " <<<"$0$1" && ! grep -q "worker-start" "$2" &&
+test "$(grep -c "send.*시간 초과" "$2")" = 1 &&
+python3 -c "import json; d=json.load(open(\"orchestration/state/drive.json\")); assert d[\"active\"]==\"ctx_j9\" and d[\"handed\"]==[\"안건 U\"] and d[\"pending\"]==[\"안건 V\"], d"
+' "$jo5b" "$jo5c" "$W/v161.log"
+jstate '{"active": "ctx_j9", "judges": ["ctx_j9"], "handed": ["안건 F: 실패 보고한 세션의 일"], "pending": [], "active_since": "now", "judge_tries": {}}'
+echo '[{"id": "msg_jfail", "type": "worker_done", "subject": "done", "body": "판단: 처리하지 못함", "payload": "{\"dispatchId\": \"ctx_j9\", \"outcome\": \"failed\"}"}]' > v163-inbox.json
+jo5d=$($V161 FAKE_INBOX=v163-inbox.json FAKE_NEW_DID=ctx_j12 python3 $T/drive.py --once 2>&1)
+check "drive: worker_done이라도 outcome failed면 안건을 되돌려 다시 넘긴다" bash -c '
+grep -q "\[판단 세션 실패 보고\] ctx_j9" <<<"$0" && grep -q "\[판단 세션 안건 복구\] ctx_j9(실패 보고)" <<<"$0" &&
+python3 -c "import json; d=json.load(open(\"orchestration/state/drive.json\")); assert d[\"active\"]==\"ctx_j12\" and d[\"handed\"]==[\"안건 F: 실패 보고한 세션의 일\"], d"
+' "$jo5d"
+rm -f v163-inbox.json
+# 0.16.1 전 상태(handed 칸 없음)에서 돌던 판단 세션이 실패: 명세 파일에서 안건을 되살린다. 명세가 없으면 알리고 내려놓는다
+python3 - <<'PY'
+import json, os
+os.makedirs("orchestration/state/drive", exist_ok=True)
+open("orchestration/state/drive/judge-70.md", "w").write("# 판단 70\n\n## 일\n1. 옛 안건 가\n2. 옛 안건 나\n\n## 규칙\n1. 규칙 줄\n")
+json.dump({"seen": [], "pending": [], "judges": ["ctx_old"], "active": "ctx_old", "n": 70, "done_sent": False, "last_watch": 1}, open("orchestration/state/drive.json", "w"))
+PY
+echo '[{"dispatchId": "ctx_old", "state": "failed"}]' > "$W/v161-workers.json"
+jo5e=$($V161 FAKE_NEW_DID=ctx_j71 python3 $T/drive.py --once 2>&1)
+python3 - <<'PY'
+import json
+json.dump({"seen": [], "pending": [], "judges": ["ctx_old2"], "active": "ctx_old2", "n": 80, "done_sent": False, "last_watch": 1}, open("orchestration/state/drive.json", "w"))
+PY
+echo '[{"dispatchId": "ctx_old2", "state": "failed"}]' > "$W/v161-workers.json"
+: > "$W/v161.log"
+jo5f=$($V161 FAKE_NEW_DID=ctx_j81 python3 $T/drive.py --once 2>&1)
+check "drive: handed 칸이 없던 예전 상태의 판단 세션이 실패하면 명세에서 안건을 되살리고, 못 되살리면 issues.md·마스터로 알린다" bash -c '
+grep -q "\[판단 세션 안건 복구\] ctx_old(.*): 넘겼던 2건" <<<"$0" && grep -q "옛 안건 가" orchestration/state/drive/judge-71.md && grep -q "옛 안건 나" orchestration/state/drive/judge-71.md &&
+grep -q "판단 세션\] 71번(ctx_j71)에 2건" <<<"$0" &&
+grep -q "\[판단 세션 안건 복구 불가\] ctx_old2" <<<"$1" && grep -q "ctx_old2.*넘긴 안건 기록이 없다.*judge-80.md" orchestration/state/issues.md &&
+grep -q "send.*되살리지 못함" "$2"
+' "$jo5e" "$jo5f" "$W/v161.log"
 
 # 예전 판이 커밋해 둔 drive 런타임 상태: 추적만 풀고(파일은 그대로) 다른 스테이징은 건드리지 않으며, 그 뒤 drive 커밋에 다시 담기지 않는다
 git add -f orchestration/state/drive.json orchestration/state/drive >/dev/null 2>&1 && git commit -qm "[L0] (old kit) tracked drive state" -- orchestration/state/drive.json orchestration/state/drive
@@ -1570,7 +1613,7 @@ with open(fb, "a", encoding="utf-8") as f:
     f.write("2026-11-29 12:10:00\tX-RW\t0.0\tadvance: X-RW retry-r1 실패/거절\t\n")
     f.write("2026-11-29 12:20:00\tX-RW\t0.3\t검토 차단\t계약\n")
 fl = [x for x in status.scope_flags(repo, cfg, tasks()) if x[0] == "X-RW"]
-assert fl and fl[0][1] == "범위 결정 필요" and fl[0][3] == "계약", fl
+assert fl and fl[0][1] == "범위 결정 필요" and fl[0][3] == "계약" and fl[0][2] == 2, fl   # 연속 수는 검토 차단만 센다(워커 실패 제외)
 print("SCOPE-OK")
 
 # (6) 정형 요청 검증: gate에 옵션·없는 ID, status merged(통합 대상), quota_switch 옵션은 실행하지 않고 거부
@@ -1670,14 +1713,146 @@ def g(*a, t=None):
     env = dict(os.environ, **({"GIT_AUTHOR_DATE": f"{t} +0000", "GIT_COMMITTER_DATE": f"{t} +0000"} if t else {}))
     subprocess.run(["git", "-C", r, *a], check=True, capture_output=True, env=env)
 g("init", "-q", "-b", "int/app")
-for t, msg in ((1000000100, "[T-01] impl"), (1000000150, "[T-01] fix"), (1000000200, "[T-02] impl"), (1000000300, "Merge branch 'req/T-01'"), (1000000310, "[I-APP] T-01 관문 기록")):
+for t, msg in ((1000000100, "[T-01] impl"), (1000000150, "[T-01] fix"), (1000000200, "[T-02] impl"), (1000000300, "Merge branch 'req/T-01'"), (1000000310, "[I-APP] req/T-01 병합 관문 기록"), (1000000320, "[L0] drive: 상태 갱신")):
     g("commit", "-q", "--allow-empty", "-m", msg, t=t)
 c = dict((x[0], x[1]) for x in compare_ab._git_task_commits(__import__("pathlib").Path(r), "int/app"))
-assert c == {"T-01": 1000000300.0, "T-02": 1000000200.0}, c
+assert c == {"T-01": 1000000310.0, "T-02": 1000000200.0}, c
 print("CMP-OK")
 PY
 )
-check "benchmarks compare_ab: 작업 완료 시각은 그 작업의 마지막 커밋(병합 포함)" bash -c 'grep -q CMP-OK <<<"$0"' "$co"
+check "benchmarks compare_ab: 작업 완료 시각은 그 작업의 마지막 커밋(병합·관문 기록 포함)" bash -c 'grep -q CMP-OK <<<"$0"' "$co"
+
+# 7-6) v0.16.3: 두 번째 이중 검토 지적 — models route · 관문 대상 판정 · 같은 초 검토 · YAML 수정 · launch 인자 · 재조정 · 출력 순서 · glob 문자 클래스
+mo=$($V161 python3 $T/models.py route X-RD 2>&1); mrc=$?
+check "models.py route: 작업 Run이 설정된 프로젝트에서 돈다(진행 중 워커 조회 포함)" bash -c 'test "$1" = 0 && ! grep -q "NameError\|Traceback" <<<"$0" && grep -q "worker-list" "$2"' "$mo" "$mrc" "$W/v161.log"
+cat >> orchestration/tasks.yaml <<'YAML'
+- {id: X-L0, title: 공통 작업(관문 대상 아님), layer: L0, module: common, branch: int/common, base: main, deps: [], write_scope: [docs/], acceptance: "r", guarantees: ["r"], out_of_scope: ["x"], status: running}
+- {id: X-MM, title: 상태와 최신 시도가 어긋난 작업, layer: L2, module: api, branch: req/X-RD, base: int/api, deps: [], write_scope: [api/], acceptance: "r", guarantees: ["r"], out_of_scope: ["x"], status: running}
+YAML
+vo=$(python3 - "$T" <<'PY'
+import json, sys
+sys.path.insert(0, sys.argv[1])
+import drive, gate, kitlib, routing, status, task_status, yaml
+repo = kitlib.repo_root(None); cfg = kitlib.load_config(repo)
+tp = kitlib.tasks_path(repo, cfg)
+tasks = lambda: kitlib.all_tasks(repo, cfg)[1]
+rq = routing.state_dir(repo) / "drive" / "requests.jsonl"
+rq.parent.mkdir(parents=True, exist_ok=True)
+dsp = routing.state_dir(repo) / "dispatch.tsv"
+def row(title, did, ts="2026-11-30 10:00:00"):
+    with open(dsp, "a", encoding="utf-8") as f:
+        f.write(f"{title}\ttask_{did}\t{did}\tn-{did}\t{ts}\tcodex\tgpt\thigh\t\t\t\n")
+
+# (1) 관문 대상이 아닌 작업(L0 공통)은 status merged 요청으로 닫는다 · 관문 대상은 여전히 거부 · gate.py와 같은 판정
+assert not kitlib.is_gate_target(tasks()["X-L0"], cfg) and kitlib.is_gate_target(tasks()["X-RB"], cfg)
+st = {"pending": [], "n": 1}
+rq.write_text('{"status": {"task": "X-L0", "value": "merged"}}\n{"status": {"task": "X-RB", "value": "merged"}}\n', encoding="utf-8")
+drive._run_requests(repo, cfg, rq, st, False, print)
+assert tasks()["X-L0"]["status"] == "merged" and tasks()["X-RB"]["status"] != "merged", st
+assert len(st["pending"]) == 1 and "X-RB → merged" in st["pending"][0], st
+print("TARGET-OK")
+
+# (2) 검토 통과 판정: 같은 초에 적힌 검토 → 보완은 줄 순서로 가린다 · 검토 투입과 같은 초의 판정은 이전 차수 것
+fbp = routing.state_dir(repo) / "route_feedback.tsv"
+row("X-MM-RV", "ctx_mm_rv1"); row("X-MM retry-r1", "ctx_mm_r1")
+with open(fbp, "a", encoding="utf-8") as f:
+    f.write("2026-11-30 10:00:00\tX-MM\t1.0\t검토 통과\t\n")
+assert gate.review_passed(repo, cfg, tasks(), "X-MM") == (False, "마지막 검토 뒤에 보완 투입이 있다(다시 검토 전)")
+row("X-MM-RV-r1", "ctx_mm_rv2")
+ok, why = gate.review_passed(repo, cfg, tasks(), "X-MM")
+assert not ok and "판정 기록 없음" in why, why
+with open(fbp, "a", encoding="utf-8") as f:
+    f.write("2026-11-30 10:05:00\tX-MM\t1.0\t검토 통과\t\n")
+assert gate.review_passed(repo, cfg, tasks(), "X-MM") == (True, "")
+print("SAMESEC-OK")
+
+# (3) YAML 수정: 지시자 붙은 블록 스칼라 · 값 안의 'hold: …' 글자 · 블록 본문 안의 같은 이름 줄
+T = lambda txt: yaml.safe_load(txt)["tasks"]
+a = 'tasks:\n  - {id: T-1, title: "notice, hold: x, y", hold: "real", status: todo}\n  - {id: T-2, title: b}\n'
+assert T(task_status.set_field(a, "T-1", "hold", '"new"'))[0] == {"id": "T-1", "title": "notice, hold: x, y", "hold": "new", "status": "todo"}
+assert T(task_status.unset_field(a, "T-1", "hold"))[0] == {"id": "T-1", "title": "notice, hold: x, y", "status": "todo"}
+assert T(task_status.unset_field(task_status.set_field(a, "T-2", "hold", '"h"'), "T-2", "hold"))[1] == {"id": "T-2", "title": "b"}
+b = 'tasks:\n  - id: T-1\n    acceptance: |\n      hold: fake\n    hold: |2-\n        body1\n\n        body2\n    status: todo\n  - id: T-2\n    hold: >2+\n      zz\n'
+assert T(task_status.set_field(b, "T-1", "hold", '"new"'))[0] == {"id": "T-1", "acceptance": "hold: fake\n", "hold": "new", "status": "todo"}
+assert T(task_status.unset_field(b, "T-1", "hold"))[0] == {"id": "T-1", "acceptance": "hold: fake\n", "status": "todo"}
+assert T(task_status.set_field(b, "T-2", "hold", '"q"'))[1] == {"id": "T-2", "hold": "q"}
+try:
+    task_status.checked("tasks:\n  - id: T-1\n    hold: \"x\"\n        left: over: here\n"); raise AssertionError("깨진 YAML을 통과시켰다")
+except SystemExit:
+    pass
+print("YAML-OK")
+
+# (4) launch 요청: ID 뒤에 옵션이 와도 · 없는 ID가 섞여 실패해도, 실제 투입된 작업의 status를 맞춘다
+calls = []
+real_run = drive.run
+def fake_ok(args, cwd, merge=False):
+    calls.append([str(x) for x in args]); return 0, "ok"
+drive.run = fake_ok
+for x in ("X-RW", "X-RB"):
+    tp.write_text(task_status.set_status(tp.read_text(encoding="utf-8"), x, "running"), encoding="utf-8")
+st = {"pending": [], "n": 1}
+rq.write_text('{"launch": ["--review", "X-RW", "X-RB", "--agent", "codex"]}\n', encoding="utf-8")
+drive._run_requests(repo, cfg, rq, st, False, print)
+assert tasks()["X-RW"]["status"] == "review" and tasks()["X-RB"]["status"] == "review", (tasks()["X-RW"], tasks()["X-RB"])
+tp.write_text(task_status.set_status(tp.read_text(encoding="utf-8"), "X-RW", "running"), encoding="utf-8")
+def half(args, cwd, merge=False):
+    row("X-RW-RV-r9", "ctx_rw_rv9"); return 1, "  알 수 없는 작업 MISSING"
+drive.run = half
+rq.write_text('{"launch": ["--review", "X-RW", "MISSING"]}\n', encoding="utf-8")
+drive._run_requests(repo, cfg, rq, st, False, print)
+assert tasks()["X-RW"]["status"] == "review", tasks()["X-RW"]
+drive.run = real_run
+print("ARGS-OK")
+
+# (5) 재조정: status가 최신 시도와 어긋나면 최신 시도에 맞추고, 그 시도가 보고 없이 죽었으면 고아로 올린다(처리 끝난 시도는 건드리지 않는다)
+tp.write_text(task_status.set_status(tp.read_text(encoding="utf-8"), "X-MM", "running"), encoding="utf-8")
+cfg2 = json.loads(json.dumps(cfg)); cfg2["drive"] = {"reconcile": True, "watch_s": 0}
+real_orca, real_aw = drive.orca, status.all_workers
+drive.orca = lambda args, timeout=60: {"ok": True, "result": {"messages": []}}
+workers = [{"dispatchId": "ctx_mm_rv2", "state": "failed"}]
+status.all_workers = lambda run_id, pages=20: (workers, None)
+items, _ = drive._reconcile(repo, cfg2, "run_v16", [], {"seen": []}, set(), False, print)
+assert tasks()["X-MM"]["status"] == "review", tasks()["X-MM"]
+assert any("X-MM: 워커 ctx_mm_rv2(review)" in x for x in items), items
+tp.write_text(task_status.set_status(tp.read_text(encoding="utf-8"), "X-MM", "running"), encoding="utf-8")
+kitlib.log_event(repo, "advance:review", "X-MM", did="ctx_mm_rv2")
+items, _ = drive._reconcile(repo, cfg2, "run_v16", [], {"seen": []}, set(), False, print)
+assert tasks()["X-MM"]["status"] == "running" and not any("X-MM" in x for x in items), (tasks()["X-MM"], items)
+drive.orca, status.all_workers = real_orca, real_aw
+print("MISMATCH-OK")
+
+# (6) 일괄 투입 실패 원인: 머리 줄(stdout)과 사유(stderr)가 실제로 따로 나와도 작업별로 맞게 붙는다
+code = "import sys\nfor t, w in (('T-1', '보류: 한도'), ('T-2', '기준 브랜치 없음')):\n    print(); print(f'[{t}]'); print('  ' + w, file=sys.stderr)\nsys.exit(1)\n"
+rc, o = drive.run([sys.executable, "-c", code], repo, merge=True)
+assert rc == 1 and drive._launch_reason(o, "T-1", ["T-1", "T-2"]) == "보류: 한도" and drive._launch_reason(o, "T-2", ["T-1", "T-2"]) == "기준 브랜치 없음", o
+print("STREAM-OK")
+
+# (7) glob 문자 클래스: `/`를 넘지 않는다 · `[]]`·`[!]]`·닫히지 않은 `[` · `^`는 글자
+for pat, f, want in [("src/foo[!x]bar.py", "src/foo/bar.py", 0), ("src/foo[!x]bar.py", "src/fooybar.py", 1), ("src/[]].py", "src/].py", 1),
+                     ("src/[!]]x", "src/]x", 0), ("src/[!]]x", "src/bx", 1), ("src/[^a].py", "src/^.py", 1), ("src/[^a].py", "src/b.py", 0),
+                     ("a/[a-c]x", "a/bx", 1), ("a/[a-c]x", "a//x", 0), ("a[b/*", "a[b/c", 1)]:
+    assert bool(gate.in_scope(f, [pat])) == bool(want), (pat, f)
+print("CLASS-OK")
+PY
+)
+check "v0.16.3 단위: 관문 대상 아닌 작업의 merged 요청 · 같은 초 검토/보완 순서 · YAML 수정(블록 지시자·값 안의 키 글자·저장 전 확인)" bash -c 'for k in TARGET-OK SAMESEC-OK YAML-OK; do grep -q "$k" <<<"$0" || exit 1; done' "$vo"
+check "v0.16.3 단위: launch 요청 인자(뒤 옵션·없는 ID) · status↔최신 시도 재조정 · 투입 출력 순서 · glob 문자 클래스" bash -c 'for k in ARGS-OK MISMATCH-OK STREAM-OK CLASS-OK; do grep -q "$k" <<<"$0" || exit 1; done' "$vo"
+go3=$(python3 $T/gate.py --no-push X-L0 2>&1); grc3=$?
+check "gate: 관문 대상이 아닌 작업은 받지 않는다(drive의 merged 거부와 같은 판정)" bash -c 'test "$1" = 2 && grep -q "통합 브랜치 병합 작업이 아니다" <<<"$0"' "$go3" "$grc3"
+# 0.16 전 상태로 처음 돌 때: 처리 표시가 된 옛 메일은 넘기지 않지만, 아직 처리 표시가 없는(handled false) 옛 답장은 안건으로 올린다
+python3 - <<'PY'
+import json, time
+json.dump({"seen": [], "pending": [], "judges": [], "active": None, "n": 90, "done_sent": False}, open("orchestration/state/drive.json", "w"))
+old = (time.time() - 60) * 1000
+json.dump([{"id": "msg_old_done", "type": "status", "from": "run:m", "subject": "옛 지시", "body": "처리함", "createdAt": old, "handled": True},
+           {"id": "msg_old_open", "type": "reply", "from": "run:m", "subject": "답: X-PC2 보류 해제", "body": "풀어라", "createdAt": old, "handled": False}],
+          open("v163-inbox.json", "w"))
+PY
+echo '[]' > "$W/v161-workers.json"
+jo10=$($V161 FAKE_INBOX=v163-inbox.json FAKE_NEW_DID=ctx_j91 python3 $T/drive.py --once 2>&1)
+check "drive: 0.16 전 상태에서 올라올 때 처리 표시 없는 옛 답장은 버리지 않고 판단 안건으로 올린다" bash -c '
+grep -q "\[판단 세션\] 91번(ctx_j91)에 1건" <<<"$0" && grep -q "msg_old_open" orchestration/state/drive/judge-91.md && ! grep -q "msg_old_done" orchestration/state/drive/judge-91.md' "$jo10"
+rm -f v163-inbox.json
 
 # v0.16 시험 뒤 원상 복구 (뒤 대시보드 시험이 이전 상태를 그대로 쓰게)
 cp "$W/v16-bak/kit.yaml" orchestration/kit.yaml
