@@ -1949,6 +1949,73 @@ PY
 lo2=$($V161 FAKE_NEW_DID="" python3 $T/launch.py --force --no-route --agent claude X-RW X-RB 2>&1); lrc2=$?
 check "launch: 한 작업의 투입 실패가 뒤 작업을 막지 않는다(작업별 구간·종료 코드 1)" bash -c 'test "$1" = 1 && grep -q "^\[X-RW\]" <<<"$0" && grep -q "^\[X-RB\]" <<<"$0" && test "$(grep -c "실패" <<<"$0")" -ge 2' "$lo2" "$lrc2"
 
+# 7-8) v0.16.5: 남은 한계 — 미리 보기는 아무것도 쓰지 않는다 · 같은 요청 중복 · --dry-run의 진행 중 워커 조회 · 도는 검토·보완 워커 중복 · 옛 Git 충돌 판정
+jstate '{"active": null, "handed": [], "pending": [], "active_since": 0}'
+echo '[]' > "$W/v161-workers.json"
+rm -f orchestration/state/.drive.lock orchestration/state/.advance.lock
+obj0=$(git count-objects -v | grep -E "^(count|in-pack):" | tr '\n' ' ')
+$V161 python3 $T/drive.py --dry-run >/dev/null 2>&1; $V161 python3 $T/advance.py --dry-run >/dev/null 2>&1
+python3 $T/gate.py --plan X-RW X-RB >/dev/null 2>&1; python3 $T/gate.py --dry-run --no-push X-RB >/dev/null 2>&1
+obj1=$(git count-objects -v | grep -E "^(count|in-pack):" | tr '\n' ' ')
+check "미리 보기(drive·advance --dry-run, gate --plan·--dry-run)는 잠금 파일도 Git 객체도 남기지 않는다" bash -c 'test ! -e orchestration/state/.drive.lock && test ! -e orchestration/state/.advance.lock && test "$0" = "$1"' "$obj0" "$obj1"
+xo=$(python3 - "$T" "$W" <<'PY'
+import json, os, subprocess, sys
+sys.path.insert(0, sys.argv[1])
+import drive, gate, kitlib, routing, task_status
+repo = kitlib.repo_root(None); cfg = kitlib.load_config(repo)
+tp = kitlib.tasks_path(repo, cfg)
+tasks = lambda: kitlib.all_tasks(repo, cfg)[1]
+rq = routing.state_dir(repo) / "drive" / "requests.jsonl"
+
+# (1) 같은 요청을 두 번 적으면 한 번만 실행한다(다른 요청은 그대로)
+calls = []
+real_run = drive.run
+def fake(args, cwd, merge=False):
+    calls.append([str(x) for x in args]); return 0, "ok"
+drive.run = fake
+st = {"pending": [], "n": 1}
+rq.write_text('{"launch": ["--review", "X-RW"]}\n{"launch":   ["--review", "X-RW"]}\n{"launch": ["--review", "X-RB"]}\n', encoding="utf-8")
+drive._run_requests(repo, cfg, rq, st, False, print)
+drive.run = real_run
+assert [c[-1] for c in calls] == ["X-RW", "X-RB"], calls
+print("DEDUP-OK")
+
+# (3) 옛 Git(merge-tree --write-tree 없음) 경로: 겹치는 파일이라도 실제 충돌만 '충돌'로 · 객체를 남기지 않는다
+r = os.path.join(sys.argv[2], "mt-repo"); os.makedirs(r)
+def g(*a):
+    subprocess.run(["git", "-C", r, "-c", "user.name=t", "-c", "user.email=t@t", *a], check=True, capture_output=True)
+g("init", "-q", "-b", "main"); open(os.path.join(r, "f.txt"), "w").write("a\nb\nc\nd\ne\nf\ng\n"); g("add", "."); g("commit", "-qm", "base")
+for br, old, new in (("A", "b", "B1"), ("B", "b", "B2"), ("C", "f", "F2")):
+    g("checkout", "-q", "-b", br, "main")
+    open(os.path.join(r, "f.txt"), "w").write("a\nb\nc\nd\ne\nf\ng\n".replace(old + "\n", new + "\n")); g("commit", "-qam", br)
+g("checkout", "-q", "main")
+sha = lambda b: gate.git(r, "rev-parse", b)
+cnt = lambda: gate.git(r, "count-objects", "-v")
+c0 = cnt()
+new = (gate.merge_clean(r, sha("A"), sha("B")), gate.merge_clean(r, sha("A"), sha("C")))
+os.environ["KIT_OLD_MERGE_TREE"] = "1"
+old = (gate.merge_clean(r, sha("A"), sha("B")), gate.merge_clean(r, sha("A"), sha("C")))
+del os.environ["KIT_OLD_MERGE_TREE"]
+assert new == old == ((False, ["f.txt"]), (True, [])), (new, old)
+assert cnt() == c0
+print("OLDGIT-OK")
+
+# (4) 숫자가 아닌 createdAt은 0으로(나이 검사만 건너뛴다)
+assert kitlib.msg_epoch({"createdAt": "2026-11-30T10:00:00Z"}) == 0.0 and kitlib.msg_epoch({"createdAt": 1764500000000}) == 1764500000.0 and kitlib.msg_epoch({}) == 0.0
+print("EPOCH-OK")
+PY
+)
+check "v0.16.5 단위: 같은 요청 한 번만 · 옛 Git 충돌 판정(객체 미기록) · createdAt 방어" bash -c 'for k in DEDUP-OK OLDGIT-OK EPOCH-OK; do grep -q "$k" <<<"$0" || exit 1; done' "$xo"
+printf 'X-RB-RV-r5\ttask_rb5\tctx_rb_rv5\tx-rb-rv5\t2026-11-30 11:00:00\tcodex\tgpt\thigh\t\t\t\n' >> orchestration/state/dispatch.tsv
+echo '[{"dispatchId": "ctx_rb_rv5", "state": "running"}]' > "$W/v161-workers.json"
+: > "$W/v161.log"
+lo3=$($V161 python3 $T/launch.py --review --suffix r6 X-RB 2>&1); lrc3=$?
+echo '[{"dispatchId": "ctx_rb_rv5", "state": "succeeded"}]' > "$W/v161-workers.json"
+lo4=$($V161 python3 $T/launch.py --dry-run --review --suffix r6 X-RB 2>&1)
+check "launch: 같은 작업의 검토 워커가 아직 돌고 있으면 검토를 또 내지 않는다(끝났으면 낸다)" bash -c 'test "$2" = 1 && grep -q "검토 워커(ctx_rb_rv5)가 아직 돌고 있다" <<<"$0" && ! grep -q "worker-start" "$3" && ! grep -q "아직 돌고 있다" <<<"$1" && grep -q "worker-start" <<<"$1"' "$lo3" "$lo4" "$lrc3" "$W/v161.log"
+: > "$W/v161.log"; $V161 python3 $T/launch.py --dry-run --force X-RB >/dev/null 2>&1
+check "launch --dry-run: 진행 중 워커를 조회한다(읽기만 — 도는 시도를 실패로 어림하지 않게)" bash -c 'grep -q "worker-list" "$0" && ! grep -q "worker-start\|task-create" "$0"' "$W/v161.log"
+
 # v0.16 시험 뒤 원상 복구 (뒤 대시보드 시험이 이전 상태를 그대로 쓰게)
 cp "$W/v16-bak/kit.yaml" orchestration/kit.yaml
 cp "$W/v16-bak/tasks.yaml" orchestration/tasks.yaml
