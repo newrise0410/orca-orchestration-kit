@@ -4,9 +4,11 @@
 """
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 try:
@@ -112,6 +114,50 @@ class locked:
         finally:
             rl.release()
         return False
+
+
+TRUST_REASON = "작업 폴더 신뢰 확인 창"   # 이 사유로 건 쿨다운은 신뢰가 등록되면 launch.py가 푼다
+
+
+def main_repo_root(repo):
+    """워크트리가 아니라 본 저장소의 루트(에이전트의 폴더 신뢰는 여기 기준으로 묻는다). 못 구하면 repo 그대로."""
+    try:
+        p = subprocess.run(["git", "-C", str(repo), "rev-parse", "--path-format=absolute", "--git-common-dir"], capture_output=True, text=True)
+        g = Path(p.stdout.strip())
+        return g.parent if p.returncode == 0 and g.name == ".git" else Path(repo).resolve()
+    except OSError:
+        return Path(repo).resolve()
+
+
+def folder_trust(agent, repo, add=False):
+    """에이전트가 이 저장소를 신뢰 폴더로 알고 있는가: True | False | None(알 수 없음 — 그 에이전트의 신뢰 목록을 읽는 법을 모르거나 설치돼 있지 않다).
+    지금은 Grok만 안다(~/.grok/trusted_folders.toml, 저장소 루트 기준이라 워크트리의 워커에도 통한다). add=True면 없을 때 등록한다 —
+    폴더 신뢰는 그 저장소의 훅·MCP 설정을 에이전트가 실행하게 허용하는 것이라, 부르는 쪽이 사용자의 허락(kit.yaml flow.auto_trust)을 확인하고 부른다."""
+    if agent != "grok":
+        return None
+    store = Path(os.environ.get("GROK_HOME") or Path.home() / ".grok") / "trusted_folders.toml"
+    if not store.parent.is_dir():
+        return None
+    root = main_repo_root(repo)
+    key = f'[folders."{root}"]'
+    try:
+        old = store.read_text(encoding="utf-8") if store.is_file() else ""
+    except OSError:
+        return None
+    i = old.find(key)
+    if i >= 0:
+        block = old[i + len(key):].split("\n[", 1)[0]
+        if re.search(r"^\s*trusted\s*=\s*true\s*$", block, re.M):
+            return True
+        return False   # 거절로 적혀 있다: 사용자의 결정이라 덮지 않는다
+    if not add:
+        return False
+    try:
+        with open(store, "a", encoding="utf-8") as f:
+            f.write(("" if not old or old.endswith("\n") else "\n") + f"\n{key}\ntrusted = true\ndecided_at = {int(time.time())}\n")
+    except OSError:
+        return False
+    return True
 
 
 def msg_epoch(m):

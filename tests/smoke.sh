@@ -2125,6 +2125,76 @@ check "advance: 사전 시험이 시간 제한에 걸린 것(rc 124)은 실적�
 : > "$W/v161.log"
 $V161 FAKE_START_PARTIAL=1 FAKE_NEW_DID=ctx_ptz python3 $T/launch.py --retry orchestration/state/advance/X-PT.manual.md --suffix r9 --force X-PT >/dev/null 2>&1; prc=$?
 check "launch --retry: 이어 붙이다 dispatch가 만들어진 채 실패하면 새 워커를 또 띄우지 않고 실패로 둔다" bash -c 'test "$1" != 0 && test "$(grep -c "worker-start" "$0")" = 1 && grep -q "worker-start.*--terminal term_pt2" "$0" && test "$(wc -l < orchestration/state/dispatch.tsv)" = "$2"' "$W/v161.log" "$prc" "$dp0"
+# v0.18.5: 작업 폴더 신뢰 — 신뢰가 없는 에이전트(grok)는 자동 라우팅에서 빼고, 설정(flow.auto_trust)이 있으면 등록한다. 확인 창에서 멈춘 워커는 기다리지 않는다
+tr=$($V161 FAKE_NEW_DID=ctx_tr1 GROK_HOME="$W/grokhome" python3 - "$T" "$W" <<'PY'
+import json, os, sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import kitlib, routing, launch, drive, store
+W = Path(sys.argv[2]); gh = W / "grokhome"
+repo = kitlib.repo_root(None); cfg = kitlib.load_config(repo)
+root = kitlib.main_repo_root(repo)
+assert kitlib.folder_trust("claude", repo) is None and kitlib.folder_trust("grok", repo) is None     # 모르는 에이전트 · Grok 미설치
+gh.mkdir()
+assert kitlib.folder_trust("grok", repo) is False and not (gh / "trusted_folders.toml").exists()     # 묻기만 하면 쓰지 않는다
+# 1) 자동 라우팅이 grok을 골랐는데 신뢰가 없고 등록 설정도 없다 → 쿨다운에 넣고 다시 고른다
+real_route = routing.route
+def fake_route(repo_, cfg_, tid, tasks, mode="new", **kw):
+    ag = "claude" if "grok" in routing.read_cooldowns(repo_) else "grok"
+    return {"key": f"{ag}-x", "agent": ag, "model": "m-" + ag, "effort": None, "difficulty": 3.0, "score": 0, "why": [], "reasons": [], "alts": [], "tags": [], "critical": False}
+routing.route = fake_route
+routing.describe = lambda dec: dec["key"]
+kp = Path("orchestration/kit.yaml"); import yaml
+def setcfg(auto):
+    d = yaml.safe_load(kp.read_text(encoding="utf-8")); d.setdefault("flow", {})["auto_trust"] = auto
+    kp.write_text(yaml.safe_dump(d, allow_unicode=True, sort_keys=False), encoding="utf-8")
+with open(kitlib.tasks_path(repo, cfg), "a", encoding="utf-8") as fh:
+    fh.write('- {id: X-TR, title: 신뢰 시험, layer: L2, module: api, branch: req/X-TR, base: int/api, deps: [], write_scope: [api/tr/], acceptance: "t", guarantees: ["t"], out_of_scope: ["x"], status: ready}\n')
+setcfg([])
+rc = launch.main(["--force", "X-TR"])
+row = store.dispatch_rows(repo)[-1]
+cd = routing.read_cooldowns(repo)
+assert rc == 0 and row["did"] == "ctx_tr1" and row["agent"] == "claude", row
+assert "grok" in cd and cd["grok"]["reason"].startswith(kitlib.TRUST_REASON) and not (gh / "trusted_folders.toml").exists()
+print("SKIP-OK")
+# 2) flow.auto_trust에 grok이 있으면 등록하고(저장소 루트 기준) 쿨다운을 푼 뒤 grok으로 띄운다
+setcfg(["grok"])
+rc = launch.main(["--force", "X-TR"])
+row = store.dispatch_rows(repo)[-1]
+txt = (gh / "trusted_folders.toml").read_text(encoding="utf-8")
+assert rc == 0 and row["agent"] == "grok" and "grok" not in routing.read_cooldowns(repo), (row, routing.read_cooldowns(repo))
+assert f'[folders."{root}"]' in txt and txt.count("trusted = true") == 1 and kitlib.folder_trust("grok", repo) is True
+kitlib.folder_trust("grok", repo, add=True); assert (gh / "trusted_folders.toml").read_text(encoding="utf-8") == txt   # 두 번 넣지 않는다
+# 사용자가 거절로 적어 둔 폴더는 덮지 않는다
+(gh / "trusted_folders.toml").write_text(f'[folders."{root}"]\ntrusted = false\n', encoding="utf-8")
+assert kitlib.folder_trust("grok", repo, add=True) is False and "trusted = true" not in (gh / "trusted_folders.toml").read_text(encoding="utf-8")
+print("ADD-OK")
+routing.route = real_route
+# 3) drive: Orca의 '신뢰 확인 창에서 시작 못 함' 메일 → 그 워커를 세우고 에이전트 쿨다운 · 다시 투입 요청(판단 세션에 넘기지 않는다)
+setcfg([])
+routing.write_cooldown(repo, "grok", 0)
+did = store.dispatch_rows(repo)[-1]["did"]
+mail = {"id": "msg_tr", "type": "escalation", "subject": "Worker needs a person before it can start",
+        "body": f'Worker term_x needs a person before it can start task "X-TR": its agent is showing a workspace trust prompt. ... `orchestration worker-stop --dispatch {did}`.'}
+assert drive._trust_stall(mail) == did
+assert drive._trust_stall(dict(mail, body="its agent is showing a permission prompt")) is None and drive._trust_stall(dict(mail, type="status")) is None
+calls = []
+drive.orca = lambda args, timeout=60: (calls.append(args), {"ok": True})[1]
+rq = routing.state_dir(repo) / "drive" / "requests.jsonl"; rq.unlink(missing_ok=True)
+logs = []
+assert drive._trust_reroute(repo, cfg, did, rq, "", logs.append) is True
+reqs = [json.loads(x) for x in rq.read_text(encoding="utf-8").splitlines()]
+assert ["orchestration", "worker-stop", "--dispatch", did] in calls and reqs[0] == {"launch": ["X-TR"]} and "issue" in reqs[1]
+assert routing.read_cooldowns(repo)["grok"]["reason"].startswith(kitlib.TRUST_REASON) and did in drive._handled_dids(repo) and logs[0].startswith("[자동] X-TR: grok")
+drive.orca = lambda args, timeout=60: {"ok": False}
+assert drive._trust_reroute(repo, cfg, did, rq, "", logs.append) is False and drive._trust_reroute(repo, cfg, "ctx_none", rq, "", logs.append) is False
+rq.unlink(); routing.write_cooldown(repo, "grok", 0)
+print("STALL-OK")
+PY
+)
+check "launch: 신뢰 폴더가 아닌 에이전트(grok)는 자동 라우팅에서 빼고 쿨다운 → 다른 구독으로(신뢰 목록은 건드리지 않는다)" grep -q SKIP-OK <<<"$tr"
+check "launch: flow.auto_trust에 있으면 저장소 루트를 신뢰 목록에 등록하고 쿨다운을 푼다 · 거절로 적힌 폴더는 덮지 않는다" grep -q ADD-OK <<<"$tr"
+check "drive: 신뢰 확인 창에서 멈춘 워커는 기다리지 않고 세운 뒤 에이전트 쿨다운 · 다시 투입 요청(판단 세션 없이)" grep -q STALL-OK <<<"$tr"
 eo2=$(python3 - "$T" <<'PY'
 import sys
 sys.path.insert(0, sys.argv[1])

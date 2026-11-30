@@ -193,6 +193,36 @@ def main(argv=None):
         if r_ and any(v == worktree_sweep.CHECK for v, _, _ in r_[0]):
             print(f"워크트리 확인 필요 {sum(1 for v, _, _ in r_[0] if v == worktree_sweep.CHECK)}개 → python3 orchestration/tools/worktree_sweep.py")
     dup_live = False   # 아직 조회 안 함
+    auto_trust = [str(x) for x in (kitlib.cfg_get(cfg, "flow.auto_trust", []) or [])]
+
+    def trust_ok(ag, routed):
+        """이 에이전트가 저장소를 신뢰하는가(모르면 통과). 신뢰가 없으면 flow.auto_trust에 있을 때만 등록한다.
+        등록하지 않는 설정이고 자동 라우팅이었으면 그 에이전트를 쿨다운에 넣고 False(다시 고른다) — 워커가 확인 창에서 10분 서 있지 않게."""
+        tr = kitlib.folder_trust(ag, repo)
+        if tr is not False:
+            return True
+        if ag in auto_trust:
+            if a.dry_run:
+                print(f"  (dry-run) {ag}: 작업 폴더 신뢰 등록(flow.auto_trust)")
+                return True
+            if kitlib.folder_trust(ag, repo, add=True):
+                print(f"  {ag}: 작업 폴더를 신뢰 목록에 등록했다(kit.yaml flow.auto_trust) — {kitlib.main_repo_root(repo)}")
+                return True
+        how = f"그 에이전트로 이 저장소를 한 번 열어 승인하거나 kit.yaml flow.auto_trust에 {ag}를 넣는다"
+        if not routed:
+            print(f"  경고: {ag}가 이 저장소를 신뢰 폴더로 알지 못한다 — 워커가 {kitlib.TRUST_REASON}에서 멈출 수 있다({how})", file=sys.stderr)
+            return True
+        if not a.dry_run:
+            routing.write_cooldown(repo, ag, 24 * 60, f"{kitlib.TRUST_REASON}: {how}")
+        print(f"  {ag}: 이 저장소를 신뢰 폴더로 알지 못한다 → 이번에는 빼고 다시 고른다({how})", file=sys.stderr)
+        return False
+
+    for ag, cd in list(routing.read_cooldowns(repo).items()):   # 신뢰 확인 때문에 뺐던 에이전트: 그 사이 신뢰가 등록됐으면 다시 쓴다
+        if str(cd.get("reason") or "").startswith(kitlib.TRUST_REASON) and not a.dry_run \
+                and kitlib.folder_trust(ag, repo, add=ag in auto_trust) is True:
+            routing.write_cooldown(repo, ag, 0)
+            print(f"{ag}: 작업 폴더 신뢰가 등록돼 쿨다운을 풀었다")
+
     for tid in a.ids:
         t = tasks.get(tid)
         print(f"\n[{tid}]")
@@ -287,6 +317,10 @@ def main(argv=None):
                 live = live_dispatches(run_id, a.dry_run)
             dec = routing.route(repo, cfg, tid, tasks, mode, live_dids=live, catalog=catalog, pol=pol,
                                 extra_running=launched)
+            for _ in range(3):   # 신뢰 폴더가 아닌 에이전트는 빼고 다시 고른다(dry-run은 쿨다운을 쓰지 않으므로 한 번만 알린다)
+                if not dec.get("key") or trust_ok(dec["agent"], True) or a.dry_run:
+                    break
+                dec = routing.route(repo, cfg, tid, tasks, mode, live_dids=live, catalog=catalog, pol=pol, extra_running=launched)
             if dec.get("key"):
                 agent, model, effort = dec["agent"], dec["model"], effort or dec["effort"]
                 rkey, rdiff = dec["key"], f"{dec['difficulty']:.1f}"
@@ -304,6 +338,8 @@ def main(argv=None):
             else:
                 print(f"  라우팅: {routing.describe(dec)} → orca.agent 기본값으로 띄운다", file=sys.stderr)
         agent = agent or kitlib.cfg_get(cfg, "orca.agent", "claude") or "claude"
+        if not rkey or pinned:   # 사람이 고른 에이전트(--agent·작업 항목·route:): 신뢰 등록은 설정대로, 없으면 경고만
+            trust_ok(agent, False)
         # 검토 2회차부터는 지난 지적의 해소와 지정된 확인만 보는 좁은 검토라 effort를 한 단계 낮춘다(명시한 --effort는 그대로)
         step = int(kitlib.cfg_get(cfg, "review.recheck_effort_step", 1) or 0)
         if mode == "review" and effort in routing.EFFORTS and step > 0 and not (a.effort or os.environ.get("KIT_REVIEW_EFFORT")):

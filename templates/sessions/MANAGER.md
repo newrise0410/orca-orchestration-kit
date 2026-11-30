@@ -76,7 +76,7 @@
   - 분류가 틀린 작업만 tasks.yaml에 `difficulty: easy|normal|hard|critical`(또는 `tags`)을 적는다. 모델을 손으로 고정(`route:`·`agent/model`)하는 것은 이유가 있을 때만(예: 특정 모델만 아는 도구).
   - 워커가 사용량 한도(usage limit, rate limit, quota)로 멈추면 `quota_switch.py`로 이어받게 한다(정지 점검이 `한도 정지`로 알린다). 손으로 하지 않는다: 진행분 보존·정리·이어받기 투입을 도구가 한 번에 하고, 멈춘 투입은 실적에 넣지 않는다. 멈춘 워커의 escalation(stopReason)은 전환 기록(`state/quota_switch.tsv`)에 있으면 처리된 것이다. 한도가 아닌 실패는 다음 투입 때 난이도를 올리고 실패한 모델을 피한다.
   - Orca에서 꺼진 에이전트로 라우팅되면 `launch.sh`가 그 구독을 24시간 쿨다운하고 다른 구독으로 다시 고른다. 켠 뒤에는 `models.py cooldown --clear <에이전트>`.
-  - Antigravity(`agy`)는 작업 폴더를 신뢰해야 시작한다(새 워크트리마다 확인 창). 확인 창에서 멈춘 워커는 마스터에 올린다.
+  - Antigravity(`agy`)는 작업 폴더를 신뢰해야 시작한다(새 워크트리마다 확인 창). 확인 창에서 멈춘 워커는 `drive.py`가 바로 세우고 그 에이전트를 이 저장소에서 24시간 쿨다운에 넣은 뒤 다른 구독으로 다시 투입한다(마스터에는 알림만). Grok은 저장소 루트 기준이라 한 번 승인하면 되고, `kit.yaml` `flow.auto_trust: [grok]`이면 투입 전에 도구가 등록한다(내 저장소일 때만 켠다 — 폴더 신뢰는 저장소의 훅·MCP 설정 실행을 허용한다).
   - 검토 판정은 실적에 반영한다: `models.py feedback <ID> pass|minor|major|fail`(`procedures/review.md` 2). 웨이브가 끝나면 `models.py stats`를 보고 맞지 않는 점수는 `models.yaml models:`에서 고친다.
 - **투입 전에 약속을 닫는다(L-22).** L1·L2 작업은 tasks.yaml에 `guarantees`(보장하는 것)와 `out_of_scope`(범위 밖)를 닫힌 목록으로 적고 낸다(`validate_dag.py`가 없으면 경고, '언제나·모든·완전히' 같은 열린 약속도 경고). 검토는 그 목록 안에서만 차단한다. 기능이 빠지거나 뒤로 가는 축소는 작업마다 묻지 않고 한 번에 묶어 마스터에 올린다.
 - **같은 계열 차단 2회면 범위 결정(L-22).** 검토 판정에 계열을 남기고(`models.py feedback … --category`), 정지 점검의 '범위 결정 필요'가 나오면 고치기를 한 번 더 내지 말고 범위 선택지를 올린다(`procedures/review.md` 3).
