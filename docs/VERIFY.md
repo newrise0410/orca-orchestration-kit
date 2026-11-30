@@ -258,6 +258,10 @@ v0.4.1(10장)에서 snap 설치본은 작업 폴더 신뢰 확인 창에 막혔�
 - 시험 165/165(이전 157 + 8): 이메일 도메인(example.com·하위 도메인 통과, notexample.com 걸림), pre-push(설정 못 읽으면 막고 이유 출력, `KIT_HOOK_NO_CONFIG_OK=1`이면 통과), cleanup(둘째 쪽 워커 목록의 진행 중 디스패치로 보류, `--cursor` 호출), launch(JSON `result.task.id`로 Task ID — 출력 속 다른 `task_…` 문자열에 속지 않음, worker-start 실패면 `task-update --status failed --result cancelled`), 쓰기 잠금(두 스레드가 차례로, 잠금 파일은 .gitignore), quota_watch 안전장치(실행 기록에 completed가 있으면 `automations edit --disabled`와 매니저 알림, 사전 확인은 그래도 1).
 - 시험이 잡은 시험 결함: pre-push 시험이 상대 경로로 훅을 불러 `cd` 뒤 파일을 못 찾았고, '막는다' 시험은 그 오류(종료코드 2)로 잘못 통과하고 있었다. 절대 경로로 부르고 막은 이유 문구까지 확인한다.
 
+## 40. v0.16.6: 구현 워커 effort 하한 기본값 medium (2026-11-30)
+- 템플릿 `routing.min_effort.work`를 high → medium으로 바꿨다. 시험 277/277(설치 기본값 시험을 'medium이 적혀 있고 low·minimal로 내려가지 않는다'로 고침).
+- 재지 않은 것: medium 하한에서의 품질. `benchmarks/ab_prove/RESULTS.md`와 DESIGN-NOTES 13.5~13.7의 수치는 하한 high 구성의 결과다.
+
 ## 39. v0.16.5: 남겨 둔 한계 정리 (2026-11-30)
 - 36~38절의 '아직 남은 것'을 닫았다. 시험 277/277(이전 273 + 4): 미리 보기 네 가지를 돌린 뒤 잠금 파일 없음·`git count-objects` 불변 / 같은 요청 줄 한 번만 실행 / 옛 Git 경로(`KIT_OLD_MERGE_TREE=1`로 강제)와 새 경로가 같은 판정(같은 줄 충돌은 충돌, 같은 파일의 떨어진 줄은 깨끗함)·객체 미기록 / `createdAt` 변환 / 도는 검토 워커가 있으면 `--review` 보류·끝났으면 투입 / `launch.py --dry-run`의 워커 조회.
 - 닫은 것: (36절) `launch.py --dry-run`의 진행 중 여부 미확인, Git 2.38 미만의 '충돌 예상' 과대 표시, 미리 보기의 잠금 파일·Git 객체 쓰기. (38절) 같은 조치를 두 번 적은 요청의 중복 실행, 시험 없던 `createdAt` 방어.

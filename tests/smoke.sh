@@ -244,7 +244,7 @@ cat >> orchestration/tasks.yaml <<'YAML'
   status: todo
 YAML
 o=$($M route X-DOC 2>&1)
-check "설치 기본값: 구현 워커는 후보 묶음(opus·sol·terra·neon·grok) 안에서 effort high부터 · 묶음 밖은 제외 사유" bash -c 'grep -Eq "^\[X-DOC\] (claude-opus|codex-sol|codex-terra|agy-gemini-neon|grok) .*(· high|-high)" <<<"$0" && grep -q "routing.pool.work 밖" <<<"$0"' "$o"
+check "설치 기본값: 구현 워커는 후보 묶음(opus·sol·terra·neon·grok) 안에서 effort medium부터(그 아래로는 안 감) · 묶음 밖은 제외 사유" bash -c 'grep -q "^    work: medium" orchestration/models.yaml && grep -Eq "^\[X-DOC\] (claude-opus|codex-sol|codex-terra|agy-gemini-neon|grok) " <<<"$0" && ! grep -Eq "^\[X-DOC\] .*(· (low|minimal)|-(low|minimal))" <<<"$0" && grep -q "routing.pool.work 밖" <<<"$0"' "$o"
 python3 - <<'PY'   # 아래 라우팅 시험은 제한 없는 후보로 본다
 import re
 p = "orchestration/models.yaml"; s = open(p, encoding="utf-8").read()
