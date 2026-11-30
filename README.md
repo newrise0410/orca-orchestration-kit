@@ -1,33 +1,36 @@
 # orca-orchestration-kit
 
-AI 에이전트 다중 세션으로 소프트웨어를 개발하는 워크플로를 **어떤 프로젝트에도 다시 쓸 수 있게** 묶은 키트다.
-템플릿 저장소와 Claude Code 스킬로 되어 있다. 사람 1명과 AI 세션 수십 개가 함께 일하는 실전 프로젝트에서 검증한 운영 방식을 일반화했다.
+AI 에이전트 다중 세션으로 소프트웨어를 개발하는 **오케스트레이션 하네스이자 워크플로 키트**다.
+템플릿 저장소·제어 도구·Claude Code 스킬로 되어 있으며, 사람 1명과 AI 세션 수십 개가 함께 일하는 실전 프로젝트에서 검증한 운영 방식을 일반화했다.
 
-- 세션 3계층: **마스터**(사용자 소통·결정) → **작업관리 매니저**(Orca Run 운영) → **작업 세션**(요구사항 1개 = 세션 1개)
-- 작업 DAG와 웨이브: W0 기획·유사 오픈소스 조사·계약 → G-0 기반 머지 → W1 요구사항(병렬) → W2 모듈 통합 → W3 체계 통합
-- 브랜치·머지 규약, 쓰기 범위 소유권, 번호 문서 체계, 요구사항 추적(RTM)·TBD·증적, 과정 기록 3종
-- 모델 자동 라우팅: 작업 난이도에 맞춰 구독 CLI(Claude·Codex·Antigravity·Grok)·모델·effort를 고르고 실적으로 학습
-- 단일 HTML 대시보드(오프라인, 작업 보드), 실행 격리 모듈(선택), 검토 단계 모듈(선택)
+- 세션 3계층 + 자율 루프: **마스터**(사용자 소통·결정) → **자율 운영 루프(`drive.py`) · 예외 전담 판단 세션(`judge-spec.md`)** (또는 상시 매니저) → **작업 세션**(요구사항 1개 = 세션 1개)
+- 작업 DAG와 웨이브: W0 기획·유사 오픈소스 조사·계약 → G-0 기반 머지 → W1 요구사항(병렬) → W2 모듈 통합 → W3 체계 통합. `guarantees`·`out_of_scope`·`counterexamples`를 투입 전에 점검
+- 결정론적 전이·병합 관문: `advance.py`가 구현 통과 → **검토 전 사전 시험(`gate.py --check`)** → 독립 교차 검토 → **세션 재사용 보완(`--terminal`)** → **사전 충돌 정렬(`gate.py --plan`)·원스톱 병합 관문(`gate.py`)** 을 평시 조율 토큰 `0`으로 실행
+- SQLite 상태 저장소(`store.py` · `kit.db`): 작업·투입·검토 판정(dispatch 연결)·한도 전환·이력·루프 상태를 한 트랜잭션으로 관리하고, 텍스트 파일(`tasks.yaml`·`state/*.tsv`)은 Git 커밋용 내보내기이자 사람이 직접 고치는 창구로 양방향 동기화
+- 모델 자동 라우팅(`routing.py`): 구독 CLI(Claude·Codex·Antigravity·Grok)의 Terminal-Bench 품질·적정 배치(Right-sizing)·주간 여유 한도·동시 부하·실적·작업 폴더 신뢰 확인 창(`flow.auto_trust`)을 반영해 배정하고, 한도 정지·필터 중단 시 `quota_switch.py`로 진행분을 보존해 다른 구독으로 이어받기
+- 단일 HTML 대시보드(오프라인, 작업 보드), 실행 격리 모듈(선택), 검토 단계 모듈(선택), 10작업 대칭 A/B 실증 스위트(`benchmarks/ab_prove/`)
 - 배포: Claude Code 플러그인 마켓플레이스(자동 업데이트) 또는 심볼릭 링크
 
-버전: **v0.12.0** (2026-11-28) · 라이선스: [Apache-2.0](LICENSE)
+버전: **v0.18.5** (2026-11-30) · 라이선스: [Apache-2.0](LICENSE) · 회귀 시험: `tests/smoke.sh` (309건)
 
 ---
 
 ## 1. 개념도
 
-### 1.1 세션 3계층
+### 1.1 세션 3계층과 자율 운영 루프
 ```
  사용자
    │  방향·제약·결정
    ▼
  마스터 세션 ───────────── 사용자와 소통 · 결정 · 지시. 저장소에 쓰지 않는다. 구현하지 않는다
    │   ▲
-   │   └── run:<마스터 Run> 메일함 ◄── 매니저의 보고·질문 (사용자 결정이 필요한 것만 위로)
+   │   └── run:<마스터 Run> 메일함 ◄── 보고·질문 (사용자 결정이 필요한 것만 위로)
    ▼ send --to run:<작업 Run>
- 작업관리 매니저 (L0) ──── 상시 세션(worker-abandon 후 메일함 운영). 작업 투입 · 질문 응답 · 머지 ·
-   │                       문서·현황 갱신 · 종료 정리. 구현하지 않는다
-   ├─ L1 모듈 통합 세션 ×모듈 수 ─ 상시. req 머지·모듈 스모크·머지 거부 권한
+ 작업관리 계층 (L0) ────── 두 가지 운영 방식 중 선택 (구현하지 않는다)
+   │   ├─ 자율 루프 (drive.py): 정해진 전이(advance)·투입(launch)·관문(gate)·고아 재조정·
+   │   │  주기 감시를 토큰 0으로 실행. 비정형 예외만 단발 판단 세션(judge-spec.md)에 위임 → requests.jsonl
+   │   └─ 상시 매니저 (MANAGER.md): worker-abandon 후 메일함 운영. 직접 판단·투입·병합
+   ├─ L1 모듈 통합 세션 ×모듈 수 ─ 상시. req 머지·모듈 스모크·머지 거부 권한 (또는 gate.py 자동 관문)
    └─ L2 요구사항 세션 ×N ──────── 요구사항 1개 = 작업 1개 = 세션 1개 = 브랜치 1개 = 워크트리 1개
 ```
 
@@ -37,7 +40,7 @@ AI 에이전트 다중 세션으로 소프트웨어를 개발하는 워크플로
   │  ▲                                                    rebase·force push 금지
   │  └──── int/<모듈 A> ◄── req/<ID> ◄── L2 세션           하위는 상위를 merge로 따라간다
   │  └──── int/<모듈 B> ◄── req/<ID>
-  └ 머지 주체: int/* → main 매니저, req/* → int/<모듈> L1 통합 세션
+  └ 머지 주체: int/* → main 매니저, req/* → int/<모듈> L1 통합 세션 또는 gate.py(자동 관문)
 ```
 
 ### 1.3 웨이브
@@ -107,29 +110,47 @@ python3 $K upgrade --target ~/src/my-app [--apply]               # 키트 새 �
 `bootstrap`은 한 번에 한 단계다(`--step` 필수). 매니저 기동 보고를 받기 전에는 abandon하지 않는다.
 `bootstrap`에 `--dry-run`을 붙이면 Orca 명령을 실행하지 않고 출력만 한다.
 
-### 2.3 설치 후 일상 운영 (매니저)
+### 2.3 설치 후 일상 운영 (자율 루프 · 매니저)
 ```bash
-python3 orchestration/tools/status.py [--stall]          # 현황·투입 가능·메일함 미처리·정지 점검 (깨어날 때·대기 전)
-python3 orchestration/tools/validate_dag.py              # DAG 수정 후 항상
-orchestration/tools/launch.sh R-API-001 R-WEB-001        # 선행·status·기준 브랜치 확인 → 모델 자동 라우팅 → 렌더링 → task-create → worker-start → running
-python3 orchestration/tools/models.py plan               # 투입 가능 작업의 구독·모델·effort 배분 미리보기 (route <ID>: 근거, discover: 쓸 수 있는 모델, stats: 실적·사용량)
-python3 orchestration/tools/models.py cooldown codex --min 120   # 사용량 한도에 걸린 구독을 잠시 뺀다
-python3 orchestration/tools/worktree_sweep.py [--apply]  # 끝난 워커 워크트리 정리(잃을 것이 없는 것만. launch.sh가 한 시간에 한 번 저절로)
-python3 orchestration/tools/quota_watch.py install       # (운영 시작 때 한 번) Orca 예약 실행: 10분마다 사전 확인만, 한도 정지·풀림이 있으면 매니저에 메일 (remove로 해제)
-python3 orchestration/tools/quota_switch.py [--dry-run]  # 정지 점검의 '한도 정지' 워커: 진행분 보존 → 정리 → 다른 구독으로 이어받기 (곧 풀리면·검토 독립성을 못 지키면 대기)
-python3 orchestration/tools/models.py quota              # 구독별 잔여 한도(Orca 집계)와 라우팅 영향: 소진이면 초기화까지 제외, 빠듯하면 벌점
-python3 orchestration/tools/models.py bench [--aa]       # 품질 근거(Terminal-Bench, 선택 Artificial Analysis) 다시 받기·카탈로그 추정과 비교
-python3 orchestration/tools/models.py update [--check]   # 구독 CLI 업데이트 → 모델 목록 다시 읽기 → 카탈로그 계열 대조 (launch.sh가 하루 한 번 자동으로 한다)
-orchestration/tools/launch.sh --review R-API-001         # 구현 검토(보고서 브랜치 req/R-API-001-RV, 메인 기준)
-orchestration/tools/launch.sh --retry 지적.md --suffix r1 R-API-001   # 남은 지적 재투입(req/R-API-001에서)
-python3 orchestration/tools/archive_tasks.py             # merged 작업을 tasks.archive.yaml로 (tasks.yaml을 작게)
-orchestration/tools/sync_main.sh [--all] [--push]        # int/common → main (체크아웃을 바꾸지 않음, 원격은 --push일 때만)
-orchestration/tools/cleanup_worker.sh r-api-001 req/R-API-001 int/api   # 머지 직후 정리(4조건)
-orchestration/tools/slot.sh test -- npm test             # 워크트리 사이 전체 시험 동시 수 제한
-python3 orchestration/tools/evidence_lint.py             # 증적 위생(환경 변수 덤프·홈 경로·이메일·비밀값)
-orchestration/tools/dashboard/serve.sh --orca            # 대시보드
+# ── 자율 루프·자동 전이·병합 관문
+python3 orchestration/tools/drive.py --create-run            # 메일함 대기 자율 루프(전이·투입·고아 재조정·주기 감시·예외만 단발 판단 세션)
+python3 orchestration/tools/drive.py --dry-run               # 한 바퀴 실행 계획만 미리 보기(잠금·커밋 없음)
+python3 orchestration/tools/advance.py [--dry-run]           # worker_done → 사전 시험 → 검토 → 보완 → 병합 관문 자동 전이
+python3 orchestration/tools/gate.py --plan [--json]          # review 작업의 3방향 충돌 예측과 비겹침 병합 순서 미리 보기
+python3 orchestration/tools/gate.py --ready                  # 검토 통과 기록이 있는 통합 대상 작업을 순서대로 병합·build·시험·merged
+python3 orchestration/tools/gate.py --check R-API-001        # 통합 브랜치에 합친 상태로 build·test만 사전 점검(반영 안 함)
+python3 orchestration/tools/gate.py R-API-001                # 지정 작업 단건·다중 병합 관문 실행
+
+# ── 상태 저장소·DAG·투입·현황
+python3 orchestration/tools/store.py status                  # SQLite 상태 저장소(kit.db) 표별 행 수·텍스트 파일 일치 점검(rebuild · export)
+python3 orchestration/tools/status.py [--stall]              # 현황·투입 가능·메일함 미처리·정지 점검(범위 결정·긴 명령·확인 창·한도 정지)
+python3 orchestration/tools/validate_dag.py                  # DAG·보장(guarantees)·범위 밖(out_of_scope)·반례(counterexamples) 검증
+python3 orchestration/tools/task_status.py R-API-001 ready   # 상태 변경 · 보류(--hold "사유" / --unhold)
+orchestration/tools/launch.sh R-API-001 R-WEB-001            # 선행·신뢰 폴더 확인 → 자동 라우팅 → 렌더링 → task-create → worker-start
+orchestration/tools/launch.sh --review R-API-001             # 구현 검토(보고서 브랜치 req/R-API-001-RV, 2회차부터 effort 자동 하향)
+orchestration/tools/launch.sh --retry 지적.md --suffix r1 R-API-001  # 보완 투입(가능하면 앞 구현 워커 터미널에 이어 붙이기)
+
+# ── 모델 라우팅·한도 전환·지표·정리
+python3 orchestration/tools/models.py plan                   # 투입 가능 작업의 구독·모델·effort 배분 미리보기(route <ID> · discover · stats)
+python3 orchestration/tools/models.py quota                  # 구독별 잔여 한도(Orca 집계)와 라우팅 영향(소진 제외·페이스 벌점·여유 가점)
+python3 orchestration/tools/models.py feedback R-API-001 pass --dispatch <id>  # 검토 판정·차단 계열(--category) 기록
+python3 orchestration/tools/models.py cooldown codex --min 120   # 사용량 한도·장애 구독 일시 제외(--clear로 해제)
+python3 orchestration/tools/models.py bench [--aa]           # 품질 근거(Terminal-Bench, 선택 Artificial Analysis) 갱신
+python3 orchestration/tools/models.py update [--check]       # 구독 CLI 업데이트 → 모델 목록·카탈로그 대조(launch.sh가 하루 한 번 자동)
+python3 orchestration/tools/quota_switch.py [--dry-run]      # 한도 정지·필터 중단 워커 WIP 보존 → 다른 구독 이어받기(--due로 사전 확인)
+python3 orchestration/tools/quota_watch.py install           # Orca 예약 실행: 10분마다 사전 확인, 한도·멈춤·빈 변수 rm 확인 창 자동 대응
+python3 orchestration/tools/worktree_sweep.py [--apply]      # 끝난 워커 워크트리 안전 정리(launch.sh가 한 시간에 한 번 자동)
+python3 orchestration/tools/metrics.py --since 14d --tokens  # 처리 시간·겹침 배수·재작업·자동 전이·작업별 토큰 지표
+python3 orchestration/tools/usage.py --since 6h              # 세션 JSONL 기반 호출 수·문맥 크기·시험 비중 실측
+python3 orchestration/tools/archive_tasks.py                 # merged 작업을 tasks.archive.yaml로 분리
+orchestration/tools/sync_main.sh [--all] [--push]            # int/common → main (체크아웃을 바꾸지 않음, 원격은 --push일 때만)
+orchestration/tools/cleanup_worker.sh r-api-001 req/R-API-001 int/api  # 머지 직후 정리(4조건)
+orchestration/tools/slot.sh test -- npm test                 # 워크트리 사이 전체 시험 동시 수 제한(빈 슬롯 우선)
+orchestration/tools/run_logged.sh 300 /tmp/t.log -- pytest   # 시간 제한·SIGABRT 스택 덤프·프로세스 묶음 정리·한 줄 요약
+python3 orchestration/tools/evidence_lint.py                 # 증적 위생(환경 변수 덤프·홈 경로·이메일·비밀값)
+orchestration/tools/dashboard/serve.sh --orca                # 대시보드
 ```
-키트 시험: `tests/smoke.sh` (임시 폴더, Orca 불필요).
+키트 시험: `tests/smoke.sh` (임시 폴더, Orca 불필요, 309건).
 
 ---
 
@@ -137,19 +158,21 @@ orchestration/tools/dashboard/serve.sh --orca            # 대시보드
 
 | 모듈 | 키트 경로 | 설치 위치 | 내용 |
 |---|---|---|---|
-| 세션 체계 | `templates/sessions/` | `orchestration/sessions/`, `orchestration/templates/` | `MASTER.md`, `MANAGER.md`(상시 핵심), `procedures/merge-gate.md`·`review.md`(필요할 때 읽는 절차), `worker-spec.md`(L2), `integration-spec.md`(L1), `review-spec.md`(검토). 프로젝트 규칙은 `*.local.md` 덧붙임 |
-| 작업 DAG | `templates/orchestration/tasks.yaml`, `tools/` | `orchestration/` | 스키마 주석(`hold`·`agent/model/effort` 포함), `validate_dag.py`, `render_spec.py`(`--review`·`--retry`), `launch.sh`(=`launch.py`), `status.py`(정지 점검), `archive_tasks.py`, `task_status.py`, `cleanup_worker.sh`(4조건), `sync_main.sh` |
-| 모델 라우팅 | `tools/routing.py`, `models.py`, `model_catalog.yaml`, `templates/orchestration/models.yaml` | `orchestration/tools/`, `orchestration/models.yaml` | 작업마다 구독(Claude·Codex·Antigravity·Grok CLI, Orca `--agent`)·모델·effort 자동 선택. 난이도·태그 분류 → 능력·소모·속도·강점 점수 → 투입 결과 학습·검토 판정 반영, 구독별 동시 상한·쿨다운·교차 검토, Orca 사용량 집계 참고. 근거를 한 줄로 남긴다. 선택: JEV 난이도 판정(`jev:`, 기본 꺼짐, shadow → live). 구독 CLI 자동 업데이트(`routing.auto_update`, 하루 한 번)와 모델 계열 따라가기(`family:`, 가장 높은 판). 품질 = 공개 벤치마크(Terminal-Bench 4.1, CLI × 모델), 잔여 한도(Orca rateLimits: 소진 제외·빠듯 벌점). 한도 전환(`quota_switch.py`: 한도로 멈춘 워커를 다른 구독으로 이어받기) |
-| 운영 보호 | `tools/` | `orchestration/tools/` | `slot.sh`(동시 실행 슬롯), `evidence_lint.py`(증적 위생), `hooks/pre-push` + `install_hooks.sh`(로컬 전용·보호 브랜치·배포 제한 파일) |
-| 구조·규약 | `templates/orchestration/README.md` | `orchestration/README.md` | 계층, 브랜치·머지, 웨이브, 쓰기 범위 소유권 표, 동시 실행, 완료 기준, 소통, 종료 정리 |
-| 공통 규칙 | `templates/AGENTS.md`, `CLAUDE.md` | 저장소 루트 | 개인 이메일 금지, 배포 제한 파일 금지, 컨테이너 빌드, 쓰기 범위 밖은 ask |
+| 세션 체계 | `templates/sessions/` | `orchestration/sessions/`, `orchestration/templates/` | `MASTER.md`, `MANAGER.md`(상시 핵심), `judge-spec.md`(예외 전담 판단 세션), `procedures/merge-gate.md`·`review.md`(필요할 때 읽는 절차), `worker-spec.md`(L2, 무인 세션 확인 창 금지·반례 시험 절), `integration-spec.md`(L1), `review-spec.md`(검토). 프로젝트 규칙은 `*.local.md` 덧붙임 |
+| 자율 루프·전이·관문 | `tools/drive.py`, `advance.py`, `gate.py` | `orchestration/tools/` | `drive.py`: 메일함 대기 루프·고아 워커 재조정(`_reconcile`)·내장 주기 감시(`watch_s`)·정형 요청(`requests.jsonl`) 검증 반영·판단 세션 시간 제한(`worker-stop`)·신뢰 확인 창 자동 우회. `advance.py`: 구현 통과 → 사전 시험(`gate.py --check`) → 검토 → 보완 → 병합 관문 자동 전이. `gate.py`: `git merge-tree` 사전 충돌 정렬(`--plan`)·검토 통과 일괄 병합(`--ready`)·사전 시험(`--check`)·관문 기록·반영 |
+| 상태 저장소 | `tools/store.py` | `orchestration/tools/`, `orchestration/state/kit.db` | 작업·투입·검토 판정(`did` 연결)·한도 전환·이력·루프 상태를 SQLite 한 트랜잭션으로 관리(`kit.db`는 Git 미추적). 텍스트 파일(`tasks.yaml`·`state/*.tsv`)은 원자적 내보내기이자 사람이 직접 고치면 자동 들여오기. `store.py status \| rebuild \| export` |
+| 작업 DAG | `templates/orchestration/tasks.yaml`, `checklist.md`, `tools/` | `orchestration/` | 스키마(`guarantees`·`out_of_scope`·`counterexamples`·`hold`·`agent/model/effort`), `checklist.md`(핵심 약속 점검표), `validate_dag.py`(반례·열린 약속 경고), `render_spec.py`, `launch.sh`(=`launch.py`, 보완 세션 재사용·신뢰 폴더 확인), `status.py`(정지 점검·범위 결정), `archive_tasks.py`, `task_status.py`, `worktree_sweep.py`, `cleanup_worker.sh`, `sync_main.sh` |
+| 모델 라우팅 | `tools/routing.py`, `models.py`, `bench.py`, `model_catalog.yaml`, `bench_scores.yaml`, `quota_switch.py`, `templates/orchestration/models.yaml` | `orchestration/tools/`, `orchestration/models.yaml` | 구독(Claude·Codex·Antigravity·Grok)·모델·effort 자동 선택. Terminal-Bench 4.1 품질·적정 배치(차등 `cost`·과잉 스펙 절제)·`pool.work`·`min_effort`/`max_first_effort`·주간 여유 가점(`headroom_bonus`)·동시 부하 분산·실적 학습·교차 검토(`cross_review`)·작업 폴더 신뢰(`flow.auto_trust`) 반영. 선택: JEV 난이도 판정(`jev:`), CLI 자동 업데이트(`auto_update`), 한도 정지·필터 중단 이어받기(`quota_switch.py`), 예약 감시(`quota_watch.py`/`stall_watch.py`) |
+| 운영 보호·지표 | `tools/` | `orchestration/tools/` | `slot.sh`(빈 슬롯 우선 동시 실행 제한), `run_logged.sh`(시간 제한·SIGABRT 스택 덤프·프로세스 묶음 정리), `evidence_lint.py`(증적 위생), `hooks/pre-push` + `install_hooks.sh`(로컬 전용·보호 브랜치·배포 제한 파일), `metrics.py`(처리 시간·겹침 배수·재작업·토큰), `usage.py`(세션 JSONL 문맥·토큰) |
+| 구조·규약 | `templates/orchestration/README.md` | `orchestration/README.md` | 계층, 브랜치·머지, 웨이브, 쓰기 범위 소유권 표, 동시 실행, 완료 기준, 소통, 종료 정리, 상태 저장소 |
+| 공통 규칙 | `templates/AGENTS.md`, `CLAUDE.md` | 저장소 루트 | 개인 이메일 금지, 배포 제한 파일 금지, 컨테이너 빌드, 무인 셸 명령(시간 제한·프로세스 정리), 쓰기 범위 밖은 ask |
 | 문서 체계 | `templates/docs/` | `docs/` | 번호 폴더, 파일명·개정이력·보관 사본 규칙, RTM, TBD 관리대장, 증적 양식, 과정 기록 3종(프로세스·지표 / 의사결정 / 운영 이슈·교훈) |
 | 검토 단계 (선택) | `templates/docs/review-stages/` | `docs/01~04_*`, kit.yaml | 프리셋 `defense`(SRR/SFR/PDR/CDR), `product`(REQ/SPEC/DESIGN/RELEASE). 이름만 바꿔 쓰기 가능 |
-| 대시보드 | `tools/dashboard/` | `orchestration/tools/dashboard/` | 설정 기반 단일 HTML 생성기. 개요는 작업 보드(현재 웨이브, 구독 칩, 접는 웨이브 × 모듈 격자, 모듈 거르기, 상태 열 카드에 배정 모델·투입 명령 복사), `serve.sh`, `snapshot.sh`, systemd user 서비스 예시, `tailscale serve` 사설망 공개 절차 |
+| 대시보드 | `tools/dashboard/` | `orchestration/tools/dashboard/` | 설정 기반 단일 HTML 생성기. 개요는 작업 보드(현재 웨이브, 구독·한도 칩, 접는 웨이브 × 모듈 격자, 모듈 거르기, 상태 열 카드에 배정 모델·투입 명령 복사), `serve.sh`, `snapshot.sh`, systemd user 서비스 예시, `tailscale serve` 사설망 공개 절차 |
 | 실행 격리 (선택) | `tools/run/` | `scripts/run/` | 워크트리별 컨테이너 + 전용 네트워크, 격리 변수 훅, 원격 실행(rsync → 원격 컨테이너 → 결과 회수, 배포 제한 패턴 제외), GPU 지정, HEAVY 슬롯(flock), 지표 수집 |
 | ROS 2 프로필 (선택) | `tools/run/profiles/ros2/` | `scripts/run/profiles/ros2/` | `ROS_DOMAIN_ID`·`GZ_PARTITION` 격리, setup 자동 source, colcon test 순차 |
 | 스킬 | `skills/orca-orchestration-kit/`, `.claude-plugin/` | 플러그인 캐시(마켓플레이스) 또는 사용자 스킬 경로(링크) | `SKILL.md`(흐름 고르기·status·이어받기), `references/init.md`·`upgrade.md`, `scripts/kit.py` |
-| 예제 | `examples/demo-project/` | - | 가상 "할 일 관리 웹앱"(모듈 2, 작업 6 + 게이트 1)에 적용한 결과: tasks.yaml, 렌더링된 명세 3개, 대시보드 |
+| 예제·벤치마크 | `examples/demo-project/`, `benchmarks/ab_prove/` | - | 데모 앱 적용 예(`examples/demo-project/`) 및 단독 세션 vs 키트 10작업 대칭 A/B 실증 스위트(`benchmarks/ab_prove/`, 숨은 50문항 채점) |
 
 파일 배치의 정본은 [`kit-manifest.yaml`](kit-manifest.yaml)이다. `managed`는 키트 소유(upgrade 대상), `seed`는 한 번 깔고 프로젝트 소유다.
 프로젝트별 값은 `orchestration/kit.yaml`(모델 라우팅 정책만 `orchestration/models.yaml`)에 있다(모듈, 웨이브, 경로, git 원격·보호 브랜치·배포 제한 패턴, 검증 단계, 검토 단계·검토 모델, 슬롯, Orca Run ID, 실행 격리, 대시보드).
@@ -202,6 +225,13 @@ orchestration/tools/dashboard/serve.sh --orca            # 대시보드
 - **원격 push가 배포를 일으키는 저장소는 로컬 전용으로 운영한다.** 명세가 `git push . HEAD:<브랜치>`를 쓰고 pre-push 훅이 막는다. 메시지 본문은 작은따옴표로(백틱이 실행된다).
 - **증적에 환경 변수·홈 경로를 남기지 않는다.** 보고 전 `evidence_lint.py`.
 
+**자율 전이·범위·저장소·신뢰 (v0.9 ~ v0.18, L-20 ~ L-24)**
+- **정해진 전이는 LLM이 아니라 스크립트가 돌린다.** 상주 매니저가 메일마다 큰 문맥으로 깨어나면 조율 토큰이 절반을 넘는다 → `advance.py`·`gate.py`·`drive.py`가 정형 경로를 토큰 `0`으로 처리하고, 판단 세션은 비정형 예외에만 단발 기동한다.
+- **검토 전에 시험하고, 보완은 앞 세션에 이어 붙인다.** 깨진 코드를 검토 세션에 보내는 낭비를 `gate.py --check`로 앞에서 막고, 보완은 코드를 이미 읽은 터미널(`--terminal`)에 이어 붙여 초기 문맥 비용을 줄인다.
+- **약속(`guarantees`)과 정상 입력 반례(`counterexamples`)를 투입 전에 닫는다.** 열린 약속은 끝없는 검토 차단을 부른다 → 닫힌 보장 목록과 같은 계열 연속 차단 시 `hold`로 범위 결정을 위로 올린다.
+- **상태 정본은 SQLite(`kit.db`) 한 트랜잭션으로, 텍스트는 내보내기·창구로.** 줄 단위 YAML/TSV 편집과 초 단위 시각 비교는 경합·파손을 만든다 → DB 트랜잭션 + 원자적 파일 교체 + `dispatch` ID 연결로 닫는다.
+- **무인 워커가 확인 창에 멈추지 않게 앞에서 거른다.** 새 저장소 신뢰 창(`flow.auto_trust`·신뢰 목록 조회·창 정지 감지)과 빈 변수 `rm` 확인 창(`auto_deny_rm`)을 자동 감지·우회한다.
+
 ---
 
 ## 5. 저장소 구조
@@ -210,19 +240,22 @@ README.md  LICENSE  install.sh  kit-manifest.yaml  VERSION
 .claude-plugin/   plugin.json  marketplace.json   (플러그인 마켓플레이스 배포: 저장소 루트 = 플러그인)
 templates/
   AGENTS.md  CLAUDE.md
-  sessions/       MASTER.md  MANAGER.md  procedures/{merge-gate,review}.md  worker-spec.md  integration-spec.md  review-spec.md
-  orchestration/  README.md  tasks.yaml  kit.yaml  models.yaml  state/  templates/{evidence.md, blocks/*.md}
+  sessions/       MASTER.md  MANAGER.md  judge-spec.md  procedures/{merge-gate,review}.md  worker-spec.md  integration-spec.md  review-spec.md
+  orchestration/  README.md  tasks.yaml  kit.yaml  models.yaml  checklist.md  state/  templates/{evidence.md, blocks/*.md}
   docs/           README.md  requirements/  evidence/  process/  review-stages/
 tools/
-  kitlib.py kitcfg.py validate_dag.py render_spec.py task_status.py launch.sh launch.py status.py archive_tasks.py
-  routing.py models.py model_catalog.yaml
-  cleanup_worker.sh sync_main.sh slot.sh evidence_lint.py install_hooks.sh hooks/pre-push
+  kitlib.py kitcfg.py store.py validate_dag.py render_spec.py task_status.py launch.sh launch.py
+  status.py archive_tasks.py advance.py gate.py drive.py
+  routing.py models.py bench.py model_catalog.yaml bench_scores.yaml quota_switch.py quota_watch.py stall_watch.py
+  metrics.py usage.py worktree_sweep.py cleanup_worker.sh sync_main.sh slot.sh run_logged.sh
+  evidence_lint.py install_hooks.sh hooks/pre-push
   dashboard/      build.py serve.sh snapshot.sh dashboard.example.yaml README.md systemd/
   run/            run.sh run.conf.example cleanup_hook.sh metrics.sh README.md profiles/ros2/
 skills/orca-orchestration-kit/   SKILL.md  references/{init,upgrade}.md  scripts/kit.py
-tests/                           smoke.sh (키트 회귀 시험)
+tests/                           smoke.sh (키트 회귀 시험 309건)
+benchmarks/ab_prove/             seed_project.py setup_ab.py hidden_eval.py compare_ab.py README.md RESULTS.md
 examples/demo-project/           answers.yaml tasks·RTM·TBD·증적, specs/, dashboard/index.html, make_demo.sh
-docs/                            VERIFY.md  DESIGN-NOTES.md  LESSONS.md
+docs/                            VERIFY.md  DESIGN-NOTES.md  LESSONS.md  UPGRADE-NOTES.md
 ```
 
 ---
