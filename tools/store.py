@@ -18,11 +18,14 @@ DB와 텍스트 파일의 관계
   python3 orchestration/tools/store.py export     # DB 내용으로 텍스트 파일을 다시 쓴다
 """
 import argparse
+import datetime as dt
 import hashlib
 import json
 import os
+import re
 import sqlite3
 import sys
+import threading
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -41,19 +44,20 @@ CREATE TABLE IF NOT EXISTS events(n INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT, 
 CREATE TABLE IF NOT EXISTS kv(name TEXT PRIMARY KEY, value TEXT);
 """
 DISPATCH_COLS = ("title", "otid", "did", "name", "ts", "agent", "model", "effort", "key", "difficulty", "jev")
+EXPORT_NOTE = "# 이 파일은 상태 저장소(orchestration/state/kit.db)의 내보내기다. 직접 고치면 다음 도구 실행 때 DB로 들여온다.\n"
 _conns = {}
 
 
 def db_path(repo):
-    return Path(repo) / DB_REL
+    return Path(repo).resolve() / DB_REL
 
 
 def conn(repo):
-    """저장소의 DB 연결(프로세스마다 하나). 없으면 만든다."""
+    """저장소의 DB 연결(프로세스·스레드마다 하나). 없으면 만든다. 저장소 경로는 절대 경로로 맞춰 같은 저장소에 연결이 둘 생기지 않게 한다."""
     p = db_path(repo)
-    k = (os.getpid(), str(p))
+    k = (os.getpid(), threading.get_ident(), str(p))
     c = _conns.get(k)
-    if c is None or not p.exists():   # 파일이 지워졌으면(시험·rebuild) 다시 연다
+    if c is None or not p.exists():   # 파일이 지워졌으면(시험) 다시 연다
         p.parent.mkdir(parents=True, exist_ok=True)
         c = sqlite3.connect(str(p), timeout=60, isolation_level=None)
         c.execute("PRAGMA journal_mode=WAL")
@@ -63,11 +67,48 @@ def conn(repo):
     return c
 
 
-def _sha(p):
+class _tx:
+    """파일 잠금 + DB 트랜잭션 한 묶음(안쪽에서 다시 들어와도 된다). 블록이 예외로 끝나면 DB를 되돌린다.
+    순서는 늘 'DB 수정 → 파일 쓰기 → 해시 기록 → COMMIT'이다. 어디서 끊겨도 (1) 파일을 못 썼으면 DB도 되돌아가고,
+    (2) 파일은 썼는데 COMMIT을 못 했으면 해시가 안 맞아 다음 읽기 때 파일을 들여온다 — DB와 파일이 조용히 어긋난 채 남지 않는다."""
+
+    def __init__(self, repo, c):
+        self.c, self.lk, self.own = c, kitlib.locked(repo), False
+
+    def __enter__(self):
+        self.lk.__enter__()
+        try:
+            if not self.c.in_transaction:
+                self.c.execute("BEGIN IMMEDIATE")
+                self.own = True
+        except BaseException:
+            self.lk.__exit__(None, None, None)
+            raise
+        return self.c
+
+    def __exit__(self, et, ev, tb):
+        try:
+            if self.own:
+                self.c.execute("ROLLBACK" if et else "COMMIT")
+        finally:
+            self.lk.__exit__(et, ev, tb)
+        return False
+
+
+def _read(p):
+    """파일 내용(bytes). 없으면 None."""
     try:
-        return hashlib.sha1(Path(p).read_bytes()).hexdigest()
+        return Path(p).read_bytes()
     except OSError:
-        return ""
+        return None
+
+
+def _sha(p):
+    return _sha_of(_read(p))
+
+
+def _sha_of(raw):
+    return hashlib.sha1(raw).hexdigest() if raw is not None else ""
 
 
 def _meta(c, key, default=""):
@@ -79,59 +120,142 @@ def _set_meta(c, key, value):
     c.execute("INSERT INTO meta(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (key, value))
 
 
+def _key(c, p):
+    """해시 기록의 키: 저장소 기준 상대 경로(상대·절대·심볼릭 경로를 섞어 불러도 같은 키)."""
+    root = Path(c.execute("PRAGMA database_list").fetchone()[2]).parents[2]
+    p = Path(p).resolve()
+    try:
+        return "sha:" + p.relative_to(root).as_posix()
+    except ValueError:
+        return "sha:" + str(p)
+
+
 def _stale(c, p):
     """파일이 마지막으로 DB와 맞춘 뒤 바뀌었는가(사람이 고쳤거나, 새 clone이라 기록이 없다)."""
-    return _meta(c, f"sha:{p}") != _sha(p)
+    return _meta(c, _key(c, p)) != _sha(p)
 
 
-def _mark(c, p):
-    _set_meta(c, f"sha:{p}", _sha(p))
+def _mark(c, p, raw=False):
+    """이 파일을 DB와 맞췄다고 적는다. raw(들여온·쓴 바로 그 내용)를 주면 그 해시를 적는다 — 파일을 다시 읽어 해시하면 그 사이에
+    사람이 고친 내용이 들여오지도 않은 채 '맞춤'으로 적힌다."""
+    _set_meta(c, _key(c, p), _sha(p) if raw is False else _sha_of(raw))
+
+
+def _write(p, text):
+    """파일을 통째 바꿔 쓴다(임시 파일 → 바꿔치기: 쓰다 끊겨도 반쪽 파일이 남지 않는다)."""
+    p = Path(p)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    tmp = p.with_name(f".{p.name}.{os.getpid()}.tmp")
+    raw = text.encode("utf-8")
+    try:
+        tmp.write_bytes(raw)
+        os.replace(tmp, p)
+    finally:
+        tmp.unlink(missing_ok=True)
+    return raw
+
+
+def _cell(v):
+    """TSV 한 칸: 탭·줄바꿈이 들어가면 줄이 찢어져 다시 들여올 때 뒤 칸을 잃는다."""
+    return re.sub(r"[\t\r\n]+", " ", "" if v is None else str(v))
 
 
 def _dump(o):
     return json.dumps(o, ensure_ascii=False, default=str)
 
 
+def _enc(o):
+    """작업 값을 JSON에 잃지 않고 담는다: YAML의 날짜·시각과 문자열이 아닌 키(1: …)는 JSON에 없어서 표시를 붙여 둔다."""
+    if isinstance(o, dict):
+        if all(isinstance(k, str) and not k.startswith("__kit_") for k in o):
+            return {k: _enc(v) for k, v in o.items()}
+        return {"__kit_map__": [[_enc(k), _enc(v)] for k, v in o.items()]}
+    if isinstance(o, (list, tuple)):
+        return [_enc(v) for v in o]
+    if isinstance(o, dt.datetime):
+        return {"__kit_dt__": o.isoformat()}
+    if isinstance(o, dt.date):
+        return {"__kit_date__": o.isoformat()}
+    return o
+
+
+def _dec(o):
+    if isinstance(o, list):
+        return [_dec(v) for v in o]
+    if isinstance(o, dict):
+        if len(o) == 1:
+            (k, v), = o.items()
+            if k == "__kit_map__":
+                return {_dec(a): _dec(b) for a, b in v}
+            if k == "__kit_dt__":
+                return dt.datetime.fromisoformat(v)
+            if k == "__kit_date__":
+                return dt.date.fromisoformat(v)
+        return {k: _dec(v) for k, v in o.items()}
+    return o
+
+
+def _tdump(t):
+    return json.dumps(_enc(t), ensure_ascii=False, default=str)
+
+
+def _tload(d):
+    return _dec(json.loads(d))
+
+
 # ───────────────────────── 작업(tasks)
 
-def _load_task_file(p):
-    """(머리 dict(tasks 빼고), 작업 목록). 파일이 없으면 ({}, [])."""
-    if not p.is_file():
-        return {}, []
-    data, _ = kitlib.load_tasks_text(p.read_text(encoding="utf-8"))
-    if not isinstance(data, dict):
-        return {}, []
+def _tasks_of(data):
+    data = data if isinstance(data, dict) else {}
     return {k: v for k, v in data.items() if k != "tasks"}, [t for t in (data.get("tasks") or []) if isinstance(t, dict) and t.get("id") is not None]
+
+
+def _parse_tasks(raw):
+    """(머리 dict(tasks 빼고), 작업 목록). 내용이 없으면 ({}, [])."""
+    if raw is None:
+        return {}, []
+    return _tasks_of(kitlib.load_tasks_text(raw.decode("utf-8"))[0])
+
+
+def _tasks_stale(c, tp, ap):
+    # 해시는 파일 이름마다 따로 적지만 tasks 표는 하나다: 다른 설정(paths.tasks)으로 읽은 뒤에는 지금 표가 그 파일의 것이라 다시 들여온다
+    return _meta(c, "tasks_src") != f"{_key(c, tp)}|{_key(c, ap)}" or _stale(c, tp) or _stale(c, ap)
 
 
 def sync_tasks(repo, cfg):
     """tasks.yaml·보관 파일이 바뀌었으면 DB로 들여온다. 깨진 YAML이면 예외(예전과 같다)."""
     c = conn(repo)
     tp, ap = kitlib.tasks_path(repo, cfg), kitlib.archive_path(repo, cfg)
-    if not (_stale(c, tp) or _stale(c, ap)):
+    if not _tasks_stale(c, tp, ap):
         return c
-    with kitlib.locked(repo):
-        head, live = _load_task_file(tp)
-        _, arch = _load_task_file(ap)
-        c.execute("BEGIN IMMEDIATE")
-        try:
-            c.execute("DELETE FROM tasks")
-            seen = {str(t["id"]) for t in live}
-            n = 0
-            for t in live:
-                c.execute("INSERT OR REPLACE INTO tasks(id, ord, archived, data) VALUES(?, ?, 0, ?)", (str(t["id"]), n, _dump(t)))
+    with _tx(repo, c):
+        if not _tasks_stale(c, tp, ap):   # 잠금을 기다리는 사이 다른 프로세스가 이미 들여왔다
+            return c
+        traw, araw = _read(tp), _read(ap)   # 한 번 읽은 그 내용으로 들여오고 그 내용의 해시를 적는다
+        had = c.execute("SELECT COUNT(*) FROM tasks WHERE archived=0").fetchone()[0]
+        if had and _meta(c, _key(c, tp)) and _meta(c, "tasks_src").startswith(_key(c, tp) + "|") and not (traw or b"").strip():
+            # 파일이 사라졌거나 비었다: 들여오면 DB의 작업 정의까지 지워진다. 실수(삭제·덮어쓰기)일 가능성이 커서 멈춘다
+            raise SystemExit(f"{tp}가 없거나 비어 있는데 상태 저장소에는 작업 {had}건이 있다. 파일을 되살리려면 "
+                             "`python3 orchestration/tools/store.py export`, 정말 비우려면 `store.py rebuild`.")
+        head, live = _parse_tasks(traw)
+        _, arch = _parse_tasks(araw)
+        ids = [str(t["id"]) for t in live]
+        dup = sorted({i for i in ids if ids.count(i) > 1})
+        c.execute("DELETE FROM tasks")
+        seen = set(ids)
+        n = 0
+        for t in live:   # 같은 ID가 둘이면 뒤의 것이 남는다(예전과 같다). 그런 파일은 update_task가 고치지 않는다(아래 tasks_dup)
+            c.execute("INSERT OR REPLACE INTO tasks(id, ord, archived, data) VALUES(?, ?, 0, ?)", (str(t["id"]), n, _tdump(t)))
+            n += 1
+        for t in arch:   # 같은 ID면 tasks.yaml이 이긴다
+            if str(t["id"]) not in seen:
+                c.execute("INSERT OR REPLACE INTO tasks(id, ord, archived, data) VALUES(?, ?, 1, ?)", (str(t["id"]), n, _tdump(t)))
                 n += 1
-            for t in arch:   # 같은 ID면 tasks.yaml이 이긴다
-                if str(t["id"]) not in seen:
-                    c.execute("INSERT OR REPLACE INTO tasks(id, ord, archived, data) VALUES(?, ?, 1, ?)", (str(t["id"]), n, _dump(t)))
-                    n += 1
-            _set_meta(c, "tasks_head", _dump(head))
-            _mark(c, tp)
-            _mark(c, ap)
-            c.execute("COMMIT")
-        except Exception:
-            c.execute("ROLLBACK")
-            raise
+        _set_meta(c, "tasks_head", _tdump(head))
+        _set_meta(c, "tasks_dup", ", ".join(dup))
+        _set_meta(c, "tasks_src", f"{_key(c, tp)}|{_key(c, ap)}")
+        _mark(c, tp, traw)
+        _mark(c, ap, araw)
     return c
 
 
@@ -139,36 +263,48 @@ def all_tasks(repo, cfg):
     """(tasks.yaml 꼴의 data, {id: 작업}) — 보관된 작업 포함. kitlib.all_tasks가 부른다."""
     c = sync_tasks(repo, cfg)
     rows = c.execute("SELECT archived, data FROM tasks ORDER BY ord").fetchall()
-    live = [json.loads(d) for a, d in rows if not a]
-    arch = [json.loads(d) for a, d in rows if a]
-    data = dict(json.loads(_meta(c, "tasks_head", "{}") or "{}"))
+    live = [_tload(d) for a, d in rows if not a]
+    arch = [_tload(d) for a, d in rows if a]
+    data = dict(_tload(_meta(c, "tasks_head", "{}") or "{}"))
     data["tasks"] = live
     return data, {str(t["id"]): t for t in arch + live}
 
 
-def _write_tasks_file(repo, cfg, c):
-    """tasks.yaml을 DB 내용으로 통째 다시 쓴다(주석·서식은 남지 않는다 — 줄 단위 반영이 안 될 때만)."""
+def _tasks_text(c):
     import yaml
     rows = c.execute("SELECT data FROM tasks WHERE archived=0 ORDER BY ord").fetchall()
-    data = dict(json.loads(_meta(c, "tasks_head", "{}") or "{}"))
-    data["tasks"] = [json.loads(d) for (d,) in rows]
-    tp = kitlib.tasks_path(repo, cfg)
-    tp.write_text("# 이 파일은 상태 저장소(orchestration/state/kit.db)의 내보내기다. 직접 고치면 다음 도구 실행 때 DB로 들여온다.\n"
-                  + yaml.safe_dump(data, allow_unicode=True, sort_keys=False, width=200), encoding="utf-8")
+    data = dict(_tload(_meta(c, "tasks_head", "{}") or "{}"))
+    data["tasks"] = [_tload(d) for (d,) in rows]
+    return EXPORT_NOTE + yaml.safe_dump(data, allow_unicode=True, sort_keys=False, width=200)
+
+
+def _write_tasks_file(repo, cfg, c):
+    """tasks.yaml을 DB 내용으로 통째 다시 쓴다(주석·서식은 남지 않는다 — 줄 단위 반영이 안 될 때만). 쓴 내용(bytes)."""
+    return _write(kitlib.tasks_path(repo, cfg), _tasks_text(c))
 
 
 def update_task(repo, cfg, tid, changes, validate=None):
     """작업 한 칸(또는 여러 칸)을 바꾼다. changes: {칸: 값} — 값이 None이면 그 칸을 지운다.
-    DB를 한 트랜잭션으로 바꾸고 tasks.yaml에 반영한다(가능하면 그 줄만 고쳐 주석·서식을 지키고, 안 되면 통째 다시 쓴다).
+    DB와 tasks.yaml을 한 묶음으로 바꾼다(가능하면 그 줄만 고쳐 주석·서식을 지키고, 안 되면 통째 다시 쓴다. 파일을 못 쓰면 DB도 되돌린다).
     validate(새 작업 목록) → 오류 문자열 목록: 비어 있지 않으면 아무것도 바꾸지 않고 (False, 오류)를 돌려준다. 반환 (True, "")."""
     import task_status
     tid = str(tid)
-    with kitlib.locked(repo):
-        c = sync_tasks(repo, cfg)
+    c = conn(repo)
+    tp = kitlib.tasks_path(repo, cfg)
+    with _tx(repo, c):
+        for _ in range(5):   # 들여온 내용과 지금 파일이 같을 때만 고친다(그 사이 사람이 고쳤으면 다시 들여와서)
+            sync_tasks(repo, cfg)
+            raw = _read(tp)
+            if _sha_of(raw) == _meta(c, _key(c, tp)):
+                break
+        else:
+            raise SystemExit(f"{tp}가 계속 바뀌고 있어 고치지 못했다. 잠시 뒤 다시 한다")
+        if _meta(c, "tasks_dup"):
+            raise SystemExit(f"{tp}에 같은 ID가 둘 이상 있다({_meta(c, 'tasks_dup')}). 고치면 한쪽 정의가 사라지므로 먼저 파일을 바로잡는다")
         r = c.execute("SELECT archived, data FROM tasks WHERE id=?", (tid,)).fetchone()
         if not r:
             raise SystemExit(f"작업 ID {tid}를 찾지 못했다")
-        t = json.loads(r[1])
+        t = _tload(r[1])
         for k, v in changes.items():
             if v is None:
                 t.pop(k, None)
@@ -176,35 +312,28 @@ def update_task(repo, cfg, tid, changes, validate=None):
                 t[k] = v
         if validate:
             rows = c.execute("SELECT id, archived, data FROM tasks ORDER BY ord").fetchall()
-            errs = validate([t if i == tid else json.loads(d) for i, a, d in rows if not a])
+            errs = validate([t if i == tid else _tload(d) for i, a, d in rows if not a])
             if errs:
                 return False, "; ".join(errs[:3])
-        c.execute("UPDATE tasks SET data=? WHERE id=?", (_dump(t), tid))
-        tp = kitlib.tasks_path(repo, cfg)
+        c.execute("UPDATE tasks SET data=? WHERE id=?", (_tdump(t), tid))
         if not r[0]:   # 보관된 작업은 보관 파일을 건드리지 않는다(DB에만. 다음 들여오기 때 보관 파일 값으로 돌아간다)
-            done = False
+            txt = None
             try:   # 그 줄만 고친다
-                txt = tp.read_text(encoding="utf-8")
+                txt = (raw or b"").decode("utf-8")
                 for k, v in changes.items():
                     txt = task_status._unset_field(txt, tid, k) if v is None else \
                         task_status._set_field(txt, tid, k, v if k == "status" else json.dumps(v, ensure_ascii=False))
                 _, after = _load_task_file_text(txt)
-                want = [json.loads(d) for (d,) in c.execute("SELECT data FROM tasks WHERE archived=0 ORDER BY ord")]
-                if json.loads(_dump(after)) == want:
-                    tp.write_text(txt, encoding="utf-8")
-                    done = True
+                if after != [_tload(d) for (d,) in c.execute("SELECT data FROM tasks WHERE archived=0 ORDER BY ord")]:
+                    txt = None
             except (SystemExit, Exception):   # noqa: BLE001
-                done = False
-            if not done:
-                _write_tasks_file(repo, cfg, c)
-            _mark(c, tp)
+                txt = None
+            _mark(c, tp, _write_tasks_file(repo, cfg, c) if txt is None else _write(tp, txt))
     return True, ""
 
 
 def _load_task_file_text(text):
-    data, _ = kitlib.load_tasks_text(text)
-    data = data if isinstance(data, dict) else {}
-    return {k: v for k, v in data.items() if k != "tasks"}, [t for t in (data.get("tasks") or []) if isinstance(t, dict) and t.get("id") is not None]
+    return _tasks_of(kitlib.load_tasks_text(text)[0])
 
 
 def set_status(repo, cfg, tid, status):
@@ -216,25 +345,22 @@ def set_status(repo, cfg, tid, status):
 def _sync_lines(repo, c, p, table, parse):
     if not _stale(c, p):
         return
-    with kitlib.locked(repo):
-        lines = p.read_text(encoding="utf-8").splitlines() if p.is_file() else []
-        c.execute("BEGIN IMMEDIATE")
-        try:
-            c.execute(f"DELETE FROM {table}")
-            for ln in lines:
-                row = parse(ln)
-                if row:
-                    cols = ", ".join(row)
-                    c.execute(f"INSERT INTO {table}({cols}) VALUES({', '.join('?' * len(row))})", list(row.values()))
-            _mark(c, p)
-            c.execute("COMMIT")
-        except Exception:
-            c.execute("ROLLBACK")
-            raise
+    with _tx(repo, c):
+        if not _stale(c, p):   # 잠금을 기다리는 사이 다른 프로세스가 이미 들여왔다
+            return
+        raw = _read(p)
+        c.execute(f"DELETE FROM {table}")
+        for ln in (raw or b"").decode("utf-8").splitlines():
+            row = parse(ln)
+            if row:
+                c.execute(f"INSERT INTO {table}({', '.join(row)}) VALUES({', '.join('?' * len(row))})", list(row.values()))
+        _mark(c, p, raw)
 
 
-def _append(repo, c, p, table, row, line):
-    with kitlib.locked(repo):
+def _append(repo, c, p, table, parse, row, line):
+    """들여오기 확인과 덧붙이기를 한 잠금·한 트랜잭션으로(사이에 다른 프로세스가 끼어들지 못한다)."""
+    with _tx(repo, c):
+        _sync_lines(repo, c, p, table, parse)
         p.parent.mkdir(parents=True, exist_ok=True)
         c.execute(f"INSERT INTO {table}({', '.join(row)}) VALUES({', '.join('?' * len(row))})", list(row.values()))
         with open(p, "a", encoding="utf-8") as f:
@@ -264,11 +390,8 @@ def dispatch_rows(repo):
 
 
 def add_dispatch(repo, **row):
-    c = conn(repo)
-    p = _state(repo, "dispatch.tsv")
-    _sync_lines(repo, c, p, "dispatch", _parse_dispatch)
-    row = {k: str(row.get(k) or "") for k in DISPATCH_COLS}
-    _append(repo, c, p, "dispatch", row, "\t".join(row[k] for k in DISPATCH_COLS))
+    row = {k: _cell(row.get(k) or "") for k in DISPATCH_COLS}
+    _append(repo, conn(repo), _state(repo, "dispatch.tsv"), "dispatch", _parse_dispatch, row, "\t".join(row[k] for k in DISPATCH_COLS))
 
 
 def _parse_feedback(ln):
@@ -283,6 +406,11 @@ def _parse_feedback(ln):
             "category": cells[4].strip() if len(cells) > 4 else "", "did": cells[5].strip() if len(cells) > 5 else ""}
 
 
+def _feedback_line(row, score=None):
+    cells = [row["ts"], row["kit_id"], str(row["score"] if score is None else score), row["note"], row["category"]]
+    return "\t".join(cells + ([row["did"]] if row["did"] else []))
+
+
 def feedback_rows(repo):
     """검토 판정·실적 기록(오래된 것부터): ts, kit_id, score, note, category, did(어느 투입의 판정인지. 예전 기록은 빈 값), n."""
     c = conn(repo)
@@ -292,12 +420,8 @@ def feedback_rows(repo):
 
 
 def add_feedback(repo, ts, kit_id, score, note="", category="", did=""):
-    c = conn(repo)
-    p = _state(repo, "route_feedback.tsv")
-    _sync_lines(repo, c, p, "feedback", _parse_feedback)
-    row = {"ts": ts, "kit_id": kit_id, "score": float(score), "note": note, "category": category, "did": did}
-    cells = [ts, kit_id, str(score), note, category] + ([did] if did else [])
-    _append(repo, c, p, "feedback", row, "\t".join(cells))
+    row = {"ts": _cell(ts), "kit_id": _cell(kit_id), "score": float(score), "note": _cell(note), "category": _cell(category).strip(), "did": _cell(did).strip()}
+    _append(repo, conn(repo), _state(repo, "route_feedback.tsv"), "feedback", _parse_feedback, row, _feedback_line(row, score))
 
 
 def _parse_switch(ln):
@@ -312,11 +436,8 @@ def switch_rows(repo):
 
 
 def add_switch(repo, cells):
-    c = conn(repo)
-    p = _state(repo, "quota_switch.tsv")
-    _sync_lines(repo, c, p, "switches", _parse_switch)
-    line = "\t".join(str(x) for x in cells)
-    _append(repo, c, p, "switches", {"line": line}, line)
+    line = "\t".join(_cell(x) for x in cells)
+    _append(repo, conn(repo), _state(repo, "quota_switch.tsv"), "switches", _parse_switch, {"line": line}, line)
 
 
 # ───────────────────────── 이력(events)
@@ -333,10 +454,8 @@ def _parse_event(ln):
 
 def add_event(repo, rec):
     """이력 한 줄. DB와 events.jsonl(사람·기존 도구가 읽는 꼴)에 같이 남긴다."""
-    c = conn(repo)
-    p = _state(repo, "events.jsonl")
-    _sync_lines(repo, c, p, "events", _parse_event)
-    _append(repo, c, p, "events", {"ts": rec.get("ts", ""), "kind": rec.get("kind", ""), "task": rec.get("task", ""), "data": _dump(rec)}, _dump(rec))
+    row = {"ts": str(rec.get("ts") or ""), "kind": str(rec.get("kind") or ""), "task": str(rec.get("task") or ""), "data": _dump(rec)}
+    _append(repo, conn(repo), _state(repo, "events.jsonl"), "events", _parse_event, row, _dump(rec))
 
 
 def events(repo, kind_prefix=None):
@@ -344,7 +463,7 @@ def events(repo, kind_prefix=None):
     c = conn(repo)
     _sync_lines(repo, c, _state(repo, "events.jsonl"), "events", _parse_event)
     if kind_prefix:
-        cur = c.execute("SELECT data FROM events WHERE kind LIKE ? ORDER BY n", (kind_prefix.replace("%", "") + "%",))
+        cur = c.execute("SELECT data FROM events WHERE substr(kind, 1, ?) = ? ORDER BY n", (len(kind_prefix), kind_prefix))
     else:
         cur = c.execute("SELECT data FROM events ORDER BY n")
     return [json.loads(d) for (d,) in cur.fetchall()]
@@ -357,16 +476,18 @@ def kv_get(repo, name, default=None):
     c = conn(repo)
     p = _state(repo, f"{name}.json")
     if _stale(c, p):
-        with kitlib.locked(repo):
-            try:
-                val = json.loads(p.read_text(encoding="utf-8")) if p.is_file() else None
-            except (OSError, ValueError):
-                val = None
-            if val is None:
-                c.execute("DELETE FROM kv WHERE name=?", (name,))
-            else:
-                c.execute("INSERT INTO kv(name, value) VALUES(?, ?) ON CONFLICT(name) DO UPDATE SET value=excluded.value", (name, _dump(val)))
-            _mark(c, p)
+        with _tx(repo, c):
+            if _stale(c, p):
+                raw = _read(p)
+                try:
+                    val = json.loads(raw.decode("utf-8")) if raw is not None else None
+                except ValueError:
+                    val = None
+                if val is None:
+                    c.execute("DELETE FROM kv WHERE name=?", (name,))
+                else:
+                    c.execute("INSERT INTO kv(name, value) VALUES(?, ?) ON CONFLICT(name) DO UPDATE SET value=excluded.value", (name, _dump(val)))
+                _mark(c, p, raw)
     r = c.execute("SELECT value FROM kv WHERE name=?", (name,)).fetchone()
     return json.loads(r[0]) if r else default
 
@@ -374,24 +495,51 @@ def kv_get(repo, name, default=None):
 def kv_set(repo, name, value, indent=None):
     c = conn(repo)
     p = _state(repo, f"{name}.json")
-    with kitlib.locked(repo):
-        p.parent.mkdir(parents=True, exist_ok=True)
+    with _tx(repo, c):
         c.execute("INSERT INTO kv(name, value) VALUES(?, ?) ON CONFLICT(name) DO UPDATE SET value=excluded.value", (name, _dump(value)))
-        p.write_text(json.dumps(value, ensure_ascii=False, indent=indent), encoding="utf-8")
-        _mark(c, p)
+        _mark(c, p, _write(p, json.dumps(value, ensure_ascii=False, indent=indent)))
 
 
 # ───────────────────────── CLI
 
 def rebuild(repo, cfg):
-    p = db_path(repo)
-    for k in [k for k in _conns if k[1] == str(p)]:
-        _conns.pop(k).close()
-    for suf in ("", "-wal", "-shm"):
-        Path(str(p) + suf).unlink(missing_ok=True)
-    all_tasks(repo, cfg), dispatch_rows(repo), feedback_rows(repo), switch_rows(repo), events(repo)
-    for name in ("drive", "advance"):
-        kv_get(repo, name)
+    """DB 내용을 비우고 텍스트 파일에서 다시 들여온다. DB 파일은 지우지 않는다(돌고 있는 drive 등이 연 연결이 끊기지 않게)."""
+    c = conn(repo)
+    with _tx(repo, c):
+        for table in ("tasks", "dispatch", "feedback", "switches", "events", "kv", "meta"):
+            c.execute(f"DELETE FROM {table}")
+        all_tasks(repo, cfg), dispatch_rows(repo), feedback_rows(repo), switch_rows(repo), events(repo)
+        for name in ("drive", "advance"):
+            kv_get(repo, name)
+
+
+def export(repo, cfg):
+    """DB 내용으로 텍스트 파일을 다시 쓴다(파일을 먼저 들여오지 않는다 — 지워졌거나 망가진 파일을 DB에서 되살리는 길). 쓴 파일 목록."""
+    c = conn(repo)
+    with _tx(repo, c):
+        if not c.execute("SELECT 1 FROM meta WHERE key='tasks_head'").fetchone():
+            raise SystemExit("상태 저장소가 아직 비어 있다(파일을 들여온 적이 없다). 내보내면 텍스트 파일이 빈 내용으로 덮인다 — 먼저 `store.py rebuild`.")
+        out = [kitlib.tasks_path(repo, cfg)]
+        _write_tasks_file(repo, cfg, c)
+        lines = {
+            "dispatch.tsv": ["\t".join(_cell(x) for x in r) for r in c.execute("SELECT " + ", ".join(DISPATCH_COLS) + " FROM dispatch ORDER BY n")],
+            "route_feedback.tsv": [_feedback_line(dict(zip(("ts", "kit_id", "score", "note", "category", "did"), map(lambda x: "" if x is None else x, r))))
+                                   for r in c.execute("SELECT ts, kit_id, score, note, category, did FROM feedback ORDER BY n")],
+            "quota_switch.tsv": [ln for (ln,) in c.execute("SELECT line FROM switches ORDER BY n")],
+            "events.jsonl": [d for (d,) in c.execute("SELECT data FROM events ORDER BY n")],
+        }
+        for name, ls in lines.items():
+            p = _state(repo, name)
+            if ls or p.is_file():
+                _write(p, "".join(ln + "\n" for ln in ls))
+                out.append(p)
+        for (name, val) in c.execute("SELECT name, value FROM kv").fetchall():
+            p = _state(repo, f"{name}.json")
+            _write(p, json.dumps(json.loads(val), ensure_ascii=False, indent=1))
+            out.append(p)
+        for p in out:
+            _mark(c, p)
+    return out
 
 
 def main(argv=None):
@@ -399,23 +547,20 @@ def main(argv=None):
     ap.add_argument("cmd", choices=["status", "rebuild", "export"])
     ap.add_argument("--repo"), ap.add_argument("--config")
     a = ap.parse_args(argv)
-    repo = kitlib.repo_root(a.repo)
+    repo = Path(kitlib.repo_root(a.repo)).resolve()
     cfg = kitlib.load_config(repo, a.config)
     if a.cmd == "rebuild":
         rebuild(repo, cfg)
         print(f"다시 만들었다: {DB_REL}")
     if a.cmd == "export":
-        c = sync_tasks(repo, cfg)
-        with kitlib.locked(repo):
-            _write_tasks_file(repo, cfg, c)
-            _mark(c, kitlib.tasks_path(repo, cfg))
-        print(f"다시 썼다: {kitlib.tasks_path(repo, cfg).relative_to(repo)}")
+        for p in export(repo, cfg):
+            print(f"다시 썼다: {Path(p).resolve().relative_to(repo)}")
     c = conn(repo)
     files = {"tasks": kitlib.tasks_path(repo, cfg), "dispatch": _state(repo, "dispatch.tsv"), "feedback": _state(repo, "route_feedback.tsv"),
              "switches": _state(repo, "quota_switch.tsv"), "events": _state(repo, "events.jsonl")}
     for table, p in files.items():
         n = c.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
-        print(f"{table:9} {n:6}행  {'파일과 일치' if not _stale(c, p) else '파일이 바뀜(다음 읽기 때 들여온다)'}  {p.relative_to(repo) if p.is_absolute() else p}")
+        print(f"{table:9} {n:6}행  {'파일과 일치' if not _stale(c, p) else '파일이 바뀜(다음 읽기 때 들여온다)'}  {_key(c, p)[4:]}")
     return 0
 
 

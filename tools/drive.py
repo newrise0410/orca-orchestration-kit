@@ -451,7 +451,8 @@ def _launch_reason(out, tid, batch):
     return ((sec or [x for x in lines if x.strip()] or ["?"])[-1])[:300]
 
 
-RUNTIME_STATE = ("orchestration/state/drive.json", "orchestration/state/drive")
+RUNTIME_STATE = ("orchestration/state/drive.json", "orchestration/state/drive",
+                 "orchestration/state/kit.db", "orchestration/state/kit.db-wal", "orchestration/state/kit.db-shm")   # .gitignore가 옛 판이어도 DB는 커밋하지 않는다
 
 
 def _judge_end(repo, cfg, st, ok, why, dry, log):

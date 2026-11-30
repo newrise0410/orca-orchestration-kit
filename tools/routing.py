@@ -1068,20 +1068,20 @@ def pick_effort(m, d, objective, q, floor=None, cap=None):
     if q - d >= 2:
         idx -= 1
     idx = max(0, min(len(EFFORTS) - 2, idx))   # max는 명시할 때만
-    if cap in EFFORTS:
-        idx = min(idx, EFFORTS.index(cap))
-    if floor in EFFORTS:
-        idx = max(idx, EFFORTS.index(floor))
-    want = EFFORTS[idx]
-    mbe = m.get("model_by_effort") or {}
+    hi = EFFORTS.index(cap) if cap in EFFORTS else len(EFFORTS) - 1
+    lo = EFFORTS.index(floor) if floor in EFFORTS else 0
+    hi = max(hi, lo)
+    idx = max(lo, min(hi, idx))
+    # 모델이 받는 effort 가운데 고른다: 하한 아래가 맨 뒤, 그다음이 상한 위(범위 안에 받는 값이 없을 때만 쓴다), 그 안에서는 가까운 것
+    rank = lambda e: (EFFORTS.index(e) < lo, EFFORTS.index(e) > hi, abs(EFFORTS.index(e) - idx))  # noqa: E731
+    mbe = {e: v for e, v in (m.get("model_by_effort") or {}).items() if e in EFFORTS}
     if mbe:
-        order = sorted(mbe, key=lambda e: ((EFFORTS.index(e) < idx if floor in EFFORTS else False), abs(EFFORTS.index(e) - idx)) if e in EFFORTS else (True, 9))
-        return None, str(mbe[order[0]]), order[0]
+        best = min(mbe, key=rank)
+        return None, str(mbe[best]), best
     effs = [e for e in (m.get("efforts") or []) if e in EFFORTS]
     if not effs:
         return None, str(m.get("model")), None
-    best = min(effs, key=lambda e: (EFFORTS.index(e) < idx if floor in EFFORTS else False, abs(EFFORTS.index(e) - idx)))
-    return best, str(m.get("model")), EFFORTS[idx]
+    return min(effs, key=rank), str(m.get("model")), EFFORTS[idx]
 
 
 def score(key, m, c, pol, ctx):
@@ -1247,8 +1247,8 @@ def route(repo, cfg, tid, tasks, mode="new", live_dids=None, refresh=False, cata
     m = catalog["models"][key]
     eff_d = c["difficulty"] + (0.5 if c["critical"] else 0)   # 임계 경로는 effort도 여유 있게
     # 첫 시도는 effort 상한을 둔다(기본 high): 가장 어려운 작업에 xhigh를 바로 주면 그 작업 혼자 오래 돌아 직렬 구간이 길어진다
-    # (v0.16.3 벤치: 마지막 합류 작업 xhigh 6.3분 vs 단독 opus high 1.45분). 앞선 시도가 실패했거나 목표가 quality면 상한을 두지 않는다
-    cap = None if (prior or ctx["objective"] == "quality") else (rcfg(pol, "max_first_effort", {"work": "high"}) or {}).get(kind)
+    # (v0.16.3 벤치: 마지막 합류 작업 xhigh 6.3분 vs 단독 opus high 1.45분). 보완(retry)이거나 앞선 시도가 실패했거나 목표가 quality면 상한을 두지 않는다
+    cap = None if (prior or mode == "retry" or ctx["objective"] == "quality") else (rcfg(pol, "max_first_effort", {"work": "high"}) or {}).get(kind)
     effort, model, _want = pick_effort(m, eff_d, ctx["objective"], float(m.get("quality", 3)), floor, cap)
     return {"key": key, "agent": m.get("agent"), "model": model, "effort": effort, "score": round(s, 2),
             "difficulty": c["difficulty"], "tags": c["tags"], "critical": c["critical"], "reasons": c["reasons"],

@@ -6,7 +6,7 @@
 적용 절차는 `skills/orca-orchestration-kit/references/upgrade.md`(적용 직전·끝에 매니저에게 알리고, 키트가 바꾼 경로만 커밋).
 아래는 매니저가 **한 번만 다시 익히면 되게** 묶음마다 바뀐 운영을 모은 것이다.
 
-## 다음 묶음: v0.8.4 → v0.18.0 (v0.8.5 · v0.9.0 · v0.9.1 · v0.10.0 · v0.10.1 · v0.11.0 · v0.12.0 · v0.12.1 · v0.12.2 · v0.12.3 · v0.13.0 · v0.14.0 · v0.14.1 · v0.14.2 · v0.15.0 · v0.16.0 · v0.16.1 · v0.16.2 · v0.16.3 · v0.16.4 · v0.16.5 · v0.16.6 · v0.17.0 · v0.18.0)
+## 다음 묶음: v0.8.4 → v0.18.1 (v0.8.5 · v0.9.0 · v0.9.1 · v0.10.0 · v0.10.1 · v0.11.0 · v0.12.0 · v0.12.1 · v0.12.2 · v0.12.3 · v0.13.0 · v0.14.0 · v0.14.1 · v0.14.2 · v0.15.0 · v0.16.0 · v0.16.1 · v0.16.2 · v0.16.3 · v0.16.4 · v0.16.5 · v0.16.6 · v0.17.0 · v0.18.0 · v0.18.1)
 
 ### 매니저가 새로 할 일
 1. **투입 전에 약속과 반례를 닫는다.** L1·L2 작업에 `guarantees`(보장하는 것)와 `out_of_scope`(범위 밖)를 적고, 판정·차단·가림·폴트 작업은 정상 입력에서 오판하지 않는 조건을 `counterexamples`(또는 `guarantees`)에 적는다. `validate_dag.py`가 빠진 항목과 열린·모호한 약속('언제나', '적절히' 등)을 경고한다(v0.9.0 · v0.16.0). 이미 돌고 있는 작업은 다음 차수(보완·이어받기)를 낼 때 적는다.
@@ -56,4 +56,5 @@
 - (v0.16.5) 검토·보완 워커가 도는 작업에 `launch.sh --review`·`--retry`를 다시 내면 보류된다. 일부러 하나 더 띄우려면 `--force`.
 - (v0.17.0) 구현 통과 보고가 오면 검토 전에 build·전체 시험이 한 번 돈다(시험 슬롯 사용, drive 한 바퀴가 그만큼 길어진다). `project.build_cmd`·`test_cmd`가 비어 있으면 건너뛴다. 끄려면 kit.yaml `flow.test_before_review: false`(kit.yaml은 프로젝트 소유라 키가 없으면 켜진 것으로 본다). 보완 워커는 앞 구현 워커의 터미널에서 이어진다 — 끝난 구현 워커의 터미널을 손으로 닫으면 새 워커로 뜬다. 끄려면 `flow.retry_reuse_session: false`. models.yaml에 `max_first_effort: {work: high}`를 더하지 않아도 기본값이 high다(xhigh를 첫 시도부터 쓰려면 `max_first_effort: {}`).
 - (v0.18.0) 상태 저장소가 SQLite(`orchestration/state/kit.db`)가 된다. 따로 옮길 것은 없다: 적용 뒤 처음 도는 도구가 지금 있는 `tasks.yaml`·`state/*.tsv`·`events.jsonl`·`drive.json`·`advance.json`을 읽어 DB를 만든다. `.gitignore`에 `kit.db`·`kit.db-wal`·`kit.db-shm`가 더해지는지 확인한다(apply가 넣는다). `tasks.yaml`은 전처럼 손으로 고쳐도 된다(다음 실행 때 들여온다). 다만 도구가 줄 단위로 못 고치는 항목이 있으면 파일을 통째 다시 써서 그때 주석·서식이 사라진다. 이상하면 `python3 orchestration/tools/store.py status`로 보고 `rebuild`로 파일에서 다시 만든다. 여러 PC에서 같은 저장소를 돌릴 때 이력은 전처럼 커밋된 텍스트 파일로 따라온다.
-- 커밋: `[L0] orchestration kit v0.18.0 upgrade`(apply 출력의 경로만)
+- (v0.18.1) `tasks.yaml`이 사라지거나 빈 파일이 되면 도구가 멈추고 안내한다: 되살리려면 `python3 orchestration/tools/store.py export`(DB 내용으로 `tasks.yaml`·`state/*.tsv` 등을 다시 쓴다), 정말 비우려면 `store.py rebuild`. `tasks.yaml`에 같은 ID가 둘 있으면 status·hold 변경이 거부된다(먼저 파일을 바로잡는다). 사전 시험 명령을 실행하지 못하면(명령 없음 등) `[판단]`으로 올라오고 보완은 나가지 않는다 — `kit.yaml`의 `project.build_cmd`·`test_cmd`와 실행 환경을 고친다. 판단 세션이 직접 커밋할 때 `state/kit.db*`도 뺀다(명세에 반영됨).
+- 커밋: `[L0] orchestration kit v0.18.1 upgrade`(apply 출력의 경로만)

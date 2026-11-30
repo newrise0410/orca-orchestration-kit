@@ -327,18 +327,25 @@ def main(argv=None):
             rc = 1          # 이 작업만 실패로 두고 다음 작업으로(뒤 작업이 앞 작업의 오류를 뒤집어쓰지 않게)
             continue
         did, code, out = "", 1, ""
-        if mode == "retry" and not a.agent and not a.model and kitlib.cfg_get(cfg, "flow.retry_reuse_session", True):
-            # 보완은 앞 구현 세션에 이어 붙인다: 코드와 명세를 이미 읽은 세션이라 처음부터 다시 읽히지 않는다(안 되면 아래에서 새 워커)
+        default_wt = a.worktree == (os.environ.get("KIT_WORKTREE") or "new-top-level")
+        if mode == "retry" and not a.agent and not a.model and not a.effort and default_wt and kitlib.cfg_get(cfg, "flow.retry_reuse_session", True):
+            # 보완은 앞 구현 세션에 이어 붙인다: 코드와 명세를 이미 읽은 세션이라 처음부터 다시 읽히지 않는다(안 되면 아래에서 새 워커).
+            # --agent·--model·--effort·--worktree를 명시했거나 라우터가 앞 세션보다 높은 effort를 골랐으면 그 선택대로 새 워커를 띄운다
             term, prev_effort = reusable_terminal(run_id, routing.read_dispatch(repo, set(tasks)), tid, agent, model)
+            E = routing.EFFORTS
+            if term and effort in E and (prev_effort not in E or E.index(prev_effort) < E.index(effort)):
+                term = None
             if term:
                 code, out = run([orca(), "orchestration", "worker-start", "--run", run_id, "--task", otid, "--terminal", term, "--json"], a.dry_run)
                 did = orca_id(out, ("dispatchId", "dispatch", "id"), r"ctx_[0-9A-Za-z]+") or ("<dispatch>" if a.dry_run else "")
                 if code == 0 and did:
                     effort = prev_effort or effort
                     print(f"  앞 구현 세션에 이어 붙였다(터미널 {term})")
+                elif did:   # dispatch는 만들어졌는데 실패했다: 새 워커를 또 띄우면 같은 일이 두 번 돈다 → 아래 실패 처리로
+                    print(f"  앞 구현 세션에 이어 붙이다 실패했다(dispatch {did}는 만들어짐) — 새 워커를 띄우지 않는다", file=sys.stderr)
+                    code = code or 1
                 else:
                     print("  앞 구현 세션에 이어 붙이지 못해 새 워커로 띄운다", file=sys.stderr)
-                    did = ""
         for attempt in (1, 2):
             if did:
                 break
