@@ -258,6 +258,13 @@ v0.4.1(10장)에서 snap 설치본은 작업 폴더 신뢰 확인 창에 막혔�
 - 시험 165/165(이전 157 + 8): 이메일 도메인(example.com·하위 도메인 통과, notexample.com 걸림), pre-push(설정 못 읽으면 막고 이유 출력, `KIT_HOOK_NO_CONFIG_OK=1`이면 통과), cleanup(둘째 쪽 워커 목록의 진행 중 디스패치로 보류, `--cursor` 호출), launch(JSON `result.task.id`로 Task ID — 출력 속 다른 `task_…` 문자열에 속지 않음, worker-start 실패면 `task-update --status failed --result cancelled`), 쓰기 잠금(두 스레드가 차례로, 잠금 파일은 .gitignore), quota_watch 안전장치(실행 기록에 completed가 있으면 `automations edit --disabled`와 매니저 알림, 사전 확인은 그래도 1).
 - 시험이 잡은 시험 결함: pre-push 시험이 상대 경로로 훅을 불러 `cd` 뒤 파일을 못 찾았고, '막는다' 시험은 그 오류(종료코드 2)로 잘못 통과하고 있었다. 절대 경로로 부르고 막은 이유 문구까지 확인한다.
 
+## 47. v0.18.5: 작업 폴더 신뢰 확인 창 (2026-11-30)
+- 계기: v0.18.4 벤치 1차에서 grok 워커가 새 저장소의 신뢰 확인 창에 멈췄다. Orca는 10분 뒤에야 시작 실패로 처리했고, 그 작업에 기대는 작업들이 8분 묶였다. v0.18.3부터 grok에 일이 더 간다.
+- 확인한 사실: Grok의 폴더 신뢰는 `~/.grok/trusted_folders.toml`의 `[folders."<경로>"]` · `trusted = true`이고, 저장소 루트를 넣으면 그 저장소의 워크트리에서 띄운 Grok도 창 없이 시작한다(시험용 저장소 + 워크트리에서 화면으로 확인, v0.18.4 벤치 2차에서 워커로 확인).
+- 변경: `kitlib.folder_trust(agent, repo, add)`(지금은 grok만, 그 밖은 '알 수 없음'으로 통과). `launch.py`: 자동 라우팅이 신뢰 없는 에이전트를 고르면 쿨다운(24시간, 사유 '작업 폴더 신뢰 확인 창') 뒤 다시 고른다. `flow.auto_trust`에 있으면 등록한다. 사람이 고른 에이전트(`--agent`·작업 항목·`route:`)는 경고만 하고 띄운다. 그 사유의 쿨다운은 신뢰가 등록되면 다음 투입 때 푼다. `drive.py`: escalation 메일에 `trust prompt`·`before it can start`가 있으면 `worker-stop` → 쿨다운 → `requests.jsonl`에 재투입·이슈 기록 → 마스터에 status(판단 세션 없음). 멈추지 못했거나 투입 기록에 없는 dispatch면 전처럼 판단 안건으로 간다.
+- 시험 309/309(이전 306 + 3): 신뢰 목록 조회는 쓰지 않음·모르는 에이전트는 통과 / 신뢰 없는 grok은 빠지고 claude로 투입·쿨다운 사유 기록 / `auto_trust`면 저장소 루트 등록·쿨다운 해제·grok 투입·중복 등록 없음·거절로 적힌 폴더는 그대로 / 신뢰 창 메일 판별(권한 창·다른 종류는 아님)·세우기·재투입 요청·처리한 dispatch로 기록·세우지 못하면 넘김.
+- 확인하지 못한 것: `drive.py`의 재투입 경로를 실제 Orca에서 돌려 보지 않았다(가짜 응답으로만). Orca 알림 문구(영문)에 기대므로 Orca가 문구를 바꾸면 판단 세션으로 넘어간다. `GROK_HOME`을 Grok이 실제로 따르는지는 문서 언급만 보았다(시험은 이 변수로 격리했다). Antigravity 등 다른 에이전트의 신뢰 목록은 읽는 법을 몰라 미리 걸러 내지 못하고, 멈춘 뒤에 세우는 것만 된다.
+
 ## 46. v0.18.4: v0.18.3 라우팅 검토 반영 (2026-11-30)
 - 계기: v0.18.3 검토에서 (1) 여유 가점 최대 0.9가 상위 후보 사이의 본점수 차(0.05~0.5)보다 커서 남은 한도가 순위를 정하고, (2) 한도를 읽지 못한 구독은 가점 0이라 통째로 밀리고, (3) 페이스 경계에서 가점이 한 번에 사라져 점수가 약 1점 뛰고, (4) 실적 보정이 ±1.0으로 묶여 4번 연속 실패(−0.8)가 여유 가점으로 뒤집히는 것을 확인했다.
 - 워커 없는 배분 평가(벤치 EventLedger 10작업을 `launch.py --dry-run`으로 웨이브 4·4·2씩, 한도는 그때 실제 값 — Claude 주간 4%·Codex 37%·Grok 0%·Antigravity 90%): v0.18.2는 Codex 8·Grok 1·Claude 1, v0.18.3은 Codex 4(전부 terra)·Grok 3·Claude 3(sonnet 2·opus 1). `headroom_bonus` 0과 0.4는 배분이 같고 0.9에서 T-04 한 건만 terra → grok. 분산은 가점이 아니라 점수 재조정(차등 cost·coding 가점 제외·부하 벌점)에서 나온다.

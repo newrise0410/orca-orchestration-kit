@@ -17,6 +17,7 @@ import argparse
 import contextlib
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -336,8 +337,8 @@ _msg_epoch = kitlib.msg_epoch
 
 
 def _handled_dids(repo):
-    """advance가 이미 처리한(이력에 남긴) dispatch ID."""
-    return {str(j["did"]) for j in store.events(repo, "advance:") if j.get("did")}
+    """advance가 이미 처리한(이력에 남긴) dispatch ID. 신뢰 확인 창에서 세우고 다시 투입한 것(trust:)도 처리한 것이다."""
+    return {str(j["did"]) for j in store.events(repo, "advance:") + store.events(repo, "trust:") if j.get("did")}
 
 
 def _reconcile(repo, cfg, wr, msgs, st, seen, dry, log):
@@ -453,6 +454,42 @@ def _launch_reason(out, tid, batch):
 
 RUNTIME_STATE = ("orchestration/state/drive.json", "orchestration/state/drive",
                  "orchestration/state/kit.db", "orchestration/state/kit.db-wal", "orchestration/state/kit.db-shm")   # .gitignore가 옛 판이어도 DB는 커밋하지 않는다
+
+
+def _trust_stall(m):
+    """Orca가 '워커가 작업 폴더 신뢰 확인 창에서 시작하지 못하고 있다'고 알린 메일이면 그 dispatch ID."""
+    body = str(m.get("subject") or "") + " " + str(m.get("body") or "")
+    if m.get("type") != "escalation" or "trust prompt" not in body or "before it can start" not in body:
+        return None
+    did = kitlib.msg_payload(m).get("dispatchId")
+    hit = re.search(r"worker-stop --dispatch (ctx_[0-9A-Za-z]+)", body)
+    return str(did or (hit.group(1) if hit else "")) or None
+
+
+def _trust_reroute(repo, cfg, did, rq, mr, log):
+    """신뢰 확인 창에서 멈춘 워커를 기다리지 않는다(Orca는 10분 뒤에야 시작 실패로 처리하고, 그동안 이 작업에 기대는 작업이 못 나간다):
+    그 워커를 멈추고, 그 에이전트를 이 저장소에서 쿨다운에 넣고, 같은 작업을 다시 투입 요청한다(라우터가 다른 구독을 고른다). 마스터에는 알리기만 한다.
+    신뢰를 등록하는 설정(flow.auto_trust)이면 launch.py가 등록하고 쿨다운을 푼다. 처리했으면 True — 못 했으면 False(판단 안건으로)."""
+    _, tasks = kitlib.all_tasks(repo, cfg)
+    row = next((r for r in reversed(routing.read_dispatch(repo, set(tasks))) if r["did"] == did), None)
+    if not row or not row.get("kit_id") or row["mode"] not in ("new", "retry", "handoff") or not row.get("agent"):
+        return False
+    if not orca(["orchestration", "worker-stop", "--dispatch", did]).get("ok"):
+        return False
+    tid, ag = row["kit_id"], row["agent"]
+    how = f"그 에이전트로 이 저장소를 한 번 열어 승인하거나 kit.yaml flow.auto_trust에 {ag}를 넣는다"
+    routing.write_cooldown(repo, ag, 24 * 60, f"{kitlib.TRUST_REASON}: {how}")
+    rq.parent.mkdir(parents=True, exist_ok=True)
+    with open(rq, "a", encoding="utf-8") as f:   # 다음 바퀴에 커널이 status를 맞춰 투입한다(판단 세션의 요청과 같은 길)
+        f.write(json.dumps({"launch": [tid]}, ensure_ascii=False) + "\n")
+        f.write(json.dumps({"issue": f"{tid}: {ag} 워커({did})가 {kitlib.TRUST_REASON}에서 멈춰 세우고 다른 구독으로 다시 투입. {ag}는 이 저장소에서 24시간 쿨다운({how})"}, ensure_ascii=False) + "\n")
+    kitlib.log_event(repo, "trust:reroute", tid, did=did, agent=ag)
+    log(f"[자동] {tid}: {ag} 워커({did})가 {kitlib.TRUST_REASON}에서 멈춤 → 세우고 {ag} 쿨다운 · 다른 구독으로 다시 투입 요청")
+    if mr:
+        _send_orca(f"run:{mr}", "status", f"drive: {ag} 작업 폴더 신뢰 필요({tid})",
+                   f"{tid}의 {ag} 워커가 {kitlib.TRUST_REASON}에서 멈춰 세우고 다른 구독으로 다시 투입했다. {ag}를 이 저장소에서 쓰려면 {how}. "
+                   "신뢰가 등록되면 다음 투입 때 쿨다운이 풀린다.")
+    return True
 
 
 def _judge_end(repo, cfg, st, ok, why, dry, log):
@@ -658,6 +695,10 @@ def tick(repo, cfg, dry=False, log=print):
                 new_items.append(f"메시지 {mid}(예약 점검) — {subj}: " + " ".join(str(m.get("body") or "").split())[:800])
             continue
         seen.add(mid)
+        tdid = _trust_stall(m)
+        if tdid and not dry and _trust_reroute(repo, cfg, tdid, rq, mr, log):
+            acted = True
+            continue
         new_items.append(f"메시지 {mid}({mtype}, 보낸 곳 {m.get('from', '?')}) — {subj}: " + " ".join(str(m.get("body") or "").split())[:800])
     # 3-1) 상태 재조정(고아 워커 수렴·내장 주기 감시)
     if not st["active"]:

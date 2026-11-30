@@ -180,6 +180,7 @@ def setup_ab(workdir: Path, register_orca: bool = False, master_run: str = "", m
         "auto_review": False,
         "auto_retry": True,
         "auto_gate": True,
+        "auto_trust": ["grok"],   # 벤치 저장소는 우리가 만든 것이라 신뢰 등록을 켠다(v0.18.5 키트 경로도 같이 탄다)
         "max_age_hours": 24,
         "gate": {"smoke_cmd": "", "timeout_s": 300, "scope": "warn", "evidence": True},
     }
