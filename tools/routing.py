@@ -592,7 +592,7 @@ def orca_usage(days=7):
 # 창마다 usedPercent·windowMinutes·resetsAt. Claude는 Fable 주간(fableWeekly)을 따로, Antigravity는 모델 묶음(buckets.group)별로 센다.
 # 숫자만 state/quota_cache.json에 5분 캐시한다(계정 이메일 등은 읽지도 남기지도 않는다).
 QUOTA_TTL = 300
-QUOTA_DEFAULT = {"enabled": True, "hard_percent": 98, "session_soft": 70, "pace_margin": 10, "headroom_bonus": 0.9, "use_it_hours": 24,
+QUOTA_DEFAULT = {"enabled": True, "hard_percent": 98, "session_soft": 70, "pace_margin": 10, "headroom_bonus": 0.4, "use_it_hours": 24,
                  "on_exhausted": "switch", "wait_minutes": 30,   # 한도 정지 워커: switch(다른 구독으로 이어받기) | wait
                  "switch_min_headroom": 30, "switch_need_minutes": 120}  # 넘겨받을 구독: 창마다 이만큼(%) 남고, 지금 속도로 이 시간(분) 안에 다시 차지 않을 것
 
@@ -744,13 +744,16 @@ def model_windows(m, agents, quota):
 def quota_effect(m, agents, quota, pol, now=None):
     """(제외 이유 | None, 점수 보정, 이유[]) — 소진(hard_percent 이상)은 초기화까지 제외, 빠듯하면 벌점, 곧 초기화되는데 많이 남으면 가점."""
     cfg = quota_cfg(pol)
-    mw = model_windows(m, agents, quota) if cfg["enabled"] else None
-    if not mw:
+    if not cfg["enabled"]:
         return None, 0.0, []
+    hb = float(cfg.get("headroom_bonus") or 0)
+    mw = model_windows(m, agents, quota)
+    if not mw:   # 한도를 읽지 못한 구독: 여유 가점을 중간값으로 친다(정보가 없다고 정보 있는 구독보다 통째로 밀리지 않게)
+        return (None, hb * 0.5, ["한도 정보 없음(여유 중간값)"]) if hb * 0.5 >= 0.05 else (None, 0.0, [])
     prov, wins, info = mw
     now = now or time.time()
     adj, why = 0.0, []
-    min_rem, over_pace = None, False
+    min_rem, max_over = None, 0.0
     for name, w in sorted(wins.items()):
         if w["resets"] and w["resets"] <= now:
             continue   # 이미 초기화된 창(캐시가 그 전 값)
@@ -771,19 +774,23 @@ def quota_effect(m, agents, quota, pol, now=None):
                 left_h = (w["resets"] - now) / 3600
                 elapsed = max(0.0, min(1.0, 1 - left_h * 60 / w["minutes"]))
                 over = w["used"] - 100 * elapsed
+                max_over = max(max_over, over)
                 if over > float(cfg["pace_margin"]):
-                    over_pace = True
                     adj -= min(2.0, 0.5 + (over - float(cfg["pace_margin"])) / 20)
                     why.append(f"{label} {w['used']:.0f}% (기간 {100 * elapsed:.0f}% 지남)")
                 elif left_h <= float(cfg["use_it_hours"]) and w["used"] < 60:
                     adj += 0.5
                     why.append(f"{label} {100 - w['used']:.0f}% 남고 {left_h:.0f}시간 뒤 초기화")
-    hb = float(cfg.get("headroom_bonus") or 0)
-    if hb > 0 and min_rem is not None and not over_pace:   # 페이스 여유가 있는 구독은 남은 주간 비율에 비례해 우선
-        bonus = hb * (min_rem / 100.0)
+    if hb > 0:   # 페이스 여유가 있는 구독은 남은 주간 비율에 비례해 우선
+        if min_rem is None:   # 주간 창이 없다(세션 창만 읽힘) → 중간값
+            bonus, label = hb * 0.5, "주간 한도 정보 없음(여유 중간값)"
+        else:
+            # 기간보다 앞서 쓸수록 줄여 pace_margin에서 0이 된다(경계를 넘는 순간 가점이 통째로 사라져 점수가 튀지 않게)
+            margin = max(1.0, float(cfg["pace_margin"]))
+            bonus, label = hb * (min_rem / 100.0) * max(0.0, 1 - max(0.0, max_over) / margin), f"주간 여유 {min_rem:.0f}%"
         if bonus >= 0.05:
             adj += bonus
-            why.append(f"주간 여유 {min_rem:.0f}%")
+            why.append(label)
     return None, adj, why
 
 
@@ -1123,7 +1130,8 @@ def score(key, m, c, pol, ctx):
     if stats and rcfg(pol, "learn", True):
         tot, n = stats
         rate = (tot + 3) / (n + 5)   # 완만한 사전 표본: 초반 2~3건 성공만으로 한 구독이 독점하지 않게
-        s += max(-1.0, min(1.0, 3.0 * (rate - 0.6)))
+        # 성공 쪽은 완만하게(최대 +1.0), 실패 쪽은 가파르게(최대 −2.5): 연속 실패한 모델이 한도 여유 가점으로 다시 1위가 되지 않게
+        s += min(1.0, 3.0 * (rate - 0.6)) if rate >= 0.6 else max(-2.5, 5.0 * (rate - 0.6))
         why.append(f"실적 {tot:.1f}/{n}")
     run = ctx["running"].get(m.get("agent"), 0)
     if run:
