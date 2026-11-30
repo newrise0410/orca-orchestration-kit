@@ -80,7 +80,7 @@ def run(cmd, dry):
 
 def live_dispatches(run_id, dry):
     """Orca가 진행 중이라고 보는 dispatch ID 집합. 조회할 수 없으면 None(라우터가 tasks.yaml로 어림한다)."""
-    if dry or not run_id or run_id.startswith("<"):
+    if not run_id or run_id.startswith("<") or os.environ.get("KIT_NO_ORCA"):   # 조회는 읽기만 한다 → --dry-run에서도 본다
         return None
     ws, err = status.all_workers(run_id)
     if err:
@@ -174,6 +174,7 @@ def main(argv=None):
             print(f"워크트리 정리: {len(ok_)}개 ({', '.join(ok_[:6])}{' …' if len(ok_) > 6 else ''}) — 끄려면 kit.yaml cleanup.auto_sweep: false")
         if r_ and any(v == worktree_sweep.CHECK for v, _, _ in r_[0]):
             print(f"워크트리 확인 필요 {sum(1 for v, _, _ in r_[0] if v == worktree_sweep.CHECK)}개 → python3 orchestration/tools/worktree_sweep.py")
+    dup_live = False   # 아직 조회 안 함
     for tid in a.ids:
         t = tasks.get(tid)
         print(f"\n[{tid}]")
@@ -201,6 +202,15 @@ def main(argv=None):
                 print("  보류: " + " / ".join(why) + "  (무시하려면 --force)", file=sys.stderr)
                 rc = 1
                 continue
+        if mode in ("review", "retry") and not a.force and not a.handoff:   # (이어받기는 멈춘 워커를 잇는 것이라 제외) 같은 작업에 같은 종류의 워커가 아직 돌고 있으면 또 내지 않는다(요청이 두 번 온 경우)
+            prev = [r for r in routing.read_dispatch(repo, set(tasks)) if r["kit_id"] == tid]
+            if prev and prev[-1]["mode"] == mode:
+                if dup_live is False:
+                    dup_live = live_dispatches(run_id, a.dry_run)
+                if dup_live and prev[-1]["did"] in dup_live:
+                    print(f"  보류: 이 작업의 {'검토' if mode == 'review' else '보완'} 워커({prev[-1]['did']})가 아직 돌고 있다  (무시하려면 --force)", file=sys.stderr)
+                    rc = 1
+                    continue
         # ── 기준 브랜치와 명세
         main_b = kitlib.cfg_get(cfg, "project.main_branch", "main")
         b = str(t.get("branch") or "")

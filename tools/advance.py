@@ -128,7 +128,7 @@ def main(argv=None):
     flow = lambda k, d: kitlib.cfg_get(cfg, f"flow.{k}", d)  # noqa: E731
     max_age = float(flow("max_age_hours", 24) or 24) * 3600
     lim = str(int(flow("inbox_limit", 500) or 500))
-    lock_ctx = kitlib.locked(repo, "advance")
+    lock_ctx = kitlib.locked(repo, "advance", dry=a.dry_run)
     lock_ctx.__enter__()
     try:
         return _run_advance(repo, cfg, wr, flow, max_age, lim, a)
@@ -199,11 +199,7 @@ def _run_advance(repo, cfg, wr, flow, max_age, lim, a):
         pl = kitlib.msg_payload(m)
         did = pl.get("dispatchId")
         r = by_did.get(did)
-        try:   # 숫자가 아닌 시각(ISO 문자열 등)이면 나이 검사만 건너뛴다
-            ts = float(m.get("createdAt") or 0)
-        except (TypeError, ValueError):
-            ts = 0.0
-        ts = ts / 1000 if ts > 1e11 else ts
+        ts = kitlib.msg_epoch(m)   # 숫자가 아닌 시각(ISO 문자열 등)이면 0 → 나이 검사만 건너뛴다
         mark = lambda: done.add(mid)  # noqa: E731
         if ts and now - ts > max_age:
             mark()

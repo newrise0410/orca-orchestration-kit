@@ -43,11 +43,14 @@ def orca_cli():
 class locked:
     """orchestration/state/.<name>.lock 파일 잠금(여러 세션이 dispatch.tsv·tasks.yaml을 동시에 고칠 때). fcntl이 없으면(Windows) 그냥 지나간다."""
 
-    def __init__(self, repo, name="state"):
+    def __init__(self, repo, name="state", dry=False):
         self.path = Path(repo) / "orchestration" / "state" / f".{name}.lock"
         self.f = None
+        self.dry = dry   # 미리 보기(--dry-run)는 아무것도 쓰지 않는다: 잠금 파일도 만들지 않는다
 
     def __enter__(self):
+        if self.dry:
+            return self
         try:
             import fcntl
         except ImportError:
@@ -63,6 +66,15 @@ class locked:
             fcntl.flock(self.f, fcntl.LOCK_UN)
             self.f.close()
         return False
+
+
+def msg_epoch(m):
+    """Orca 메일의 createdAt → epoch 초(밀리초·초 둘 다 받는다). 없거나 숫자가 아니면(ISO 문자열 등) 0."""
+    try:
+        v = float((m or {}).get("createdAt") or 0)
+    except (TypeError, ValueError):
+        return 0.0
+    return v / 1000 if v > 1e11 else v
 
 
 def msg_payload(m):

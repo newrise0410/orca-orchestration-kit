@@ -22,6 +22,7 @@ import json
 import os
 import re
 import subprocess
+import tempfile
 import sys
 import time
 from pathlib import Path
@@ -120,14 +121,39 @@ def outside_files(repo, d, s, allow):
 
 
 def merge_clean(repo, a_sha, b_sha, base=None):
-    """인메모리 3방향 병합(git merge-tree --write-tree, 워크트리 불필요) → (깨끗한가 True|False|None, 충돌 파일[])."""
-    opt = [f"--merge-base={base}"] if base else []
-    p = git(repo, "-c", "core.quotePath=false", "merge-tree", "--write-tree", "--name-only", "--no-messages", *opt, a_sha, b_sha, check=False)
-    if p.returncode == 0:
-        return True, []
-    if p.returncode == 1:
-        return False, [ln.strip() for ln in (p.stdout or "").splitlines()[1:] if ln.strip()]
-    return None, []   # Git 2.38 미만 등: 파일 겹침으로만 어림
+    """인메모리 3방향 병합(워크트리 불필요) → (깨끗한가 True|False|None, 충돌 파일[]).
+    병합 결과 객체는 임시 객체 폴더에 쓰고 버린다(계획·미리 보기가 저장소에 객체를 남기지 않는다).
+    `git merge-tree --write-tree`가 없는 Git(2.38 미만)은 옛 3인자 merge-tree의 충돌 표식으로 가린다. 둘 다 안 되면 None(파일 겹침으로 어림)."""
+    objs = git(repo, "rev-parse", "--git-path", "objects", check=False).stdout.strip()
+    with tempfile.TemporaryDirectory(prefix="kit-mt-") as td:
+        env = dict(os.environ)
+        if objs:
+            real = str((Path(repo) / objs).resolve())
+            alt = os.pathsep.join(x for x in (real, os.environ.get("GIT_ALTERNATE_OBJECT_DIRECTORIES", "")) if x)
+            env.update(GIT_OBJECT_DIRECTORY=td, GIT_ALTERNATE_OBJECT_DIRECTORIES=alt)
+        def g(*args):
+            return subprocess.run(["git", "-C", str(repo), "-c", "core.quotePath=false", *args], capture_output=True, text=True, env=env)
+        if not os.environ.get("KIT_OLD_MERGE_TREE"):   # (시험용) 옛 Git 경로를 강제한다
+            opt = [f"--merge-base={base}"] if base else []
+            p = g("merge-tree", "--write-tree", "--name-only", "--no-messages", *opt, a_sha, b_sha)
+            if p.returncode == 0:
+                return True, []
+            if p.returncode == 1:
+                return False, [ln.strip() for ln in (p.stdout or "").splitlines()[1:] if ln.strip()]
+        mb = base or g("merge-base", a_sha, b_sha).stdout.strip()
+        if not mb:
+            return None, []
+        p = g("merge-tree", mb, a_sha, b_sha)   # 옛 꼴: 바뀐 파일마다 머리 줄 + diff, 충돌이면 diff 안에 <<<<<<< 표식
+        if p.returncode != 0:
+            return None, []
+        files, cur = [], None
+        for ln in (p.stdout or "").splitlines():
+            m = re.match(r"^  (?:base|our|their)\s+\d+ [0-9a-f]+ (.+)$", ln)
+            if m:
+                cur = m.group(1)
+            elif ln.startswith("+<<<<<<< ") and cur and cur not in files:
+                files.append(cur)
+        return (not files), files
 
 
 def candidate_ids(cfg, tasks, tids=None):

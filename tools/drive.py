@@ -135,9 +135,14 @@ def _run_requests(repo, cfg, rq, st, dry, log):
     """판단 세션이 남긴 정형 액션(requests.jsonl: status·hold·unhold·issue·extra·gate·launch·reply·send·quota_switch)을 커널이 검증해 반영한다."""
     reqs = [ln for ln in rq.read_text(encoding="utf-8").splitlines() if ln.strip()]
     acted = False
+    done_reqs = []
     for ln in reqs:
         try:
             req = json.loads(ln)
+            if req in done_reqs:   # 같은 요청을 두 번 적었다(같은 검토·보완 워커, 같은 메일이 두 번 나간다) → 한 번만
+                log(f"같은 요청이 또 있어 건너뛴다: {ln[:120]}")
+                continue
+            done_reqs.append(req)
             if not isinstance(req, dict) or not any(k in req for k in REQ_KEYS):
                 raise ValueError("지원 키 없음")
         except ValueError:
@@ -336,12 +341,7 @@ def _reported_dids(msgs):
     return out
 
 
-def _msg_epoch(m):
-    try:
-        v = float(m.get("createdAt") or 0)
-    except (TypeError, ValueError):
-        return 0.0
-    return v / 1000 if v > 1e11 else v
+_msg_epoch = kitlib.msg_epoch
 
 
 def _handled_dids(repo):
@@ -829,7 +829,7 @@ def main(argv=None):
         if not wr:
             print("kit.yaml orca.work_run이 비어 있다(--create-run을 주거나 orca orchestration run-create 뒤 적는다)", file=sys.stderr)
             return 1
-        with kitlib.locked(repo, "drive"):
+        with kitlib.locked(repo, "drive", dry=a.dry_run):
             r = tick(repo, cfg, dry=a.dry_run, log=stamp)
         if a.once or a.dry_run:
             return 0
