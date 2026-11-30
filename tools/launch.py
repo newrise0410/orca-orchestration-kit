@@ -113,7 +113,7 @@ def orca_id(out, keys, pattern):
     return first(pattern, txt)
 
 
-def main(argv=None):
+def build_parser():
     ap = argparse.ArgumentParser(description="작업 투입 (렌더링 → task-create → worker-start)")
     ap.add_argument("ids", nargs="+")
     ap.add_argument("--dry-run", action="store_true")
@@ -128,7 +128,11 @@ def main(argv=None):
     ap.add_argument("--keep-open", action="store_true")
     ap.add_argument("--no-route", dest="no_route", action="store_true", help="자동 라우팅을 쓰지 않는다")
     ap.add_argument("--explain", action="store_true", help="라우팅 근거와 다음 후보를 출력")
-    a = ap.parse_args(argv)
+    return ap
+
+
+def main(argv=None):
+    a = build_parser().parse_args(argv)
     if a.retry and not a.suffix:
         sys.exit("--retry에는 --suffix(예: r1)가 필요하다")
     if a.handoff and (a.retry or not a.suffix):

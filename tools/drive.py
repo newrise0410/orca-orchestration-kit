@@ -14,6 +14,7 @@
 판단 세션은 매번 새 문맥이라 상태는 전부 파일에 있어야 한다: tasks.yaml · state/events.jsonl · state/issues.md · state/drive.json.
 """
 import argparse
+import contextlib
 import json
 import os
 import subprocess
@@ -43,7 +44,12 @@ def orca(args, timeout=60):
         return {"ok": False, "error": {"message": str(e)[:200]}}
 
 
-def run(args, cwd):
+def run(args, cwd, merge=False):
+    """merge=True: stdout·stderr를 나온 순서대로 한 줄기로 받는다(작업별 머리 줄과 실패 사유의 순서가 필요할 때)."""
+    if merge:
+        p = subprocess.run(args, cwd=str(cwd), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                           env=dict(os.environ, PYTHONUNBUFFERED="1"))
+        return p.returncode, (p.stdout or "").strip()
     p = subprocess.run(args, cwd=str(cwd), capture_output=True, text=True)
     return p.returncode, (p.stdout + p.stderr).strip()
 
@@ -58,9 +64,29 @@ def read_state(repo):
     except (OSError, ValueError):
         st = {}
     for k, v in (("seen", []), ("pending", []), ("judges", []), ("active", None), ("n", 0), ("done_sent", False), ("last_watch", 0),
-                 ("handed", []), ("active_since", 0), ("judge_retry", 0)):
+                 ("active_since", 0), ("judge_tries", {})):
         st.setdefault(k, v)
+    if "handed" not in st:   # 0.16.1 전 상태: 넘긴 안건을 적어 두지 않았다 → 도는 판단 세션이 있으면 그 명세 파일에서 되살린다
+        st["handed"] = _handed_from_spec(repo, st["n"]) if st["active"] else []
+        st["handed_lost"] = bool(st["active"] and not st["handed"])
+    if st.pop("judge_retry", 0):   # 0.16.1~0.16.2: 묶음 단위 횟수 → 안건별 횟수
+        st["judge_tries"].update({x: 1 for x in st["handed"]})
     return st
+
+
+def _handed_from_spec(repo, n):
+    """판단 명세(state/drive/judge-N.md)의 번호 붙은 안건 줄을 되읽는다(1.부터 이어지는 줄만). 못 읽으면 []."""
+    try:
+        lines = (routing.state_dir(repo) / "drive" / f"judge-{n}.md").read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return []
+    best, cur = [], []
+    for ln in lines + [""]:
+        if ln.startswith(f"{len(cur) + 1}. "):
+            cur.append(ln.split(". ", 1)[1])
+        else:
+            best, cur = (cur if len(cur) > len(best) else best), ([ln[3:]] if ln.startswith("1. ") else [])
+    return best
 
 
 def _send_orca(to, mtype, subject, body):
@@ -121,8 +147,9 @@ def _run_requests(repo, cfg, rq, st, dry, log):
                 log(f"상태 변경 거부(허용되지 않은 값): {ln[:120]}")
                 if not dry:
                     st["pending"].append(f"판단 세션 status 요청 거부({tid} → {val!r}, 허용: {', '.join(kitlib.STATUSES)})")
-            elif val == "merged" and stask and str(stask.get("layer")) != "L1" and not kitlib.is_gate(stask, cfg):
-                # 병합은 관문을 거친다: 통합 대상 작업을 status 요청만으로 merged로 올리면 시험 없이 후속 작업이 풀린다
+            elif val == "merged" and stask and kitlib.is_gate_target(stask, cfg):
+                # 병합은 관문을 거친다: 관문 대상(req → 통합 브랜치) 작업을 status 요청만으로 merged로 올리면 시험 없이 후속 작업이 풀린다.
+                # 관문 대상이 아닌 작업(L0 공통 등)은 gate.py가 받지 않으므로 status로 닫는다
                 log(f"상태 변경 거부(merged는 관문으로): {ln[:120]}")
                 if not dry:
                     st["pending"].append(f"판단 세션 status 요청 거부({tid} → merged): 병합은 {{\"gate\": \"{tid}\"}} 요청으로 관문을 거친다")
@@ -215,11 +242,13 @@ def _run_requests(repo, cfg, rq, st, dry, log):
             rmode = "review" if "--review" in args else ("retry" if "--retry" in args else ("handoff" if "--handoff" in args else "new"))
             tpath = kitlib.tasks_path(repo, cfg)
             _, cur_tasks = kitlib.all_tasks(repo, cfg)
-            tids = []                      # launch.sh의 작업 ID는 인자 끝에 온다(여럿일 수 있다)
-            for x in reversed(args):
-                if x not in cur_tasks:
-                    break
-                tids.insert(0, x)
+            try:                           # launch.py와 같은 파서로 작업 ID를 가린다(ID 뒤에 옵션이 와도, 없는 ID가 섞여도)
+                import launch
+                with open(os.devnull, "w") as dn, contextlib.redirect_stderr(dn):
+                    ids = list(launch.build_parser().parse_args(args).ids)
+            except SystemExit:
+                ids = []
+            tids = [x for x in ids if x in cur_tasks]
             tid = tids[-1] if tids else args[-1]
             # 실패·거절된 워커 뒤 새 투입(mode=new)을 요청할 때 status가 running이면 launch.py가 보류한다 → ready로 맞춰 내보낸다
             for x in tids:
@@ -233,7 +262,7 @@ def _run_requests(repo, cfg, rq, st, dry, log):
             if "--dry-run" not in args and rmode in ("retry", "review"):
                 want = "running" if rmode == "retry" else "review"
                 fresh = {r["kit_id"] for r in routing.read_dispatch(repo, set(cur_tasks)) if r["did"] not in before and r["mode"] == rmode}
-                for x in tids:             # 투입이 실제로 된 작업마다 status를 맞춘다(여러 ID를 한 번에 낸 요청도)
+                for x in sorted(set(tids) | (fresh & set(cur_tasks))):   # 투입이 실제로 된 작업마다 status를 맞춘다(일부만 된 요청도)
                     if rc == 0 or x in fresh:
                         with kitlib.locked(repo):
                             tpath.write_text(task_status.set_status(tpath.read_text(encoding="utf-8"), x, want), encoding="utf-8")
@@ -341,12 +370,22 @@ def _reconcile(repo, cfg, wr, msgs, st, seen, dry, log):
         if tst not in ("running", "review") or t.get("hold") or str(t.get("layer")) == "L1" or kitlib.is_gate(t, cfg):
             continue
         trows = [r for r in rows if r["kit_id"] == tid]
-        want_modes = ("review",) if tst == "review" else ("new", "retry", "handoff")
-        mrows = [r for r in trows if r["mode"] in want_modes]
-        if not mrows:
+        if not trows:
             continue
-        last_r = mrows[-1]                 # 최신 시도만 본다: 예전 시도가 아직 살아 있어도 최신 시도가 보고 없이 죽었으면 고아다
+        last_r = trows[-1]                 # 작업 전체의 최신 시도만 본다: 예전 시도가 아직 살아 있어도 최신 시도가 보고 없이 죽었으면 고아다
         did = last_r["did"]
+        want = "review" if last_r["mode"] == "review" else "running"
+        if tst == "running" and want == "review" and did not in done_dids and (did in live_dids or did in by_did):
+            # 검토를 투입했는데 status가 running에 남았다(예전 판의 다중 검토 투입 등) → review로 맞춘다. 안 맞추면 그 검토 보고를 전이가 건너뛴다.
+            # 반대 방향(status review인데 최신 시도가 구현)은 사람이 직접 옮겼을 수 있어 status는 두고, 고아 판정만 최신 시도로 한다
+            log(f"[재조정] {tid}: status {tst} ↔ 최신 시도 {did}({last_r['mode']}) 불일치 → {want}")
+            if not dry:
+                ok, err = _edit_tasks_checked(repo, cfg, lambda txt, _t=tid, _w=want: task_status.set_status(txt, _t, _w))
+                if ok:
+                    kitlib.log_event(repo, "status", tid, status=want, source="reconcile")
+                    acted = True
+                else:
+                    items.append(f"상태 재조정 {tid}: status {tst}를 최신 시도({last_r['mode']})에 맞춰 {want}로 고치지 못했다: {err}")
         if did in live_dids:
             continue
         w = by_did.get(did)
@@ -418,34 +457,52 @@ RUNTIME_STATE = ("orchestration/state/drive.json", "orchestration/state/drive")
 
 
 def _judge_end(repo, cfg, st, ok, why, dry, log):
-    """판단 세션을 닫는다. 비정상 종료(오류 중단·보고 없는 종료·시간 초과)면 넘겼던 안건을 한 번 되돌려 다음 세션에 다시 넘기고,
-    또 실패하면 마스터에 올리고 issues.md에 남긴 뒤 내려놓는다(같은 안건으로 무한 재시도하지 않는다)."""
+    """판단 세션을 닫는다. 비정상 종료(오류 중단·실패 보고·보고 없는 종료·시간 초과)면 넘겼던 안건을 안건마다 한 번 되돌려 다음 세션에
+    다시 넘기고, 이미 한 번 되돌렸던 안건은 마스터에 올리고 issues.md에 남긴 뒤 내려놓는다(같은 안건으로 무한 재시도하지 않는다)."""
     did = st["active"]
     handed = list(st.get("handed") or [])
+    lost = bool(st.pop("handed_lost", False))
+    tries = st.setdefault("judge_tries", {})
     st["active"], st["active_since"], st["handed"] = None, 0, []
     if ok:
-        st["judge_retry"] = 0
+        for x in handed:
+            tries.pop(x, None)
         return
-    if not handed:
+    mr = kitlib.cfg_get(cfg, "orca.master_run", "")
+    if lost:   # 예전 판 상태라 무엇을 넘겼는지 모른다 → 조용히 버리지 않고 알린다
+        spec = f"orchestration/state/drive/judge-{st['n']}.md"
+        log(f"[판단 세션 안건 복구 불가] {did}({why}): 넘긴 안건 기록이 없다(예전 판 상태) → 마스터 보고·issues.md 기록({spec})")
+        if not dry:
+            ip = routing.state_dir(repo) / "issues.md"
+            ip.parent.mkdir(parents=True, exist_ok=True)
+            with kitlib.locked(repo), open(ip, "a", encoding="utf-8") as f:
+                f.write(f"- [{time.strftime('%Y-%m-%d %H:%M')} · drive] 판단 세션 {did}가 끝나지 못했는데({why}) 넘긴 안건 기록이 없다 — {spec}의 안건을 직접 확인한다\n")
+            if mr:
+                _send_orca(f"run:{mr}", "escalation", "drive: 끝나지 못한 판단 세션의 안건을 되살리지 못함",
+                           f"{why}\n판단 세션 {did}에 넘긴 안건 기록이 없다(예전 판 상태). {spec}의 안건을 확인해 필요한 것을 다시 지시한다.")
         return
-    if int(st.get("judge_retry") or 0) < 1:
-        st["judge_retry"] = int(st.get("judge_retry") or 0) + 1
-        st["pending"] = handed + [x for x in st["pending"] if x not in handed]
-        log(f"[판단 세션 안건 복구] {did}({why}): 넘겼던 {len(handed)}건을 다음 판단 세션에 다시 넘긴다")
+    again = [x for x in handed if int(tries.get(x) or 0) < 1]
+    drop = [x for x in handed if x not in again]
+    for x in again:
+        tries[x] = int(tries.get(x) or 0) + 1
+    for x in drop:
+        tries.pop(x, None)
+    if again:
+        st["pending"] = again + [x for x in st["pending"] if x not in again]
+        log(f"[판단 세션 안건 복구] {did}({why}): 넘겼던 {len(again)}건을 다음 판단 세션에 다시 넘긴다")
+    if not drop:
         return
-    st["judge_retry"] = 0
-    log(f"[판단 세션 안건 포기] {did}({why}): {len(handed)}건을 두 번 처리하지 못했다 → 마스터 보고·issues.md 기록")
+    log(f"[판단 세션 안건 포기] {did}({why}): {len(drop)}건을 두 번 처리하지 못했다 → 마스터 보고·issues.md 기록")
     if dry:
         return
     ip = routing.state_dir(repo) / "issues.md"
     ip.parent.mkdir(parents=True, exist_ok=True)
     with kitlib.locked(repo), open(ip, "a", encoding="utf-8") as f:
-        for x in handed:
+        for x in drop:
             f.write(f"- [{time.strftime('%Y-%m-%d %H:%M')} · drive] 판단 세션이 두 번 처리하지 못한 안건({why}): {' '.join(x.split())[:400]}\n")
-    mr = kitlib.cfg_get(cfg, "orca.master_run", "")
     if mr:
         _send_orca(f"run:{mr}", "escalation", "drive: 판단 세션이 안건을 두 번 처리하지 못함",
-                   f"{why}\n처리하지 못한 {len(handed)}건: " + " / ".join(x[:200] for x in handed))
+                   f"{why}\n처리하지 못한 {len(drop)}건: " + " / ".join(x[:200] for x in drop))
 
 
 def _untrack_runtime(repo, log):
@@ -501,9 +558,10 @@ def tick(repo, cfg, dry=False, log=print):
         seen.add(mid)
         first = str(m.get("body") or "").strip().splitlines()[0:1]
         if m.get("type") == "worker_done":
-            log(f"[판단 세션 끝] {did}: {first[0][:200] if first else ''}")
-            if st["active"] == did:
-                _judge_end(repo, cfg, st, True, "", dry, log)
+            jfail = str(kitlib.msg_payload(m).get("outcome") or "").lower() == "failed"
+            log(f"[판단 세션 {'실패 보고' if jfail else '끝'}] {did}: {first[0][:200] if first else ''}")
+            if st["active"] == did:   # 실패로 보고한 세션은 안건을 처리하지 못한 것이다 → 되돌린다
+                _judge_end(repo, cfg, st, not jfail, "실패 보고" if jfail else "", dry, log)
             if not dry:
                 kitlib.log_event(repo, "judge:done", "", did=did, text=first[0][:300] if first else "")
         elif m.get("type") in ("question", "escalation"):   # 판단 세션은 묻지 않는다 — 온 것은 마스터로 넘기고, 멈췄으면 active를 푼다
@@ -526,13 +584,24 @@ def tick(repo, cfg, dry=False, log=print):
             st["active_since"] = time.time()
         elif max_s > 0 and time.time() - float(st["active_since"]) > max_s:
             jd, mins = st["active"], int((time.time() - float(st["active_since"])) / 60)
-            log(f"[판단 세션 시간 초과] {jd}: {mins}분째 끝나지 않음(drive.judge.max_s {max_s}초) → 기다리지 않고 진행한다")
-            if mr and not dry:
-                _send_orca(f"run:{mr}", "escalation", f"drive: 판단 세션 {jd} 시간 초과",
-                           f"{mins}분째 끝나지 않아 기다리지 않고 진행한다. 세션이 승인 창·질문에 멈춰 있으면 닫는다(메인 체크아웃에서 돌고 있다).")
-            if not dry:
-                kitlib.log_event(repo, "judge:timeout", "", did=jd, minutes=mins)
-            _judge_end(repo, cfg, st, False, f"시간 초과 {mins}분", dry, log)
+            # 살아 있는 세션을 둔 채 풀면 그 세션과 다음 세션·전이가 같은 체크아웃(tasks.yaml·인덱스·requests.jsonl)을 함께 고친다.
+            # 그래서 먼저 멈추고(worker-stop), 멈춘 것이 확인됐을 때만 푼다. 못 멈추면 그대로 막아 두고 마스터에 한 번 알린다.
+            stopped = True if dry else bool(orca(["orchestration", "worker-stop", "--dispatch", jd]).get("ok"))
+            tkey = f"judge_timeout:{jd}"
+            if stopped:
+                log(f"[판단 세션 시간 초과] {jd}: {mins}분째 끝나지 않음(drive.judge.max_s {max_s}초) → 세션을 멈추고 진행한다")
+            else:
+                log(f"[판단 세션 시간 초과] {jd}: {mins}분째 끝나지 않음 — worker-stop 실패, 세션이 끝날 때까지 전이·투입을 멈춰 둔다")
+            if not dry and tkey not in seen:
+                seen.add(tkey)
+                kitlib.log_event(repo, "judge:timeout", "", did=jd, minutes=mins, stopped=stopped)
+                if mr:
+                    _send_orca(f"run:{mr}", "escalation", f"drive: 판단 세션 {jd} 시간 초과",
+                               f"{mins}분째 끝나지 않아 세션을 멈추고 진행한다." if stopped else
+                               f"{mins}분째 끝나지 않는데 멈추지 못했다(worker-stop 실패). 세션 창을 직접 닫아야 전이·투입이 다시 돈다"
+                               f"(메인 체크아웃에서 돌고 있다): orca orchestration worker-stop --dispatch {jd}")
+            if stopped:
+                _judge_end(repo, cfg, st, False, f"시간 초과 {mins}분", dry, log)
     # 1-1) 판단 세션이 남긴 투입·전송 요청(워커는 Run에 워커를 띄울 수 없다 — 요청 파일에 적으면 여기서 낸다)
     rq = routing.state_dir(repo) / "drive" / "requests.jsonl"
     if rq.is_file() and not st["active"]:
@@ -554,7 +623,8 @@ def tick(repo, cfg, dry=False, log=print):
             seen.add(mid)
             continue
         subj = str(m.get("subject") or "")
-        if mtype in ("status", "reply", "decision_gate", "handoff") and 0 < _msg_epoch(m) < float(st.get("msg_since") or 0):
+        if mtype in ("status", "reply", "decision_gate", "handoff") and 0 < _msg_epoch(m) < float(st.get("msg_since") or 0) \
+                and m.get("handled") is not False:   # 업그레이드 전의 지난 메일. 아직 처리 표시가 없는 것은 지난 일이 아니다 → 안건으로 올린다
             seen.add(mid)
             continue
         if mtype == "status" and subj.startswith("예약 점검:"):
@@ -609,7 +679,7 @@ def tick(repo, cfg, dry=False, log=print):
                 log(f"[자동] {tid}: 투입(dry-run)")
                 busy += 1
         elif ready_batch:
-            rc, o = run([str(T / "launch.sh"), *ready_batch], repo)
+            rc, o = run([str(T / "launch.sh"), *ready_batch], repo, merge=True)
             after_tasks = kitlib.all_tasks(repo, cfg)[1]
             for tid in ready_batch:
                 now = str((after_tasks.get(tid) or {}).get("status", "")).lower()

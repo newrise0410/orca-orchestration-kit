@@ -76,10 +76,21 @@ def glob_rx(p):
             out, i = out + "[^/]*", i + 1
         elif c == "?":
             out, i = out + "[^/]", i + 1
-        elif c == "[" and "]" in p[i + 1:]:
-            j = p.index("]", i + 1)
+        elif c == "[":
+            j = i + 1
+            if j < len(p) and p[j] == "!":
+                j += 1
+            if j < len(p) and p[j] == "]":   # 맨 앞의 `]`는 글자다(`[]]`, `[!]]`)
+                j += 1
+            j = p.find("]", j)
+            if j < 0:                        # 닫는 괄호가 없으면 `[`는 글자
+                out, i = out + re.escape(c), i + 1
+                continue
             body = p[i + 1:j]
-            out, i = out + "[" + ("^" + body[1:] if body.startswith("!") else body).replace("\\", "\\\\") + "]", j + 1
+            neg = body.startswith("!")
+            body = re.sub(r"([\\\[\]^])", r"\\\1", body[1:] if neg else body)
+            # 문자 클래스도 한 마디 안의 한 글자다: `/`는 맞지 않는다(부정 클래스 포함)
+            out, i = out + ("[^/" + body + "]" if neg else "(?!/)[" + body + "]"), j + 1
         else:
             out, i = out + re.escape(c), i + 1
     return re.compile("^" + out + ("" if not p.endswith("/") else ".*") + "$")
@@ -140,9 +151,12 @@ def review_passed(repo, cfg, tasks, tid):
     if not rv:
         return False, "검토 투입 기록 없음"
     last = rv[-1]
-    if any(r["mode"] != "review" and r["ts"] > last["ts"] for r in rows):
+    # 순서는 dispatch.tsv 줄 순서로 본다(시각은 초 단위라 같은 초의 검토·보완을 가르지 못한다)
+    li = max(i for i, r in enumerate(rows) if r is last)
+    if any(r["mode"] != "review" for r in rows[li + 1:]):
         return False, "마지막 검토 뒤에 보완 투입이 있다(다시 검토 전)"
-    fb = [f for f in routing.read_feedback(repo) if f["kit_id"] == tid and f["ts"] >= last["ts"]]
+    # 검토는 투입한 그 초에 끝나지 않는다: 같은 초의 판정은 이전 차수 것이다
+    fb = [f for f in routing.read_feedback(repo) if f["kit_id"] == tid and f["ts"] > last["ts"]]
     if not fb:
         return False, "검토 판정 기록 없음(검토 진행 중이거나 보고 미처리)"
     if fb[-1]["score"] < 0.7:
@@ -253,8 +267,7 @@ def run_one(repo, cfg, tasks, tid, a):
     if not t:
         return stop(2, "tasks.yaml에 없는 작업")
     src, dst = str(t.get("branch") or ""), str(t.get("base") or "")
-    ip = str(cfg.get("integration_prefix") or "int/")
-    if str(t.get("layer")) == "L1" or kitlib.is_gate(t, cfg) or not src or not dst.startswith(ip):
+    if not kitlib.is_gate_target(t, cfg):
         return stop(2, f"req → 통합 브랜치 병합 작업이 아니다(layer {t.get('layer')}, branch {src or '?'}, base {dst or '?'})")
     stat = str(t.get("status", "")).lower()
     if stat not in ("review", "running") and not a.force:
