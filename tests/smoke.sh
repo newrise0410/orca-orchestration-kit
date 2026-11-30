@@ -1451,6 +1451,8 @@ a = " ".join(sys.argv[1:]); open(os.environ["FAKE_V16_LOG"], "a").write(a + "\n"
 def out(o): print(json.dumps(o)); sys.exit(0)
 if "worker-list" in a:
     out({"ok": True, "result": {"workers": json.load(open(os.environ["FAKE_WORKERS"]))}})
+if "worker-start" in a and "--terminal" in a and os.environ.get("FAKE_START_PARTIAL"):
+    print(json.dumps({"ok": False, "error": {"message": "agent_readiness", "failedStage": "agent_readiness", "dispatchId": "ctx_partial"}})); sys.exit(1)
 if "worker-start" in a:
     out({"ok": True, "result": {"dispatchId": os.environ.get("FAKE_NEW_DID", "ctx_jn")}})
 if "task-create" in a:
@@ -2111,10 +2113,26 @@ echo '[{"dispatchId": "ctx_pte", "state": "succeeded", "terminal": "term_pt2", "
 fb0=$(wc -l < orchestration/state/route_feedback.tsv); dp0=$(wc -l < orchestration/state/dispatch.tsv)
 ao3=$($V161 FAKE_INBOX=v17-inbox.json FAKE_NEW_DID=ctx_ptx python3 $T/advance.py 2>&1)
 check "advance: 사전 시험 명령을 실행하지 못한 것(rc 127)은 환경 문제 — 실적에 실패로 적지 않고 보완도 내지 않는다" bash -c 'grep -q "^\[판단\] X-PT: 사전 시험 명령을 실행하지 못했다" <<<"$0" && test "$(wc -l < orchestration/state/route_feedback.tsv)" = "$1" && test "$(wc -l < orchestration/state/dispatch.tsv)" = "$2"' "$ao3" "$fb0" "$dp0"
+python3 - <<'PY'
+import yaml
+p = "orchestration/kit.yaml"; d = yaml.safe_load(open(p))
+d["project"]["test_cmd"] = "sleep 20"; d["flow"]["gate"]["timeout_s"] = 1
+yaml.safe_dump(d, open(p, "w"), allow_unicode=True, sort_keys=False)
+PY
+ptmsg ctx_pte msg_pt4
+ao4=$($V161 FAKE_INBOX=v17-inbox.json FAKE_NEW_DID=ctx_pty python3 $T/advance.py 2>&1)
+check "advance: 사전 시험이 시간 제한에 걸린 것(rc 124)은 실적에 실패로 적지 않고 보완 없이 판단으로 올린다" bash -c 'grep -q "^\[판단\] X-PT: 사전 시험이 시간 제한에 걸렸다" <<<"$0" && test "$(wc -l < orchestration/state/route_feedback.tsv)" = "$1" && test "$(wc -l < orchestration/state/dispatch.tsv)" = "$2"' "$ao4" "$fb0" "$dp0"
+: > "$W/v161.log"
+$V161 FAKE_START_PARTIAL=1 FAKE_NEW_DID=ctx_ptz python3 $T/launch.py --retry orchestration/state/advance/X-PT.manual.md --suffix r9 --force X-PT >/dev/null 2>&1; prc=$?
+check "launch --retry: 이어 붙이다 dispatch가 만들어진 채 실패하면 새 워커를 또 띄우지 않고 실패로 둔다" bash -c 'test "$1" != 0 && test "$(grep -c "worker-start" "$0")" = 1 && grep -q "worker-start.*--terminal term_pt2" "$0" && test "$(wc -l < orchestration/state/dispatch.tsv)" = "$2"' "$W/v161.log" "$prc" "$dp0"
 eo2=$(python3 - "$T" <<'PY'
 import sys
 sys.path.insert(0, sys.argv[1])
-import routing
+import routing, advance
+P = advance.pretest_tried
+assert P(["new"]) == 0 and P(["new", "retry"]) == 1 and P(["new", "retry", "retry"]) == 2
+assert P(["new", "review", "retry"]) == 0 and P(["new", "review", "retry", "retry"]) == 1   # 검토 바로 뒤의 보완은 검토 지적 때문
+assert P(["new", "retry", "review", "retry", "review", "retry", "retry", "retry"]) == 2
 m = {"efforts": ["medium", "xhigh"], "model": "x"}
 assert routing.pick_effort(m, 5, "balanced", 4, "medium", "high")[0] == "medium"    # high를 못 받는 모델: 상한 위(xhigh)가 아니라 범위 안(medium)
 assert routing.pick_effort(m, 5, "balanced", 4, "medium", None)[0] == "xhigh"
@@ -2211,7 +2229,7 @@ tp.write_text(keep, encoding="utf-8"); kitlib.all_tasks(repo, cfg)
 print("LOST-OK")
 # 2) 파일을 못 쓰면 DB도 되돌린다(DB만 바뀌고 파일은 그대로인 채 '일치'로 남지 않는다)
 real = store._write
-def boom(p, text): raise OSError("disk full")
+def boom(p, text, expect=False): raise OSError("disk full")
 store._write = boom
 try:
     store.set_status(repo, cfg, "X-DB1", "merged"); raise AssertionError("오류가 나지 않았다")
@@ -2299,10 +2317,63 @@ assert list(store.all_tasks(repo, cfg2)[1]) [:1] == ["OTHER-1"] or "OTHER-1" in 
 assert "X-DB1" in store.all_tasks(repo, cfg)[1] and "OTHER-1" not in store.all_tasks(repo, cfg)[1]
 other.unlink()
 print("GUARD-OK")
+# 10) 옛 판 도구가 파일에 바로 덧붙인 줄도 빠지지 않고 제 순서로 들어온다 · 끝 줄바꿈 없는 파일에 줄이 붙지 않는다
+dp = Path(repo) / "orchestration" / "state" / "dispatch.tsv"
+n1 = len(store.dispatch_rows(repo))
+with open(dp, "a", encoding="utf-8") as fh:
+    fh.write("X-OLD\ttask_old\tctx_old\tx-old\t2026-11-30 14:00:00\tclaude\tm\thigh")   # 줄바꿈 없이 끝남
+store.add_dispatch(repo, title="X-NEW", otid="task_new", did="ctx_new", name="x-new", ts="2026-11-30 14:00:01")
+rows = store.dispatch_rows(repo)
+assert [r["did"] for r in rows[-2:]] == ["ctx_old", "ctx_new"] and len(rows) == n1 + 2, [r["did"] for r in rows[-3:]]
+assert dp.read_text(encoding="utf-8").splitlines()[-2].startswith("X-OLD\t") and not store._stale(store.conn(repo), dp)
+# 11) 쓰기 직전에 사람이 저장했으면 덮지 않고, 그 내용을 들여와 다시 고친다
+import task_status
+reals = task_status._set_field
+hit = []
+def set_then_human(txt, *a):
+    if not hit:
+        hit.append(1)
+        with open(tp, "a", encoding="utf-8") as fh:
+            fh.write("# 사람이 그 사이에 단 주석\n")
+    return reals(txt, *a)
+task_status._set_field = set_then_human
+ok, _ = store.set_status(repo, cfg, "X-DB1", "running")
+task_status._set_field = reals
+txt = tp.read_text(encoding="utf-8")
+assert ok and "# 사람이 그 사이에 단 주석" in txt and kitlib.all_tasks(repo, cfg)[1]["X-DB1"]["status"] == "running" and not store._stale(store.conn(repo), tp)
+# 12) 강제 종료: 파일을 쓰기 전에 죽으면 DB도 그대로, 파일을 쓴 뒤 COMMIT 전에 죽으면 파일 내용을 들여온다(어느 쪽이든 DB와 파일이 같다)
+import subprocess
+code = """
+import os, signal, sys
+sys.path.insert(0, sys.argv[1]); import kitlib, store
+repo = kitlib.repo_root(None); cfg = kitlib.load_config(repo)
+real = store._write
+def die(p, text, expect=False):
+    if sys.argv[2] == "after":
+        real(p, text, expect)
+    os.kill(os.getpid(), signal.SIGKILL)
+store._write = die
+store.set_status(repo, cfg, "X-DB1", sys.argv[3])
+"""
+for when, val, want in (("before", "merged", "running"), ("after", "review", "review")):
+    r = subprocess.run([sys.executable, "-c", code, sys.argv[1], when, val], cwd=repo)
+    assert r.returncode == -9, r.returncode
+    got = kitlib.all_tasks(repo, cfg)[1]["X-DB1"]["status"]
+    f = {x["id"]: x for x in yaml.safe_load(open(tp, encoding="utf-8"))["tasks"]}
+    assert got == want == f["X-DB1"]["status"] and not store._stale(store.conn(repo), tp), (when, got, f["X-DB1"]["status"])
+# 13) 미리 보기는 들여올 것이 있어도 잠금 파일을 만들지 않는다
+with open(tp, "a", encoding="utf-8") as fh:
+    fh.write("# 미리 보기 전에 고침\n")
+lk = Path(repo) / "orchestration" / "state" / ".state.lock"
+lk.unlink(missing_ok=True)
+r = subprocess.run([sys.executable, "-c", "import sys; sys.path.insert(0, sys.argv[1]); import kitlib; kitlib.set_dry(True); r = kitlib.repo_root(None); kitlib.all_tasks(r, kitlib.load_config(r))", sys.argv[1]], cwd=repo)
+assert r.returncode == 0 and not lk.exists() and not store._stale(store.conn(repo), tp)
+print("HARD-OK")
 PY
 )
 check "store: 여러 줄 값은 통째 다시 쓰는 길을 실제로 타고, 날짜·숫자 키가 DB를 거쳐도 그대로다" grep -q REGEN-OK <<<"$sr"
 check "store: 겹친 ID 파일은 고치지 않는다 · 들여오는 사이 바뀐 내용을 놓치지 않는다 · 작업 파일 설정이 바뀌면 다시 들여온다" grep -q GUARD-OK <<<"$sr"
+check "store: 옛 판 도구가 덧붙인 줄을 놓치지 않는다 · 쓰기 직전 사람의 저장을 덮지 않는다 · 강제 종료 뒤에도 DB와 파일이 같다 · 미리 보기는 잠금 파일을 만들지 않는다" grep -q HARD-OK <<<"$sr"
 check "store: tasks.yaml이 사라지면 DB를 비우지 않고 멈추고 export가 DB에서 되살린다" grep -q LOST-OK <<<"$sr"
 check "store: 파일을 못 쓰면 DB 변경도 되돌린다(DB와 파일이 어긋난 채 '일치'로 남지 않는다)" grep -q ROLLBACK-OK <<<"$sr"
 check "잠금: 같은 프로세스의 다른 스레드도 기다린다(재진입은 같은 스레드만)" grep -q THREAD-OK <<<"$sr"

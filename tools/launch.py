@@ -150,6 +150,7 @@ def build_parser():
 
 def main(argv=None):
     a = build_parser().parse_args(argv)
+    kitlib.set_dry(a.dry_run)
     if a.retry and not a.suffix:
         sys.exit("--retry에는 --suffix(예: r1)가 필요하다")
     if a.handoff and (a.retry or not a.suffix):

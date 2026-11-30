@@ -111,12 +111,20 @@ def run_tool(args, dry):
     return p.returncode, (p.stdout + p.stderr).strip()
 
 
+def pretest_tried(modes):
+    """이 작업의 투입 종류 목록(오래된 것부터, 지금 보고한 투입까지)에서 사전 시험 때문에 낸 보완 수: 마지막 검토 뒤(없으면 처음부터)의 보완.
+    검토 바로 뒤의 보완 하나는 그 검토의 지적 때문에 낸 것이라 세지 않는다."""
+    last_rv = max((i for i, m in enumerate(modes) if m == "review"), default=-1)
+    return max(0, sum(1 for m in modes[last_rv + 1:] if m == "retry") - (1 if last_rv >= 0 else 0))
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description="worker_done → 정해진 다음 단계(판단이 필요한 것만 남긴다)")
     ap.add_argument("--dry-run", dest="dry_run", action="store_true")
     ap.add_argument("--message", help="이 메일 하나만")
     ap.add_argument("--repo"), ap.add_argument("--config")
     a = ap.parse_args(argv)
+    kitlib.set_dry(a.dry_run)
     repo = kitlib.repo_root(a.repo)
     os.chdir(repo)
     cfg = kitlib.load_config(repo, a.config)
@@ -215,13 +223,16 @@ def _run_advance(repo, cfg, wr, flow, max_age, lim, a):
             note("판단", tid, f"사전 시험 명령을 실행하지 못했다(환경 문제, 구현 실패로 적지 않음) → kit.yaml project.build_cmd·test_cmd와 실행 환경을 고친다. "
                  f"그동안 검토는 내지 않는다: {first}", message=mid, did=did)
             return True
+        if rc == 1 and crc and crc.group(1) == "124":
+            # 시간 제한: 구현이 멈춘 것인지(무한 대기) 기계가 느린 것인지 여기서는 모른다 → 실적에 적지 않고 보완도 내지 않고 판단으로 올린다
+            note("판단", tid, f"사전 시험이 시간 제한에 걸렸다(구현 실패로 적지 않음) → 로그를 보고 구현이 멈춘 것이면 보완, 느린 것이면 시간 제한을 늘린다. "
+                 f"그동안 검토는 내지 않는다: {first}", message=mid, did=did)
+            return True
         if rc == 1:   # 충돌(rc 3)은 다른 작업이 먼저 합쳐져 생긴 것이라 모델 실적에 실패로 적지 않는다
             run_tool([sys.executable, str(T / "models.py"), "feedback", tid, "fail", "--dispatch", did, "--note", f"advance: {r['title']} 실패/거절(사전 시험)"], False)
         ri = next(i for i, x in enumerate(rows) if x is r)
         since = [x for x in rows[:ri + 1] if x["kit_id"] == tid]
-        last_rv = max((i for i, x in enumerate(since) if x["mode"] == "review"), default=-1)
-        # 마지막 검토 뒤(없으면 처음부터) 사전 시험 때문에 낸 보완 수. 검토 바로 뒤의 보완 하나는 그 검토의 지적 때문에 낸 것이라 세지 않는다
-        tried = max(0, sum(1 for x in since[last_rv + 1:] if x["mode"] == "retry") - (1 if last_rv >= 0 else 0))
+        tried = pretest_tried([x["mode"] for x in since])
         cap = int(flow("pretest_max_retries", 2) or 0)
         if not flow("auto_retry", True) or tried >= cap:
             note("판단", tid, f"구현 통과 보고인데 {kind}(보완 {tried}회 뒤에도) → 원인을 보고 보완·범위 조정·hold: {first}", message=mid, did=did)

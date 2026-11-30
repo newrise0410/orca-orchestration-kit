@@ -788,6 +788,7 @@ def main(argv=None):
     ap.add_argument("--dry-run", dest="dry_run", action="store_true")
     ap.add_argument("--repo"), ap.add_argument("--config")
     a = ap.parse_args(argv)
+    kitlib.set_dry(a.dry_run)
     repo = kitlib.repo_root(a.repo)
     os.chdir(repo)
     stamp = lambda s: print(f"{time.strftime('%H:%M:%S')} {s}", flush=True)  # noqa: E731
