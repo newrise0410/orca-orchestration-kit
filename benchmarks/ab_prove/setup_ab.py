@@ -80,6 +80,22 @@ def render_single_session_spec(tasks: list[dict], orca_cli: str) -> str:
     return "\n".join(parts) + "\n"
 
 
+def trust_for_grok(path: Path) -> bool:
+    """벤치 저장소를 Grok의 신뢰 폴더 목록(~/.grok/trusted_folders.toml)에 넣는다. 새 저장소에서 Grok 워커가 작업 폴더 신뢰 확인 창에
+    멈추지 않게(v0.18.4 벤치에서 T-02가 10분 서 있었다). 신뢰는 저장소 루트 기준이라 워크트리의 워커에도 통한다. Grok이 없으면 아무것도 안 한다."""
+    store = Path.home() / ".grok" / "trusted_folders.toml"
+    if not store.parent.is_dir():
+        return False
+    key = f'[folders."{path.resolve()}"]'
+    old = store.read_text(encoding="utf-8") if store.is_file() else ""
+    if key in old:
+        return True
+    import time
+    with open(store, "a", encoding="utf-8") as f:
+        f.write(("" if not old or old.endswith("\n") else "\n") + f"\n{key}\ntrusted = true\ndecided_at = {int(time.time())}\n")
+    return True
+
+
 def setup_ab(workdir: Path, register_orca: bool = False, master_run: str = "", max_running: int = 4, agents: str = "") -> dict:
     workdir = workdir.resolve()
     if workdir.exists() and any(workdir.iterdir()):
@@ -221,6 +237,8 @@ def setup_ab(workdir: Path, register_orca: bool = False, master_run: str = "", m
     git(arm_b, "commit", "-qm", "[L0] init orca-orchestration-kit v0.16.0 benchmark")
     git(arm_b, "branch", "int/app", "main")
 
+    grok_trusted = trust_for_grok(arm_b) if register_orca else False   # 실제로 돌릴 때만(Orca 등록과 같이)
+
     meta = {
         "workdir": str(workdir),
         "seed_commit": seed_sha,
@@ -229,6 +247,7 @@ def setup_ab(workdir: Path, register_orca: bool = False, master_run: str = "", m
         "orca_repos": repo_ids,
         "dag_warnings": vres["warnings"],
         "tasks": len(TASKS),
+        "grok_trusted": grok_trusted,
     }
     (workdir / "bench_meta.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
     return meta
