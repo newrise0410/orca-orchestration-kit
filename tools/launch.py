@@ -88,6 +88,22 @@ def live_dispatches(run_id, dry):
     return {w.get("dispatchId") for w in ws if str(w.get("state")) not in kitlib.SETTLED_WORKER_STATES}
 
 
+def reusable_terminal(run_id, rows, tid, agent, model):
+    """보완(--retry)을 이어 붙일 터미널: 이 작업의 직전 구현 시도(new·retry·handoff)가 같은 에이전트·모델이고, 그 워커가 정상 종료(succeeded)했으며
+    터미널이 아직 남아 있을 때 (핸들, 그 시도의 effort). 아니면 (None, None) — 새 워커로 띄운다. 조회는 읽기만 한다."""
+    prev = [r for r in rows if r["kit_id"] == tid and r["mode"] in ("new", "retry", "handoff")]
+    if not prev or not run_id or run_id.startswith("<") or os.environ.get("KIT_NO_ORCA"):
+        return None, None
+    p = prev[-1]
+    if p["agent"] != agent or str(p.get("model") or "") != str(model or ""):
+        return None, None   # 라우터가 다른 모델로 올렸다(실패 뒤 승급 등) → 새 세션
+    ws, err = status.all_workers(run_id)
+    w = None if err else next((x for x in ws if x.get("dispatchId") == p["did"]), None)
+    if not w or str(w.get("state")) != "succeeded" or not w.get("terminal") or str(w.get("terminalState")) in ("released", "closed", "None", ""):
+        return None, None
+    return str(w["terminal"]), str(p.get("effort") or "")
+
+
 def first(pattern, text):
     m = re.search(pattern, text or "")
     return m.group(0) if m else ""
@@ -309,7 +325,22 @@ def main(argv=None):
             print(f"  task-create 실패: {out.strip()[:400]}", file=sys.stderr)
             rc = 1          # 이 작업만 실패로 두고 다음 작업으로(뒤 작업이 앞 작업의 오류를 뒤집어쓰지 않게)
             continue
+        did, code, out = "", 1, ""
+        if mode == "retry" and not a.agent and not a.model and kitlib.cfg_get(cfg, "flow.retry_reuse_session", True):
+            # 보완은 앞 구현 세션에 이어 붙인다: 코드와 명세를 이미 읽은 세션이라 처음부터 다시 읽히지 않는다(안 되면 아래에서 새 워커)
+            term, prev_effort = reusable_terminal(run_id, routing.read_dispatch(repo, set(tasks)), tid, agent, model)
+            if term:
+                code, out = run([orca(), "orchestration", "worker-start", "--run", run_id, "--task", otid, "--terminal", term, "--json"], a.dry_run)
+                did = orca_id(out, ("dispatchId", "dispatch", "id"), r"ctx_[0-9A-Za-z]+") or ("<dispatch>" if a.dry_run else "")
+                if code == 0 and did:
+                    effort = prev_effort or effort
+                    print(f"  앞 구현 세션에 이어 붙였다(터미널 {term})")
+                else:
+                    print("  앞 구현 세션에 이어 붙이지 못해 새 워커로 띄운다", file=sys.stderr)
+                    did = ""
         for attempt in (1, 2):
+            if did:
+                break
             ws = [orca(), "orchestration", "worker-start", "--run", run_id, "--task", otid, "--agent", agent]
             if model:
                 ws += ["--model", str(model)] + (["--effort", str(effort)] if effort else [])
@@ -342,6 +373,9 @@ def main(argv=None):
                       file=sys.stderr)
             rc = 1          # 이 작업만 실패로 두고 다음 작업으로
             continue
+        wm = re.search(r'"workspace"\s*:\s*"[^"]*::([^"]+)"', out or "")
+        if wm and new_wt and Path(wm.group(1)).name:
+            name = Path(wm.group(1)).name   # 토큰·지표 집계가 워크트리 폴더 이름으로 워커를 찾는다
         if a.dry_run:
             print(f"  (dry-run) dispatch.tsv 기록" + (", tasks.yaml status running" if mode == "new" else ""))
             launched[agent] = launched.get(agent, 0) + 1

@@ -21,6 +21,8 @@ routing:
     work: [claude-opus, codex-sol, codex-terra, agy-gemini-neon, grok]
   min_effort:
     work: medium
+  max_first_effort:            # 첫 시도의 effort 상한(앞선 시도가 실패한 작업·objective: quality에는 적용 안 함). 비우면 제한 없음
+    work: high
   max_concurrent:              # 구독별 동시 워커 상한 (한도 보호). 모두 차면 상한을 무시하고 가장 나은 쪽
     claude: 4
     codex: 4

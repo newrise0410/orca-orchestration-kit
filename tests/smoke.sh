@@ -1453,6 +1453,9 @@ if "worker-list" in a:
     out({"ok": True, "result": {"workers": json.load(open(os.environ["FAKE_WORKERS"]))}})
 if "worker-start" in a:
     out({"ok": True, "result": {"dispatchId": os.environ.get("FAKE_NEW_DID", "ctx_jn")}})
+if "task-create" in a:
+    import uuid
+    out({"ok": True, "result": {"id": "task_" + uuid.uuid4().hex[:10]}})
 if "worker-stop" in a and os.environ.get("FAKE_STOP_FAIL"):
     out({"ok": False, "error": {"message": "stop_unknown"}})
 if "inbox" in a:
@@ -2015,6 +2018,84 @@ lo4=$($V161 python3 $T/launch.py --dry-run --review --suffix r6 X-RB 2>&1)
 check "launch: 같은 작업의 검토 워커가 아직 돌고 있으면 검토를 또 내지 않는다(끝났으면 낸다)" bash -c 'test "$2" = 1 && grep -q "검토 워커(ctx_rb_rv5)가 아직 돌고 있다" <<<"$0" && ! grep -q "worker-start" "$3" && ! grep -q "아직 돌고 있다" <<<"$1" && grep -q "worker-start" <<<"$1"' "$lo3" "$lo4" "$lrc3" "$W/v161.log"
 : > "$W/v161.log"; $V161 python3 $T/launch.py --dry-run --force X-RB >/dev/null 2>&1
 check "launch --dry-run: 진행 중 워커를 조회한다(읽기만 — 도는 시도를 실패로 어림하지 않게)" bash -c 'grep -q "worker-list" "$0" && ! grep -q "worker-start\|task-create" "$0"' "$W/v161.log"
+
+# 7-9) v0.17.0: 검토 전에 시험(gate.py --check) · 떨어지면 검토 없이 보완 · 보완은 앞 구현 세션에 이어 붙인다
+python3 - <<'PY'
+import yaml
+p = "orchestration/kit.yaml"; d = yaml.safe_load(open(p))
+d["project"]["build_cmd"] = "true"; d["project"]["test_cmd"] = "test ! -f api/pt/bad.txt"
+d["flow"] = {"auto_review": True, "auto_retry": True, "auto_gate": False, "gate": {"evidence": False}}
+d["orca"]["work_run"] = "run_v16"
+yaml.safe_dump(d, open(p, "w"), allow_unicode=True, sort_keys=False)
+PY
+git worktree add -q "$W/wt-pt" -b req/X-PT int/api && (cd "$W/wt-pt" && mkdir -p api/pt && echo ok > api/pt/a.txt && echo bad > api/pt/bad.txt && git add api/pt && git commit -qm "[X-PT] impl(시험에 떨어지는 상태)")
+cat >> orchestration/tasks.yaml <<'YAML'
+- {id: X-PT, title: 사전 시험 대상, layer: L2, module: api, branch: req/X-PT, base: int/api, deps: [], write_scope: [api/pt/], acceptance: "p", guarantees: ["p"], out_of_scope: ["x"], agent: claude, model: claude-opus-5-5, effort: high, status: running}
+YAML
+printf 'X-PT\ttask_pt\tctx_pt1\tx-pt\t%s\tclaude\tclaude-opus-5-5\thigh\t\t\t\n' "$(date -d '-10 min' '+%F %T')" >> orchestration/state/dispatch.tsv
+pt_api=$(git rev-parse int/api)
+co1=$(python3 $T/gate.py --check X-PT 2>&1); crc1=$?
+check "gate --check: 합친 상태의 시험이 떨어지면 rc 1 · 통합 브랜치·status·기록은 그대로" bash -c 'test "$1" = 1 && grep -q "사전 시험 실패(X-PT): test 실패" <<<"$0" && test "$(git rev-parse int/api)" = "$2" && python3 -c "import yaml; t={x[\"id\"]:x for x in yaml.safe_load(open(\"orchestration/tasks.yaml\"))[\"tasks\"]}; assert t[\"X-PT\"][\"status\"]==\"running\"" && grep -q "\"kind\": \"pretest\".*\"result\": \"fail\"" orchestration/state/events.jsonl' "$co1" "$crc1" "$pt_api"
+ptmsg() { python3 - "$@" <<'PY'
+import json, sys, time
+did, mid = sys.argv[1:3]
+json.dump([{"id": mid, "type": "worker_done", "handled": True, "createdAt": int(time.time() * 1000), "subject": "done", "body": "결과: 통과\n증적 있음",
+            "payload": json.dumps({"dispatchId": did, "outcome": "succeeded"})}], open("v17-inbox.json", "w"), ensure_ascii=False)
+PY
+}
+ptmsg ctx_pt1 msg_pt1
+echo '[{"dispatchId": "ctx_pt1", "state": "succeeded", "terminal": "term_pt1", "terminalState": "retained"}]' > "$W/v161-workers.json"
+: > "$W/v161.log"
+ao1=$($V161 FAKE_INBOX=v17-inbox.json FAKE_NEW_DID=ctx_ptr1 python3 $T/advance.py 2>&1)
+check "advance: '결과: 통과' 보고라도 사전 시험이 떨어지면 검토를 내지 않고 실패 출력을 지적으로 보완 투입" bash -c '
+grep -q "^\[자동\] X-PT: 구현 통과 보고 → 사전 시험 실패 → 검토 없이 보완 투입 --suffix r1" <<<"$0" && ! grep -q "^X-PT-RV" orchestration/state/dispatch.tsv &&
+grep -q "^X-PT retry-r1	" orchestration/state/dispatch.tsv && grep -q "test 실패" orchestration/state/advance/X-PT.pretest-r1.md && grep -q "사전 시험 결과" orchestration/specs/X-PT.retry-r1.md &&
+grep -q "	X-PT	0.0	.*실패/거절(사전 시험)" orchestration/state/route_feedback.tsv' "$ao1"
+check "launch --retry: 직전 구현 워커가 같은 에이전트·모델로 정상 종료했고 터미널이 남아 있으면 그 세션에 이어 붙인다(--terminal)" bash -c 'grep -q "worker-start --run run_v16 --task task_[0-9a-f]* --terminal term_pt1 --json" "$0" && ! grep -q "worker-start.*--agent" "$0" && tail -1 orchestration/state/dispatch.tsv | grep -q "^X-PT retry-r1	.*	ctx_ptr1	.*	claude	claude-opus-5-5	high	"' "$W/v161.log"
+(cd "$W/wt-pt" && git rm -q api/pt/bad.txt && git commit -qm "[X-PT] fix")
+ptmsg ctx_ptr1 msg_pt2
+echo '[{"dispatchId": "ctx_ptr1", "state": "succeeded", "terminal": "term_pt1", "terminalState": "retained"}]' > "$W/v161-workers.json"
+ao2=$($V161 FAKE_INBOX=v17-inbox.json FAKE_NEW_DID=ctx_ptrv python3 $T/advance.py 2>&1)
+check "advance: 보완 뒤 사전 시험이 통과하면 그때 검토를 낸다(status review)" bash -c 'grep -q "^\[자동\] X-PT: 구현 통과 → status review · 검토 투입" <<<"$0" && grep -q "^X-PT-RV	" orchestration/state/dispatch.tsv && grep -q "\"kind\": \"pretest\".*\"result\": \"pass\"" orchestration/state/events.jsonl && test "$(git rev-parse int/api)" = "$1"' "$ao2" "$pt_api"
+ru=$(python3 - "$T" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1])
+import launch, status
+rows = [{"kit_id": "T", "mode": "new", "did": "d1", "agent": "claude", "model": "m1", "effort": "high"},
+        {"kit_id": "T", "mode": "review", "did": "d2", "agent": "codex", "model": "m2", "effort": "high"}]
+W = {}
+status.all_workers = lambda run_id, pages=20: ([dict({"dispatchId": "d1"}, **W)], None)
+def r(agent="claude", model="m1"):
+    return launch.reusable_terminal("run_x", rows, "T", agent, model)
+W.update(state="succeeded", terminal="term_1", terminalState="retained"); assert r() == ("term_1", "high"), r()
+assert r(model="m9") == (None, None) and r(agent="codex") == (None, None)      # 라우터가 다른 모델로 올렸다 → 새 세션
+W.update(terminalState="released"); assert r() == (None, None)                  # 터미널이 이미 닫혔다
+W.update(terminalState="retained", state="failed"); assert r() == (None, None)  # 오류로 끝난 세션은 잇지 않는다
+status.all_workers = lambda run_id, pages=20: ([], "조회 실패"); assert r() == (None, None)
+print("REUSE-OK")
+PY
+)
+check "launch 세션 재사용 조건: 모델이 바뀌었거나 터미널이 닫혔거나 오류 종료·조회 실패면 새 워커" bash -c 'grep -q REUSE-OK <<<"$0"' "$ru"
+eo=$(python3 - "$T" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1])
+import routing, metrics, usage
+m = {"efforts": ["low", "medium", "high", "xhigh"], "model": "x"}
+assert routing.pick_effort(m, 5, "balanced", 4, "medium", "high")[0] == "high"     # 첫 시도: 상한 high
+assert routing.pick_effort(m, 5, "balanced", 4, "medium", None)[0] == "xhigh"      # 상한 없음(실패 뒤·quality)
+assert routing.pick_effort(m, 5, "balanced", 4, "xhigh", "high")[0] == "xhigh"     # 하한이 더 높으면 하한
+assert routing.pick_effort(m, 2, "balanced", 4, "medium", "high")[0] == "medium"
+# Orca가 이름 충돌로 접미사를 붙인 워크트리(t-01-3)도 dispatch.tsv의 이름(t-01)으로 찾는다
+usage.worktrees = lambda repo, cfg: [("?", "/w/t-01-3"), ("?", "/w/t-02")]
+seen = []
+usage.session_files = lambda p, since: (seen.append(p) or [])
+metrics.token_rows(".", {}, [{"kit_id": "T-01", "name": "t-01", "mode": "new"}, {"kit_id": "T-02", "name": "t-02", "mode": "new"}], 0, set())
+assert "/w/t-01-3" in seen and "/w/t-02" in seen, seen
+print("CAP-OK")
+PY
+)
+check "routing 첫 시도 effort 상한(high, 실패 뒤·하한이 높으면 풀림) · metrics: 접미사 붙은 워크트리 이름 매칭" bash -c 'grep -q CAP-OK <<<"$0"' "$eo"
+rm -f v17-inbox.json; git worktree remove --force "$W/wt-pt" >/dev/null 2>&1; git branch -D req/X-PT >/dev/null 2>&1
 
 # v0.16 시험 뒤 원상 복구 (뒤 대시보드 시험이 이전 상태를 그대로 쓰게)
 cp "$W/v16-bak/kit.yaml" orchestration/kit.yaml
