@@ -133,9 +133,7 @@ def merge_clean(repo, a_sha, b_sha, base=None):
 def candidate_ids(cfg, tasks, tids=None):
     if tids:
         return list(dict.fromkeys(str(x) for x in tids))
-    ip = str(cfg.get("integration_prefix") or "int/")
-    return [str(t["id"]) for t in tasks.values() if str(t.get("layer")) != "L1" and not kitlib.is_gate(t, cfg)
-            and str(t.get("branch") or "") and str(t.get("base") or "").startswith(ip)
+    return [str(t["id"]) for t in tasks.values() if kitlib.is_gate_target(t, cfg)
             and str(t.get("status", "")).lower() == "review" and not t.get("hold")]
 
 

@@ -75,18 +75,25 @@ def read_state(repo):
 
 
 def _handed_from_spec(repo, n):
-    """판단 명세(state/drive/judge-N.md)의 번호 붙은 안건 줄을 되읽는다(1.부터 이어지는 줄만). 못 읽으면 []."""
+    """판단 명세(state/drive/judge-N.md)의 '## 처리할 일' 절에서 번호 붙은 안건을 되읽는다(1.부터 이어지는 번호, 여러 줄 안건은 이어 붙인다).
+    그 절이 없거나(명세 틀을 바꾼 프로젝트) 못 읽으면 [] — 엉뚱한 번호 목록을 안건으로 되살리지 않는다."""
     try:
         lines = (routing.state_dir(repo) / "drive" / f"judge-{n}.md").read_text(encoding="utf-8").splitlines()
     except OSError:
         return []
-    best, cur = [], []
-    for ln in lines + [""]:
-        if ln.startswith(f"{len(cur) + 1}. "):
-            cur.append(ln.split(". ", 1)[1])
-        else:
-            best, cur = (cur if len(cur) > len(best) else best), ([ln[3:]] if ln.startswith("1. ") else [])
-    return best
+    try:
+        i = next(k for k, ln in enumerate(lines) if ln.startswith("## ") and "처리할 일" in ln)
+    except StopIteration:
+        return []
+    out = []
+    for ln in lines[i + 1:]:
+        if ln.startswith("## "):
+            break
+        if ln.startswith(f"{len(out) + 1}. "):
+            out.append(ln.split(". ", 1)[1])
+        elif out and ln.strip():
+            out[-1] += "\n" + ln
+    return out
 
 
 def _send_orca(to, mtype, subject, body):
@@ -251,17 +258,24 @@ def _run_requests(repo, cfg, rq, st, dry, log):
             tids = [x for x in ids if x in cur_tasks]
             tid = tids[-1] if tids else args[-1]
             # 실패·거절된 워커 뒤 새 투입(mode=new)을 요청할 때 status가 running이면 launch.py가 보류한다 → ready로 맞춰 내보낸다
+            readied = []
             for x in tids:
                 ct = cur_tasks[x]
                 if rmode == "new" and "--force" not in args and "--dry-run" not in args \
                         and str(ct.get("status", "")).lower() == "running" and not ct.get("hold") and not kitlib.open_deps(ct, cur_tasks):
                     with kitlib.locked(repo):
                         tpath.write_text(task_status.set_status(tpath.read_text(encoding="utf-8"), x, "ready"), encoding="utf-8")
+                    readied.append(x)
             before = {r["did"] for r in routing.read_dispatch(repo, set(cur_tasks))}
             rc, o = run([str(T / "launch.sh"), *args], repo)
+            fresh = {r["kit_id"] for r in routing.read_dispatch(repo, set(cur_tasks)) if r["did"] not in before and r["mode"] == rmode}
+            for x in readied:
+                # 투입이 안 됐으면 running으로 되돌린다: ready로 두면 같은 바퀴의 자동 투입이 판단 세션이 고른 에이전트·모델을 무시하고 기본 라우팅으로 낸다
+                if x not in fresh and str((kitlib.all_tasks(repo, cfg)[1].get(x) or {}).get("status", "")).lower() == "ready":
+                    with kitlib.locked(repo):
+                        tpath.write_text(task_status.set_status(tpath.read_text(encoding="utf-8"), x, "running"), encoding="utf-8")
             if "--dry-run" not in args and rmode in ("retry", "review"):
                 want = "running" if rmode == "retry" else "review"
-                fresh = {r["kit_id"] for r in routing.read_dispatch(repo, set(cur_tasks)) if r["did"] not in before and r["mode"] == rmode}
                 for x in sorted(set(tids) | (fresh & set(cur_tasks))):   # 투입이 실제로 된 작업마다 status를 맞춘다(일부만 된 요청도)
                     if rc == 0 or x in fresh:
                         with kitlib.locked(repo):
@@ -441,15 +455,20 @@ def _reconcile(repo, cfg, wr, msgs, st, seen, dry, log):
 
 
 def _launch_reason(out, tid, batch):
-    """launch.sh 출력에서 그 작업 구간(`[ID]` 머리 줄부터 다음 머리 줄 전)의 마지막 줄. 구간이 없으면 전체의 마지막 줄."""
-    lines, sec, cur = out.splitlines(), [], None
+    """launch.sh 출력에서 그 작업 구간(`[ID]` 머리 줄부터 다음 머리 줄 전)의 마지막 줄.
+    머리 줄이 하나도 없으면(투입 전 전체 실패: validate 오류 등) 전체의 마지막 줄. 다른 작업의 머리 줄은 있는데 이 작업 것만 없으면 None —
+    launch가 거기까지 가지 못한 작업이다(앞 작업의 오류를 이 작업의 실패 원인으로 붙이지 않는다)."""
+    lines, sec, cur, heads = out.splitlines(), [], None, set()
     for ln in lines:
         s_ = ln.strip()
         if s_.startswith("[") and s_.endswith("]") and s_[1:-1] in batch:
             cur = s_[1:-1]
+            heads.add(cur)
             continue
         if cur == tid and s_:
             sec.append(s_)
+    if tid not in heads and heads:
+        return None
     return ((sec or [x for x in lines if x.strip()] or ["?"])[-1])[:300]
 
 
@@ -468,6 +487,18 @@ def _judge_end(repo, cfg, st, ok, why, dry, log):
         for x in handed:
             tries.pop(x, None)
         return
+    # 끝나지 못한 세션이 남긴 요청은 실행하지 않는다: 안건을 되돌려 다시 넘기므로, 실행하면 다음 세션이 같은 조치를 한 번 더 낸다(검토·보완 워커 중복, 메일 중복)
+    rq = routing.state_dir(repo) / "drive" / "requests.jsonl"
+    unrun = []
+    if rq.is_file() and rq.read_text(encoding="utf-8").strip():
+        nreq = sum(1 for ln in rq.read_text(encoding="utf-8").splitlines() if ln.strip())
+        kept = rq.with_name(f"requests.unrun-{st['n']}.jsonl")
+        log(f"[판단 세션 요청 보류] {did}({why}): 남긴 요청 {nreq}줄은 실행하지 않고 {kept.name}로 옮긴다")
+        if not dry:
+            rq.replace(kept)
+            unrun = [f"앞 판단 세션 {did}가 끝나지 못해({why}) 그 세션이 적어 둔 요청 {nreq}줄은 실행하지 않았다"
+                     f"(orchestration/state/drive/{kept.name}). 아래 안건을 다시 처리하면서 필요한 요청만 새로 적는다(그 파일을 그대로 옮기지 말고 지금 상태를 보고)"]
+            st["pending"] = unrun + st["pending"]
     mr = kitlib.cfg_get(cfg, "orca.master_run", "")
     if lost:   # 예전 판 상태라 무엇을 넘겼는지 모른다 → 조용히 버리지 않고 알린다
         spec = f"orchestration/state/drive/judge-{st['n']}.md"
@@ -488,7 +519,7 @@ def _judge_end(repo, cfg, st, ok, why, dry, log):
     for x in drop:
         tries.pop(x, None)
     if again:
-        st["pending"] = again + [x for x in st["pending"] if x not in again]
+        st["pending"] = unrun + again + [x for x in st["pending"] if x not in again and x not in unrun]
         log(f"[판단 세션 안건 복구] {did}({why}): 넘겼던 {len(again)}건을 다음 판단 세션에 다시 넘긴다")
     if not drop:
         return
@@ -587,19 +618,24 @@ def tick(repo, cfg, dry=False, log=print):
             # 살아 있는 세션을 둔 채 풀면 그 세션과 다음 세션·전이가 같은 체크아웃(tasks.yaml·인덱스·requests.jsonl)을 함께 고친다.
             # 그래서 먼저 멈추고(worker-stop), 멈춘 것이 확인됐을 때만 푼다. 못 멈추면 그대로 막아 두고 마스터에 한 번 알린다.
             stopped = True if dry else bool(orca(["orchestration", "worker-stop", "--dispatch", jd]).get("ok"))
-            tkey = f"judge_timeout:{jd}"
+            fkey = f"judge_timeout_fail:{jd}"
             if stopped:
                 log(f"[판단 세션 시간 초과] {jd}: {mins}분째 끝나지 않음(drive.judge.max_s {max_s}초) → 세션을 멈추고 진행한다")
+                if not dry:
+                    kitlib.log_event(repo, "judge:timeout", "", did=jd, minutes=mins, stopped=True)
+                    if mr:
+                        _send_orca(f"run:{mr}", "escalation", f"drive: 판단 세션 {jd} 시간 초과",
+                                   f"{mins}분째 끝나지 않아 세션을 멈추고 진행한다."
+                                   + (" 앞서 멈추지 못했다고 알린 세션이다 — 이제 멈췄으니 직접 닫지 않아도 된다." if fkey in seen else ""))
             else:
                 log(f"[판단 세션 시간 초과] {jd}: {mins}분째 끝나지 않음 — worker-stop 실패, 세션이 끝날 때까지 전이·투입을 멈춰 둔다")
-            if not dry and tkey not in seen:
-                seen.add(tkey)
-                kitlib.log_event(repo, "judge:timeout", "", did=jd, minutes=mins, stopped=stopped)
-                if mr:
-                    _send_orca(f"run:{mr}", "escalation", f"drive: 판단 세션 {jd} 시간 초과",
-                               f"{mins}분째 끝나지 않아 세션을 멈추고 진행한다." if stopped else
-                               f"{mins}분째 끝나지 않는데 멈추지 못했다(worker-stop 실패). 세션 창을 직접 닫아야 전이·투입이 다시 돈다"
-                               f"(메인 체크아웃에서 돌고 있다): orca orchestration worker-stop --dispatch {jd}")
+                if not dry and fkey not in seen:   # 못 멈춘 경보는 한 번만
+                    seen.add(fkey)
+                    kitlib.log_event(repo, "judge:timeout", "", did=jd, minutes=mins, stopped=False)
+                    if mr:
+                        _send_orca(f"run:{mr}", "escalation", f"drive: 판단 세션 {jd} 시간 초과",
+                                   f"{mins}분째 끝나지 않는데 멈추지 못했다(worker-stop 실패). 세션 창을 직접 닫아야 전이·투입이 다시 돈다"
+                                   f"(메인 체크아웃에서 돌고 있다): orca orchestration worker-stop --dispatch {jd}")
             if stopped:
                 _judge_end(repo, cfg, st, False, f"시간 초과 {mins}분", dry, log)
     # 1-1) 판단 세션이 남긴 투입·전송 요청(워커는 Run에 워커를 띄울 수 없다 — 요청 파일에 적으면 여기서 낸다)
@@ -689,6 +725,8 @@ def tick(repo, cfg, dry=False, log=print):
                     busy, acted = busy + 1, True
                 else:
                     why = _launch_reason(o, tid, ready_batch)
+                    if why is None:              # launch가 이 작업까지 가지 못했다 → 실패가 아니다(다음 바퀴에 다시 투입 대상)
+                        continue
                     key = f"launch:{tid}:{why}"
                     if key not in seen:          # 같은 이유로 막힌 투입은 한 번만 판단에 올린다
                         seen.add(key)

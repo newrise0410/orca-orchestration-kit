@@ -863,6 +863,20 @@ check "advance: auto_gate 꺼짐 → 검토 통과는 [판단](gate.py 안내)" 
 sed -i 's/^  auto_gate: false.*/  auto_gate: true/' orchestration/kit.yaml; sed -i 's/^  git_remote: .*/  git_remote: ""/' orchestration/kit.yaml
 o=$($AD $SW python3 $T/advance.py --message msg_g1 2>&1)
 check "advance: auto_gate 켬 → 검토 통과 → 병합 관문 통과 · merged까지 [자동]" bash -c 'grep -q "^\[자동\] X-GA: 검토 통과(실적 pass) → 병합 관문 통과 · status merged: req/X-GA → int/api" <<<"$0" && grep -A12 "id: X-GA" orchestration/tasks.yaml | grep -q "status: merged" && git log --format=%s -3 int/api | grep -q "Merge req/X-GA → int/api"' "$o"
+# 관문 대상이 아닌 작업(branch가 통합 브랜치 → main)은 auto_gate가 켜져 있어도 gate.py로 보내지 않는다 · 같은 초의 뒤 투입은 줄 순서로 가린다
+cat >> orchestration/tasks.yaml <<'YAML'
+- {id: X-GN, title: 공통 작업(관문 대상 아님), layer: L0, module: common, branch: int/api, base: main, deps: [], write_scope: [docs/], acceptance: "r", review: false, status: running}
+YAML
+gnts=$(date -d '-1 hour' '+%F %T')
+printf 'X-GN\ttask_gn\tctx_gn1\tx-gn\t%s\tclaude\tclaude-opus-5-5\thigh\t\t\t\n' "$gnts" >> orchestration/state/dispatch.tsv
+printf 'X-GN retry-r1\ttask_gn2\tctx_gn2\tx-gn-r1\t%s\tclaude\tclaude-opus-5-5\thigh\t\t\t\n' "$gnts" >> orchestration/state/dispatch.tsv
+done_msg msg_gn1 ctx_gn1 "결과: 통과"
+o=$($AD $SW python3 $T/advance.py 2>&1)
+check "advance: 같은 초에 적힌 뒤 투입이 있으면 앞 시도의 늦은 보고는 건너뛴다(줄 순서)" bash -c 'grep -q "X-GN: 이 보고(ctx_gn1) 뒤에 같은 작업 투입이 또 있다(ctx_gn2)" <<<"$0" && ! grep -q "관문" <<<"$0"' "$o"
+done_msg msg_gn2 ctx_gn2 "결과: 통과"
+o=$($AD $SW python3 $T/advance.py 2>&1)
+check "advance: 관문 대상이 아닌 작업의 통과는 gate.py를 돌리지 않고 status merged로 닫으라고 [판단]" bash -c 'grep -q "^\[판단\] X-GN: 구현 통과(검토 없는 작업) → 병합 관문 대상이 아니다(branch int/api → base main)" <<<"$0" && ! grep -q "관문에서 멈춤\|tools/gate.py X-GN" <<<"$0"' "$o"
+python3 $T/task_status.py X-GN merged >/dev/null
 cp "$W/kit.yaml.pre-gate" orchestration/kit.yaml; rm -f "$W/sw/done.json"
 # 메일함 대기 루프(drive.py): 정해진 전이는 스크립트, [판단]·질문만 새 판단 세션 하나에
 cp orchestration/kit.yaml "$W/kit.yaml.pre-drive"
@@ -1512,6 +1526,11 @@ grep -q "worker-stop 실패" <<<"$0" && ! grep -q "안건 복구\|\[판단 세�
 test "$(grep -c "send.*시간 초과" "$2")" = 1 &&
 python3 -c "import json; d=json.load(open(\"orchestration/state/drive.json\")); assert d[\"active\"]==\"ctx_j9\" and d[\"handed\"]==[\"안건 U\"] and d[\"pending\"]==[\"안건 V\"], d"
 ' "$jo5b" "$jo5c" "$W/v161.log"
+jo5g=$($V161 FAKE_NEW_DID=ctx_jy python3 $T/drive.py --once 2>&1)
+check "drive: 못 멈췄던 판단 세션을 다음 바퀴에 멈추면 이벤트와 회복 알림을 남기고 진행한다" bash -c '
+grep -q "세션을 멈추고 진행" <<<"$0" && grep -q "send.*직접 닫지 않아도 된다" "$1" && grep -q "\"kind\": \"judge:timeout\".*\"stopped\": true" orchestration/state/events.jsonl &&
+python3 -c "import json; d=json.load(open(\"orchestration/state/drive.json\")); assert d[\"active\"]==\"ctx_jy\", d"
+' "$jo5g" "$W/v161.log"
 jstate '{"active": "ctx_j9", "judges": ["ctx_j9"], "handed": ["안건 F: 실패 보고한 세션의 일"], "pending": [], "active_since": "now", "judge_tries": {}}'
 echo '[{"id": "msg_jfail", "type": "worker_done", "subject": "done", "body": "판단: 처리하지 못함", "payload": "{\"dispatchId\": \"ctx_j9\", \"outcome\": \"failed\"}"}]' > v163-inbox.json
 jo5d=$($V161 FAKE_INBOX=v163-inbox.json FAKE_NEW_DID=ctx_j12 python3 $T/drive.py --once 2>&1)
@@ -1524,7 +1543,7 @@ rm -f v163-inbox.json
 python3 - <<'PY'
 import json, os
 os.makedirs("orchestration/state/drive", exist_ok=True)
-open("orchestration/state/drive/judge-70.md", "w").write("# 판단 70\n\n## 일\n1. 옛 안건 가\n2. 옛 안건 나\n\n## 규칙\n1. 규칙 줄\n")
+open("orchestration/state/drive/judge-70.md", "w").write("# 판단 70\n\n## 먼저 볼 것\n1. 가\n2. 나\n3. 다\n\n## 처리할 일\n1. 옛 안건 가\n   둘째 줄\n2. 옛 안건 나\n\n## 규칙\n1. 규칙 줄\n")
 json.dump({"seen": [], "pending": [], "judges": ["ctx_old"], "active": "ctx_old", "n": 70, "done_sent": False, "last_watch": 1}, open("orchestration/state/drive.json", "w"))
 PY
 echo '[{"dispatchId": "ctx_old", "state": "failed"}]' > "$W/v161-workers.json"
@@ -1537,7 +1556,7 @@ echo '[{"dispatchId": "ctx_old2", "state": "failed"}]' > "$W/v161-workers.json"
 : > "$W/v161.log"
 jo5f=$($V161 FAKE_NEW_DID=ctx_j81 python3 $T/drive.py --once 2>&1)
 check "drive: handed 칸이 없던 예전 상태의 판단 세션이 실패하면 명세에서 안건을 되살리고, 못 되살리면 issues.md·마스터로 알린다" bash -c '
-grep -q "\[판단 세션 안건 복구\] ctx_old(.*): 넘겼던 2건" <<<"$0" && grep -q "옛 안건 가" orchestration/state/drive/judge-71.md && grep -q "옛 안건 나" orchestration/state/drive/judge-71.md &&
+grep -q "\[판단 세션 안건 복구\] ctx_old(.*): 넘겼던 2건" <<<"$0" && grep -q "옛 안건 가" orchestration/state/drive/judge-71.md && grep -q "둘째 줄" orchestration/state/drive/judge-71.md && grep -q "옛 안건 나" orchestration/state/drive/judge-71.md &&
 grep -q "판단 세션\] 71번(ctx_j71)에 2건" <<<"$0" &&
 grep -q "\[판단 세션 안건 복구 불가\] ctx_old2" <<<"$1" && grep -q "ctx_old2.*넘긴 안건 기록이 없다.*judge-80.md" orchestration/state/issues.md &&
 grep -q "send.*되살리지 못함" "$2"
@@ -1604,6 +1623,7 @@ print("GUARD-OK")
 lo = "\n[T-1]\n  보류: 한도\n\n[T-2]\n  기준 브랜치 없음\n"
 assert drive._launch_reason(lo, "T-1", ["T-1", "T-2"]) == "보류: 한도" and drive._launch_reason(lo, "T-2", ["T-1", "T-2"]) == "기준 브랜치 없음"
 assert drive._launch_reason("그냥 실패", "T-1", ["T-1"]) == "그냥 실패"
+assert drive._launch_reason("\n[T-1]\n  worker-start 실패", "T-2", ["T-1", "T-2"]) is None   # launch가 T-2까지 가지 못했다 → T-1의 오류를 붙이지 않는다
 print("REASON-OK")
 
 # (5) 계열 판정: 복수 계열 교집합 · 워커 실패 fail(계열 없음)이 끼어도 같은 계열 연속 차단을 잡는다
@@ -1853,6 +1873,81 @@ jo10=$($V161 FAKE_INBOX=v163-inbox.json FAKE_NEW_DID=ctx_j91 python3 $T/drive.py
 check "drive: 0.16 전 상태에서 올라올 때 처리 표시 없는 옛 답장은 버리지 않고 판단 안건으로 올린다" bash -c '
 grep -q "\[판단 세션\] 91번(ctx_j91)에 1건" <<<"$0" && grep -q "msg_old_open" orchestration/state/drive/judge-91.md && ! grep -q "msg_old_done" orchestration/state/drive/judge-91.md' "$jo10"
 rm -f v163-inbox.json
+
+# 7-7) v0.16.4: 세 번째 검토(제미나이) 지적 — 관문 대상 판정 · 여러 줄 값·ID 보존 · 실패한 재투입 status · 끝나지 못한 세션의 요청 · 작업별 투입 실패
+wo=$(python3 - "$T" <<'PY'
+import json, sys
+sys.path.insert(0, sys.argv[1])
+import drive, gate, kitlib, routing, task_status, yaml
+repo = kitlib.repo_root(None); cfg = kitlib.load_config(repo)
+tp = kitlib.tasks_path(repo, cfg)
+tasks = lambda: kitlib.all_tasks(repo, cfg)[1]
+rq = routing.state_dir(repo) / "drive" / "requests.jsonl"
+
+# (1) 통합 브랜치에서 직접 하는 작업(branch == base, branch가 int/…)은 관문 대상이 아니다 · --ready 후보도 같은 판정
+mk = lambda **k: dict({"id": "Z", "layer": "L2", "branch": "req/Z", "base": "int/api", "status": "review"}, **k)
+assert kitlib.is_gate_target(mk(), cfg)
+assert not kitlib.is_gate_target(mk(branch="int/api"), cfg) and not kitlib.is_gate_target(mk(branch="int/common", base="int/api"), cfg)
+assert not kitlib.is_gate_target(mk(base="main"), cfg) and not kitlib.is_gate_target(mk(layer="L1"), cfg)
+assert gate.candidate_ids(cfg, {"Z": mk(branch="int/api")}) == [] and gate.candidate_ids(cfg, {"Z": mk()}) == ["Z"]
+print("TARGET2-OK")
+
+# (2) 여러 줄에 걸친 흐름형 값은 고치지 않고 거부 · 결과의 ID 목록이 달라지면 거부 · 평문 값의 #은 주석이 아니다
+ml = 'tasks:\n  - {id: A, hold: "first line\n       second line", status: todo}\n'
+for fn in (lambda: task_status.unset_field(ml, "A", "hold"), lambda: task_status.set_field(ml, "A", "hold", '"x"')):
+    try:
+        fn(); raise AssertionError("여러 줄 값을 고쳤다")
+    except SystemExit:
+        pass
+assert yaml.safe_load(task_status.set_status(ml, "A", "ready"))["tasks"][0] == {"id": "A", "hold": "first line second line", "status": "ready"}
+try:
+    task_status.checked("tasks:\n  - {id: A x, status: todo}\n", "tasks:\n  - {id: A, status: todo}\n"); raise AssertionError("ID 변조를 통과시켰다")
+except SystemExit:
+    pass
+pb = 'tasks:\n  - id: T\n    hold: docs/spec.md#절-2 확인   # c\n    status: todo\n'
+assert '    hold: "n"   # c\n' in task_status.set_field(pb, "T", "hold", '"n"')
+print("GUARD2-OK")
+
+# (3) 판단 세션의 새 투입 요청이 실패하면 status를 running으로 되돌린다(ready로 남으면 자동 투입이 기본 라우팅으로 가로챈다)
+tp.write_text(task_status.set_status(tp.read_text(encoding="utf-8"), "X-MM", "running"), encoding="utf-8")
+real_run = drive.run
+seen_status = []
+def fail(args, cwd, merge=False):
+    seen_status.append(tasks()["X-MM"]["status"]); return 1, "[X-MM]\n  worker-start 실패"
+drive.run = fail
+st = {"pending": [], "n": 1}
+rq.write_text('{"launch": ["--agent", "codex", "X-MM"]}\n', encoding="utf-8")
+drive._run_requests(repo, cfg, rq, st, False, print)
+drive.run = real_run
+assert seen_status == ["ready"] and tasks()["X-MM"]["status"] == "running", (seen_status, tasks()["X-MM"])
+assert any("투입이 실패했다" in x for x in st["pending"]), st
+print("RESTORE-OK")
+
+# (4) 끝나지 못한 판단 세션이 남긴 요청은 실행하지 않고 옮겨 두며, 다음 세션 안건 맨 앞에 알린다. 정상 종료면 그대로 둔다(실행 대상)
+rq.write_text('{"launch": ["--review", "X-RW"]}\n{"send": {"body": "x"}}\n', encoding="utf-8")
+st = {"active": "ctx_jz", "handed": ["안건 Z"], "pending": [], "n": 77, "judge_tries": {}}
+drive._judge_end(repo, cfg, st, False, "실패 보고", False, print)
+kept = rq.with_name("requests.unrun-77.jsonl")
+assert not rq.exists() and kept.read_text(encoding="utf-8").count("\n") == 2
+assert "요청 2줄은 실행하지 않았다" in st["pending"][0] and st["pending"][1] == "안건 Z", st["pending"]
+rq.write_text('{"issue": "ok"}\n', encoding="utf-8")
+st = {"active": "ctx_jz2", "handed": ["안건 Y"], "pending": [], "n": 78, "judge_tries": {}}
+drive._judge_end(repo, cfg, st, True, "", False, print)
+assert rq.exists() and st["pending"] == []
+rq.unlink(); kept.unlink()
+print("UNRUN-OK")
+PY
+)
+check "v0.16.4 단위: 관문 대상 판정(통합 브랜치 직접 작업 제외) · 여러 줄 값 거부·ID 보존·평문 #" bash -c 'grep -q TARGET2-OK <<<"$0" && grep -q GUARD2-OK <<<"$0"' "$wo"
+check "v0.16.4 단위: 실패한 새 투입 요청의 status 복원 · 끝나지 못한 판단 세션의 요청 미실행(보관·안건 알림)" bash -c 'grep -q RESTORE-OK <<<"$0" && grep -q UNRUN-OK <<<"$0"' "$wo"
+# launch.sh A B: 앞 작업의 worker-start가 실패해도 뒤 작업을 시도하고, 출력에 작업별 구간이 다 있다
+python3 - <<'PY'
+import yaml
+p = "orchestration/kit.yaml"; d = yaml.safe_load(open(p)); d["orca"]["work_run"] = "run_v16"
+yaml.safe_dump(d, open(p, "w"), allow_unicode=True, sort_keys=False)
+PY
+lo2=$($V161 FAKE_NEW_DID="" python3 $T/launch.py --force --no-route --agent claude X-RW X-RB 2>&1); lrc2=$?
+check "launch: 한 작업의 투입 실패가 뒤 작업을 막지 않는다(작업별 구간·종료 코드 1)" bash -c 'test "$1" = 1 && grep -q "^\[X-RW\]" <<<"$0" && grep -q "^\[X-RB\]" <<<"$0" && test "$(grep -c "실패" <<<"$0")" -ge 2' "$lo2" "$lrc2"
 
 # v0.16 시험 뒤 원상 복구 (뒤 대시보드 시험이 이전 상태를 그대로 쓰게)
 cp "$W/v16-bak/kit.yaml" orchestration/kit.yaml

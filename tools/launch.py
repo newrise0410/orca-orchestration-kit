@@ -179,7 +179,8 @@ def main(argv=None):
         print(f"\n[{tid}]")
         if t is None:
             print(f"  알 수 없는 작업 {tid}", file=sys.stderr)
-            return 1
+            rc = 1
+            continue
         mode = "review" if a.review else ("retry" if a.retry else ("handoff" if a.handoff else "new"))
         # ── 투입 조건
         if mode == "new" and not a.force:
@@ -221,9 +222,11 @@ def main(argv=None):
             + (["--handoff", a.handoff] if a.handoff else []) + (["--suffix", a.suffix] if a.suffix else [])
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
-            if render_spec.main(rargs) != 0:
-                print("  명세 렌더링 실패", file=sys.stderr)
-                return 1
+            rendered = render_spec.main(rargs) == 0
+        if not rendered:
+            print("  명세 렌더링 실패", file=sys.stderr)
+            rc = 1
+            continue
         spec = buf.getvalue().strip().splitlines()[-1]
         print(f"  명세: {spec}")
         # ── 에이전트·모델: 명시 > 작업 항목 > review.* > 자동 라우팅 > orca.agent
@@ -294,7 +297,8 @@ def main(argv=None):
         otid = orca_id(out, ("id", "taskId", "task"), r"task_[0-9A-Za-z]+") or ("<task_id>" if a.dry_run else "")
         if code != 0 or not otid:
             print(f"  task-create 실패: {out.strip()[:400]}", file=sys.stderr)
-            return 1
+            rc = 1          # 이 작업만 실패로 두고 다음 작업으로(뒤 작업이 앞 작업의 오류를 뒤집어쓰지 않게)
+            continue
         for attempt in (1, 2):
             ws = [orca(), "orchestration", "worker-start", "--run", run_id, "--task", otid, "--agent", agent]
             if model:
@@ -326,7 +330,8 @@ def main(argv=None):
                               "--result", "cancelled", "--json"], False)
                 print(f"  Orca Task {otid}: " + ("취소로 닫았다(worker-start 실패)" if c2 == 0 else f"닫지 못했다 — 손으로 task-update ({o2.strip()[:160]})"),
                       file=sys.stderr)
-            return 1
+            rc = 1          # 이 작업만 실패로 두고 다음 작업으로
+            continue
         if a.dry_run:
             print(f"  (dry-run) dispatch.tsv 기록" + (", tasks.yaml status running" if mode == "new" else ""))
             launched[agent] = launched.get(agent, 0) + 1
