@@ -400,7 +400,7 @@ def _parse_dispatch(ln):
     if not ln.strip() or ln.startswith("#"):
         return None
     cells = ln.split("\t")
-    if len(cells) < 5:
+    if len(cells) < 5 or (cells[0] == "task_id" and cells[1] == "orca_task"):
         return None
     return {k: (cells[i] if len(cells) > i else "") for i, k in enumerate(DISPATCH_COLS)}
 
@@ -503,15 +503,17 @@ def kv_get(repo, name, default=None):
         with _tx(repo, c):
             if _stale(c, p):
                 raw = _read(p)
-                try:
-                    val = json.loads(raw.decode("utf-8")) if raw is not None else None
-                except ValueError:
-                    val = None
-                if val is None:
+                if raw is None:
                     c.execute("DELETE FROM kv WHERE name=?", (name,))
+                    _mark(c, p, raw)
                 else:
-                    c.execute("INSERT INTO kv(name, value) VALUES(?, ?) ON CONFLICT(name) DO UPDATE SET value=excluded.value", (name, _dump(val)))
-                _mark(c, p, raw)
+                    try:
+                        val = json.loads(raw.decode("utf-8"))
+                    except ValueError:   # 파일이 깨졌으면 DB 상태를 지우지 않고 기존 값을 유지한다
+                        val = None
+                    if val is not None:
+                        c.execute("INSERT INTO kv(name, value) VALUES(?, ?) ON CONFLICT(name) DO UPDATE SET value=excluded.value", (name, _dump(val)))
+                        _mark(c, p, raw)
     r = c.execute("SELECT value FROM kv WHERE name=?", (name,)).fetchone()
     return json.loads(r[0]) if r else default
 
@@ -543,8 +545,8 @@ def export(repo, cfg):
     with _tx(repo, c):
         if not c.execute("SELECT 1 FROM meta WHERE key='tasks_head'").fetchone():
             raise SystemExit("상태 저장소가 아직 비어 있다(파일을 들여온 적이 없다). 내보내면 텍스트 파일이 빈 내용으로 덮인다 — 먼저 `store.py rebuild`.")
-        out = [kitlib.tasks_path(repo, cfg)]
-        _write_tasks_file(repo, cfg, c)
+        tp, ap = kitlib.tasks_path(repo, cfg), kitlib.archive_path(repo, cfg)
+        written = [(tp, _write_tasks_file(repo, cfg, c))]
         lines = {
             "dispatch.tsv": ["\t".join(_cell(x) for x in r) for r in c.execute("SELECT " + ", ".join(DISPATCH_COLS) + " FROM dispatch ORDER BY n")],
             "route_feedback.tsv": [_feedback_line(dict(zip(("ts", "kit_id", "score", "note", "category", "did"), map(lambda x: "" if x is None else x, r))))
@@ -555,15 +557,15 @@ def export(repo, cfg):
         for name, ls in lines.items():
             p = _state(repo, name)
             if ls or p.is_file():
-                _write(p, "".join(ln + "\n" for ln in ls))
-                out.append(p)
+                written.append((p, _write(p, "".join(ln + "\n" for ln in ls))))
         for (name, val) in c.execute("SELECT name, value FROM kv").fetchall():
             p = _state(repo, f"{name}.json")
-            _write(p, json.dumps(json.loads(val), ensure_ascii=False, indent=1))
-            out.append(p)
-        for p in out:
-            _mark(c, p)
-    return out
+            written.append((p, _write(p, json.dumps(json.loads(val), ensure_ascii=False, indent=1))))
+        _set_meta(c, "tasks_dup", "")
+        _set_meta(c, "tasks_src", f"{_key(c, tp)}|{_key(c, ap)}")
+        for p, raw in written:
+            _mark(c, p, raw)
+    return [p for p, _ in written]
 
 
 def main(argv=None):

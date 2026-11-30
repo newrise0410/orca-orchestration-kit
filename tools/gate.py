@@ -461,7 +461,7 @@ def main(argv=None):
     ap.add_argument("--force", action="store_true", help="status가 review·running이 아니어도 돈다")
     ap.add_argument("--repo"), ap.add_argument("--config")
     a = ap.parse_args(argv)
-    kitlib.set_dry(a.dry_run)
+    kitlib.set_dry(a.dry_run or a.plan)
     repo = kitlib.repo_root(a.repo)
     cfg = kitlib.load_config(repo, a.config)
     _, tasks = kitlib.all_tasks(repo, cfg)

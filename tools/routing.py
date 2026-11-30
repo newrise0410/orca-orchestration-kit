@@ -33,13 +33,13 @@ STATE_REL = "orchestration/state"
 EFFORTS = ["low", "medium", "high", "xhigh", "max"]
 CACHE_TTL = 24 * 3600
 
-# 목표별 가중치: under = 능력 부족 벌점(난이도 1 차이당), cost·speed = 소모·느림 벌점, head = 품질 여유 가점(최대 1 차이).
-# 구독제라 cost는 돈이 아니라 한도 소모다. 다시 띄우고 검토하는 비용이 더 크므로 balanced는 여유(head)를 소모보다 무겁게 둔다.
+# 목표별 가중치: under = 능력 부족 벌점(난이도 1 차이당), cost·speed = 소모·느림 벌점, head = 안전 마진 가점(최대 0.5),
+# over = 과잉 스펙 절제 벌점(q − d가 1.5를 넘으면 상위 모델을 아껴 쉬운 일은 할 수 있는 하위 모델에 넘긴다).
 OBJECTIVES = {
-    "quality": {"under": 4.0, "cost": 0.15, "speed": 0.15, "head": 1.5},
-    "balanced": {"under": 3.0, "cost": 0.4, "speed": 0.3, "head": 1.0},
-    "economy": {"under": 2.5, "cost": 1.1, "speed": 0.3, "head": 0.15},
-    "speed": {"under": 2.5, "cost": 0.4, "speed": 1.0, "head": 0.2},
+    "quality": {"under": 4.5, "cost": 0.15, "speed": 0.15, "head": 1.0, "over": 0.0},
+    "balanced": {"under": 3.5, "cost": 0.55, "speed": 0.25, "head": 0.6, "over": 0.30},
+    "economy": {"under": 2.5, "cost": 1.1, "speed": 0.3, "head": 0.15, "over": 0.45},
+    "speed": {"under": 2.5, "cost": 0.4, "speed": 1.0, "head": 0.2, "over": 0.15},
 }
 DIFF_WORDS = {"easy": 2, "쉬움": 2, "normal": 3, "보통": 3, "hard": 4, "어려움": 4, "critical": 5, "very-hard": 5}
 
@@ -592,7 +592,7 @@ def orca_usage(days=7):
 # 창마다 usedPercent·windowMinutes·resetsAt. Claude는 Fable 주간(fableWeekly)을 따로, Antigravity는 모델 묶음(buckets.group)별로 센다.
 # 숫자만 state/quota_cache.json에 5분 캐시한다(계정 이메일 등은 읽지도 남기지도 않는다).
 QUOTA_TTL = 300
-QUOTA_DEFAULT = {"enabled": True, "hard_percent": 98, "session_soft": 70, "pace_margin": 10, "use_it_hours": 24,
+QUOTA_DEFAULT = {"enabled": True, "hard_percent": 98, "session_soft": 70, "pace_margin": 10, "headroom_bonus": 0.9, "use_it_hours": 24,
                  "on_exhausted": "switch", "wait_minutes": 30,   # 한도 정지 워커: switch(다른 구독으로 이어받기) | wait
                  "switch_min_headroom": 30, "switch_need_minutes": 120}  # 넘겨받을 구독: 창마다 이만큼(%) 남고, 지금 속도로 이 시간(분) 안에 다시 차지 않을 것
 
@@ -750,6 +750,7 @@ def quota_effect(m, agents, quota, pol, now=None):
     prov, wins, info = mw
     now = now or time.time()
     adj, why = 0.0, []
+    min_rem, over_pace = None, False
     for name, w in sorted(wins.items()):
         if w["resets"] and w["resets"] <= now:
             continue   # 이미 초기화된 창(캐시가 그 전 값)
@@ -763,16 +764,26 @@ def quota_effect(m, agents, quota, pol, now=None):
             if w["used"] > float(cfg["session_soft"]):
                 adj -= 2 * (w["used"] - float(cfg["session_soft"])) / (100 - float(cfg["session_soft"]))
                 why.append(f"{label} {w['used']:.0f}%")
-        elif w["minutes"] and w["resets"]:
-            left_h = (w["resets"] - now) / 3600
-            elapsed = max(0.0, min(1.0, 1 - left_h * 60 / w["minutes"]))
-            over = w["used"] - 100 * elapsed
-            if over > float(cfg["pace_margin"]):
-                adj -= min(2.0, 0.5 + (over - float(cfg["pace_margin"])) / 20)
-                why.append(f"{label} {w['used']:.0f}% (기간 {100 * elapsed:.0f}% 지남)")
-            elif left_h <= float(cfg["use_it_hours"]) and w["used"] < 60:
-                adj += 0.5
-                why.append(f"{label} {100 - w['used']:.0f}% 남고 {left_h:.0f}시간 뒤 초기화")
+        else:
+            rem = max(0.0, 100.0 - w["used"])
+            min_rem = rem if min_rem is None else min(min_rem, rem)
+            if w["minutes"] and w["resets"]:
+                left_h = (w["resets"] - now) / 3600
+                elapsed = max(0.0, min(1.0, 1 - left_h * 60 / w["minutes"]))
+                over = w["used"] - 100 * elapsed
+                if over > float(cfg["pace_margin"]):
+                    over_pace = True
+                    adj -= min(2.0, 0.5 + (over - float(cfg["pace_margin"])) / 20)
+                    why.append(f"{label} {w['used']:.0f}% (기간 {100 * elapsed:.0f}% 지남)")
+                elif left_h <= float(cfg["use_it_hours"]) and w["used"] < 60:
+                    adj += 0.5
+                    why.append(f"{label} {100 - w['used']:.0f}% 남고 {left_h:.0f}시간 뒤 초기화")
+    hb = float(cfg.get("headroom_bonus") or 0)
+    if hb > 0 and min_rem is not None and not over_pace:   # 페이스 여유가 있는 구독은 남은 주간 비율에 비례해 우선
+        bonus = hb * (min_rem / 100.0)
+        if bonus >= 0.05:
+            adj += bonus
+            why.append(f"주간 여유 {min_rem:.0f}%")
     return None, adj, why
 
 
@@ -1092,12 +1103,17 @@ def score(key, m, c, pol, ctx):
     d = c["difficulty"] + (0.5 if c["critical"] else 0)   # 임계 경로는 여유를 둔다(실패하면 뒤가 다 밀린다)
     why = []
     s = -w["under"] * max(0.0, d - q) - w["cost"] * co - w["speed"] * (5 - sp)
-    s += w["head"] * min(1.0, max(0.0, q - d))
+    s += w["head"] * min(0.5, max(0.0, q - d))
+    over = max(0.0, (q - d) - 1.5)
+    if over > 0 and w.get("over"):
+        s -= w["over"] * over
+        why.append(f"상위 모델 아낌 {q - d:.1f}")
     if d - q > 0:
         why.append(f"능력 부족 {d - q:.1f}")
-    st = set(m.get("strengths") or []) & set(c["tags"])
+    # 보편 태그인 coding은 모든 코딩 모델의 기본 전제라 특화 가점에서 뺀다(특정 구독 상시 가점 방지)
+    st = (set(m.get("strengths") or []) & set(c["tags"])) - {"coding"}
     if st:
-        s += min(1.5, 0.75 * len(st))
+        s += min(1.0, 0.5 * len(st))
         why.append("강점 " + ",".join(sorted(st)))
     for tag in c["tags"]:
         if (rcfg(pol, "prefer") or {}).get(tag) == key:
@@ -1106,12 +1122,12 @@ def score(key, m, c, pol, ctx):
     stats = ctx["learned"].get((key, band(c["difficulty"])))   # dispatch.tsv에 남는 난이도와 같은 대역(임계 경로 +0.5 전)
     if stats and rcfg(pol, "learn", True):
         tot, n = stats
-        rate = (tot + 2) / (n + 3)
-        s += 4 * (rate - 0.67)
+        rate = (tot + 3) / (n + 5)   # 완만한 사전 표본: 초반 2~3건 성공만으로 한 구독이 독점하지 않게
+        s += max(-1.0, min(1.0, 3.0 * (rate - 0.6)))
         why.append(f"실적 {tot:.1f}/{n}")
     run = ctx["running"].get(m.get("agent"), 0)
     if run:
-        s -= 0.4 * run
+        s -= 0.7 * run
         why.append(f"{m.get('agent')} 진행 {run}")
     soft = (rcfg(pol, "daily_soft_tokens") or {}).get(m.get("agent"))
     if soft:

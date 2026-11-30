@@ -51,6 +51,13 @@ def set_dry(on=True):
         os.environ["KIT_DRY"] = "1"
 
 
+def reset_dry():
+    """한 프로세스 안에서 미리 보기 뒤 실제 쓰기를 이어서 부를 때만 명시적으로 해제한다."""
+    global DRY
+    DRY = False
+    os.environ.pop("KIT_DRY", None)
+
+
 class locked:
     """orchestration/state/.<name>.lock 파일 잠금(여러 세션이 dispatch.tsv·tasks.yaml을 동시에 고칠 때). fcntl이 없으면(Windows) 그냥 지나간다."""
 

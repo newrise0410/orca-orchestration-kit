@@ -225,7 +225,7 @@ def cmd_quota(a):
             print(f"- {k:18} " + (f"제외: {ex}" if ex else f"{adj:+.2f} ({', '.join(why)})"))
     cf = routing.quota_cfg(pol)
     print(f"(기준: {cf['hard_percent']}% 이상 제외 · 세션 {cf['session_soft']}% 넘으면 벌점 · 주간은 기간 대비 {cf['pace_margin']}%p 넘게 앞서면 벌점,"
-          f" {cf['use_it_hours']}시간 안에 초기화되는데 40% 넘게 남으면 가점 — models.yaml routing.quota)")
+          f" 여유 있으면 남은 비율×{cf.get('headroom_bonus', 0)} 가점, {cf['use_it_hours']}시간 안에 초기화되는데 40% 넘게 남으면 +0.5 — models.yaml routing.quota)")
     return 0
 
 

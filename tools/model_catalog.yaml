@@ -84,7 +84,7 @@ models:
     bench_name: 'GPT-{v} Sol'
     quality: 4
     speed: 3
-    cost: 2
+    cost: 2.5
     efforts: [low, medium, high, xhigh, max]
     strengths: [coding, refactor, debug, test, review]
   codex-terra:
@@ -152,7 +152,7 @@ models:
     bench_name: 'Grok {v}'
     quality: 4
     speed: 3
-    cost: 2
+    cost: 1.5
     efforts: [low, medium, high]
     strengths: [coding, research]
   # grok-4.7-build-fast는 넣지 않는다(effort를 받지 않는 빠른 판). 쓰려면 models.yaml models:에 직접 추가

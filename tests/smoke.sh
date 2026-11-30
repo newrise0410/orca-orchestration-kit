@@ -244,7 +244,7 @@ cat >> orchestration/tasks.yaml <<'YAML'
   status: todo
 YAML
 o=$($M route X-DOC 2>&1)
-check "설치 기본값: 구현 워커는 후보 묶음(opus·sol·terra·neon·grok) 안에서 effort medium부터(그 아래로는 안 감) · 묶음 밖은 제외 사유" bash -c 'grep -q "^    work: medium" orchestration/models.yaml && grep -Eq "^\[X-DOC\] (claude-opus|codex-sol|codex-terra|agy-gemini-neon|grok) " <<<"$0" && ! grep -Eq "^\[X-DOC\] .*(· (low|minimal)|-(low|minimal))" <<<"$0" && grep -q "routing.pool.work 밖" <<<"$0"' "$o"
+check "설치 기본값: 구현 워커는 후보 묶음(opus·sonnet·sol·terra·carbon·neon·grok) 안에서 effort medium부터(그 아래로는 안 감) · 묶음 밖은 제외 사유" bash -c 'grep -q "^    work: medium" orchestration/models.yaml && grep -Eq "^\[X-DOC\] (claude-opus|claude-sonnet|codex-sol|codex-terra|agy-gemini-carbon|agy-gemini-neon|grok) " <<<"$0" && ! grep -Eq "^\[X-DOC\] .*(· (low|minimal)|-(low|minimal))" <<<"$0" && grep -q "routing.pool.work 밖" <<<"$0"' "$o"
 python3 - <<'PY'   # 아래 라우팅 시험은 제한 없는 후보로 본다
 import re
 p = "orchestration/models.yaml"; s = open(p, encoding="utf-8").read()
@@ -372,7 +372,7 @@ PY
 printf '#!/bin/sh\nexec python3 %s "$@"\n' "$W/fake-orca-quota.py" > "$W/fake-orca-q"; chmod +x "$W/fake-orca-q"
 rm -f orchestration/state/quota_cache.json
 o=$(ORCA_CLI_COMMAND="$W/fake-orca-q" $M quota 2>&1)
-check "quota: 소진 제외(초기화 시각·다른 계정 힌트) · 묶음·Fable 주간 · 세션 벌점 · 곧 초기화 가점" bash -c 'grep -q "codex-sol .*제외: codex 세션 한도 100% 소진 (.* 초기화) · 다른 codex 계정은 여유" <<<"$0" && grep -q "claude-fable .*제외: claude Fable 주간" <<<"$0" && ! grep -q "claude-opus .*제외" <<<"$0" && grep -q "agy-gemini-neon .*-" <<<"$0" && ! grep -q "agy-claude-opus" <<<"$0" && grep -q "grok .*+0.50 (주간 90% 남고" <<<"$0"' "$o"
+check "quota: 소진 제외(초기화 시각·다른 계정 힌트) · 묶음·Fable 주간 · 세션 벌점 · 곧 초기화+주간 여유 가점" bash -c 'grep -q "codex-sol .*제외: codex 세션 한도 100% 소진 (.* 초기화) · 다른 codex 계정은 여유" <<<"$0" && grep -q "claude-fable .*제외: claude Fable 주간" <<<"$0" && ! grep -q "claude-opus .*제외" <<<"$0" && grep -q "agy-gemini-neon .*-" <<<"$0" && ! grep -q "agy-claude-opus" <<<"$0" && grep -q "grok .*+1.31 (주간 90% 남고.*주간 여유 90%" <<<"$0"' "$o"
 check "quota 캐시: 숫자만(계정 이메일 없음)" bash -c 'test -f orchestration/state/quota_cache.json && ! grep -q "@" orchestration/state/quota_cache.json'
 python3 $T/dashboard/build.py --out $W/dash-q.html >/dev/null 2>&1
 check "대시보드: 구독 칩에 잔여 한도(캐시) · 소진 구독은 쿨다운 칩" bash -c 'grep -q "Grok <b>0/2</b> <span class=\"muted small\">주 10%" $0 && grep -q "Codex <span class=\"small\">한도 소진 · " $0' "$W/dash-q.html"
@@ -2382,6 +2382,78 @@ check "store: 줄바꿈·탭이 든 칸이 TSV 줄을 찢지 않는다 · 이력
 check "drive: 런타임 상태 목록에 kit.db·-wal·-shm이 있다(.gitignore가 옛 판이어도 DB를 커밋하지 않는다)" python3 -c "
 import sys; sys.path.insert(0, '$T'); import drive
 assert all(f'orchestration/state/kit.db{s}' in drive.RUNTIME_STATE for s in ('', '-wal', '-shm'))"
+
+# v0.18.3: 적정 배치(right-sizing)·주간 여유 가점·저장소 경계 보강(kv_get 깨진 JSON 보호·export tasks_dup 초기화·dispatch 헤더 건너뜀·gate --plan 무잠금)
+r83=$(python3 - "$T" <<'PY'
+import json, subprocess, sys, tempfile, time
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import kitlib, routing, store
+
+repo = kitlib.repo_root(None); cfg = kitlib.load_config(repo)
+cat, _ = routing.load(repo)
+cat = routing.apply_bench(cat)
+pol = {"routing": {"enabled": True, "objective": "balanced", "agents": ["claude", "codex", "antigravity", "grok"],
+                   "pool": {"work": ["claude-opus", "claude-sonnet", "codex-sol", "codex-terra", "agy-gemini-carbon", "agy-gemini-neon", "grok"]},
+                   "quota": {"enabled": True, "headroom_bonus": 0.9}}}
+# 1) 적정 배치 + 주간 여유 가점: 쉬운 작업(d=2)은 여유 있는 하위 모델(grok)로, 최상 작업(d=5)은 상위 모델(opus/sonnet)로
+now = time.time()
+q_today = {
+    "claude": {"status": "ok", "windows": {"weekly": {"used": 3.0, "minutes": 10080, "resets": now + 5 * 86400},
+                                           "fableWeekly": {"used": 5.0, "minutes": 10080, "resets": now + 5 * 86400}}},
+    "codex": {"status": "ok", "windows": {"weekly": {"used": 37.0, "minutes": 10080, "resets": now + 4 * 86400}}},
+    "antigravity": {"status": "ok", "windows": {}, "groups": {"Gemini Models": {"weekly": {"used": 85.0, "minutes": 10080, "resets": now + 3 * 86400}}}},
+    "grok": {"status": "ok", "windows": {"weekly": {"used": 0.0, "minutes": 10080, "resets": now + 3 * 86400}}},
+}
+# 다중 주간 창(fableWeekly + weekly)은 여유 가점을 두 번 더하지 않는다
+_, adj_fable, why_fable = routing.quota_effect(cat["models"]["claude-fable"], cat["agents"], q_today, pol, now=now)
+assert 0.80 <= adj_fable <= 0.90 and any("주간 여유 95%" in w for w in why_fable), (adj_fable, why_fable)
+disc = {a: {"bin": "/bin/true", "models": [m["model"] for m in cat["models"].values() if m["agent"] == a]} for a in ("claude", "codex", "antigravity", "grok")}
+t_easy = {"T-E": {"id": "T-E", "title": "단순 유틸 구현", "layer": "L2", "write_scope": ["src/u.py"], "acceptance": "함수 구현과 단위 테스트", "deps": []}}
+t_hard = {"T-H": {"id": "T-H", "title": "분산 트랜잭션 프로토콜 아키텍처 통합 구현", "layer": "L2", "write_scope": ["src/a.py", "src/b.py", "contracts/c.py"],
+                  "acceptance": "동시성·경합·보안 계약 검증 및 성능 최적화 통합", "deps": ["D1", "D2", "D3"], "perf": True}}
+with tempfile.TemporaryDirectory() as rtmp:   # 앞 시험의 쿨다운·실적 없이 순수 라우팅 점수만 본다
+    d_easy = routing.route(Path(rtmp), cfg, "T-E", t_easy, "new", live_dids=set(), catalog=cat, pol=pol, disc=disc, quota=q_today, jev_net=False)
+    d_hard = routing.route(Path(rtmp), cfg, "T-H", t_hard, "new", live_dids=set(), catalog=cat, pol=pol, disc=disc, quota=q_today, jev_net=False)
+assert d_easy["key"] == "grok", d_easy
+assert d_hard["key"] in ("claude-opus", "claude-sonnet"), d_hard
+# coding 태그는 특화 가점에 들어가지 않는다
+c_code = {"difficulty": 3.0, "tags": ["coding"], "critical": False, "reasons": []}
+ctx0 = {"objective": "balanced", "learned": {}, "running": {}, "usage": {}, "failed": set(), "avoid_agents": [], "avoid_keys": []}
+_, why_code = routing.score("codex-sol", cat["models"]["codex-sol"], c_code, pol, ctx0)
+assert not any("강점" in w for w in why_code), why_code
+print("ROUTE83-OK")
+
+# 2) kv_get: 깨진 JSON 파일은 DB의 기존 상태를 지우지 않는다
+store.kv_set(repo, "drive", {"active": "ctx_keep", "n": 7})
+dp = Path(repo) / "orchestration" / "state" / "drive.json"
+dp.write_text('{"active": "ctx_keep",}', encoding="utf-8")
+got = store.kv_get(repo, "drive", {})
+assert got.get("active") == "ctx_keep" and got.get("n") == 7, got
+store.kv_set(repo, "drive", {"active": None, "n": 7})
+
+# 3) _parse_dispatch: 헤더 줄은 행으로 세지 않는다 · export는 tasks_dup을 비운다
+assert store._parse_dispatch("task_id\torca_task\tdispatch\tworktree\tstarted") is None
+tp = kitlib.tasks_path(repo, cfg)
+c = store.conn(repo)
+store._set_meta(c, "tasks_dup", "X-DUP")
+store.export(repo, cfg)
+assert store._meta(c, "tasks_dup") == "", store._meta(c, "tasks_dup")
+print("STORE83-OK")
+
+# 4) gate.py --plan 은 들여올 것이 있어도 잠금 파일을 만들지 않는다
+with open(tp, "a", encoding="utf-8") as fh:
+    fh.write("# plan 무잠금 확인\n")
+lk = Path(repo) / "orchestration" / "state" / ".state.lock"
+lk.unlink(missing_ok=True)
+r = subprocess.run([sys.executable, str(Path(sys.argv[1]) / "gate.py"), "--plan", "--repo", str(repo)], capture_output=True, text=True)
+assert r.returncode == 0 and not lk.exists(), (r.returncode, lk.exists(), r.stderr)
+print("PLANLOCK-OK")
+PY
+)
+check "v0.18.3 라우팅: 쉬운 일은 여유 하위 모델(grok)·최상 난이도는 상위 모델(claude)·다중 창 여유 가점 단일 적용·coding 편향 제거" grep -q ROUTE83-OK <<<"$r83"
+check "v0.18.3 저장소: 깨진 drive.json이 DB 상태를 지우지 않음 · export가 tasks_dup을 초기화 · dispatch 헤더 행 제외" grep -q STORE83-OK <<<"$r83"
+check "v0.18.3 gate --plan: 들여올 것이 있어도 잠금 파일을 만들지 않는다" grep -q PLANLOCK-OK <<<"$r83"
 
 # v0.16 시험 뒤 원상 복구 (뒤 대시보드 시험이 이전 상태를 그대로 쓰게)
 cp "$W/v16-bak/kit.yaml" orchestration/kit.yaml
