@@ -1,0 +1,1713 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>AI 여러 명을 한 팀으로 움직이는 법 — orca-orchestration-kit 심층 학습서 (중학생용)</title>
+<style>
+  :root {
+    --bg: #faf8f3;
+    --surface: #ffffff;
+    --surface-2: #f2eee4;
+    --ink: #181c22;
+    --ink-2: #47505e;
+    --ink-3: #6c7686;
+    --line: #dfd9cb;
+    --line-strong: #c8bfa9;
+    --blue: #1d4ed8;
+    --blue-soft: #e8effd;
+    --amber: #b45309;
+    --amber-soft: #fef3c7;
+    --green: #15803d;
+    --green-soft: #dcfce7;
+    --red: #b91c1c;
+    --red-soft: #fee2e2;
+    --teal: #0f766e;
+    --teal-soft: #ccfbf1;
+    --mono: "JetBrains Mono", "D2Coding", "SFMono-Regular", Consolas, monospace;
+    --sans: "Pretendard", "SUIT", "Noto Sans KR", "Apple SD Gothic Neo", "Malgun Gothic", sans-serif;
+    --radius: 12px;
+    --shadow: 0 2px 10px rgba(24, 28, 34, 0.05);
+  }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--ink);
+    font-family: var(--sans);
+    font-size: 16px;
+    line-height: 1.72;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  /* Reading progress bar */
+  .progress-bar {
+    position: fixed;
+    top: 0; left: 0;
+    height: 4px;
+    width: 0%;
+    background: linear-gradient(90deg, var(--blue), var(--teal));
+    z-index: 100;
+    transition: width 0.1s linear;
+  }
+
+  /* Layout */
+  .shell {
+    max-width: 1200px;
+    margin: 0 auto;
+    display: grid;
+    grid-template-columns: 248px minmax(0, 1fr);
+    gap: 32px;
+    padding: 28px 24px 80px;
+  }
+
+  /* Sidebar TOC */
+  .toc {
+    position: sticky;
+    top: 24px;
+    align-self: start;
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    padding: 18px 16px;
+    box-shadow: var(--shadow);
+  }
+  .toc-title {
+    font-size: 12px;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--ink-3);
+    margin: 0 0 12px;
+    padding-bottom: 10px;
+    border-bottom: 1px solid var(--line);
+  }
+  .toc a {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    padding: 6px 8px;
+    margin: 2px 0;
+    border-radius: 7px;
+    text-decoration: none;
+    color: var(--ink-2);
+    font-size: 13.5px;
+    line-height: 1.4;
+    transition: background 0.15s, color 0.15s;
+  }
+  .toc a:hover { background: var(--surface-2); color: var(--ink); }
+  .toc a.active { background: var(--blue-soft); color: var(--blue); font-weight: 700; }
+  .toc .num {
+    font-family: var(--mono);
+    font-size: 11px;
+    color: var(--ink-3);
+    min-width: 22px;
+  }
+  .toc a.active .num { color: var(--blue); }
+  .toc-meta {
+    margin-top: 14px;
+    padding-top: 12px;
+    border-top: 1px dashed var(--line);
+    font-size: 12px;
+    color: var(--ink-3);
+  }
+
+  /* Hero */
+  .hero {
+    background-color: var(--surface);
+    background-image:
+      linear-gradient(to right, rgba(29, 78, 216, 0.045) 1px, transparent 1px),
+      linear-gradient(to bottom, rgba(29, 78, 216, 0.045) 1px, transparent 1px);
+    background-size: 24px 24px;
+    border: 1px solid var(--line-strong);
+    border-radius: 16px;
+    padding: 36px 36px 32px;
+    box-shadow: var(--shadow);
+    margin-bottom: 28px;
+  }
+  .eyebrow {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    font-family: var(--mono);
+    font-size: 12px;
+    font-weight: 700;
+    color: var(--blue);
+    background: var(--blue-soft);
+    padding: 4px 10px;
+    border-radius: 999px;
+    margin-bottom: 14px;
+  }
+  .hero h1 {
+    margin: 0 0 12px;
+    font-size: clamp(26px, 3.6vw, 38px);
+    line-height: 1.22;
+    letter-spacing: -0.025em;
+    color: var(--ink);
+  }
+  .hero p.lead {
+    margin: 0 0 22px;
+    font-size: 17px;
+    color: var(--ink-2);
+    max-width: 66ch;
+  }
+  .hero-stats {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 12px;
+  }
+  .stat {
+    background: rgba(255, 255, 255, 0.92);
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    padding: 12px 14px;
+  }
+  .stat .k { font-size: 12px; color: var(--ink-3); font-weight: 600; }
+  .stat .v { font-family: var(--mono); font-size: 20px; font-weight: 800; color: var(--ink); margin-top: 2px; }
+  .stat .s { font-size: 11.5px; color: var(--ink-2); margin-top: 2px; }
+
+  /* Chapters */
+  section.chapter {
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: 16px;
+    padding: 32px 34px;
+    margin-bottom: 26px;
+    box-shadow: var(--shadow);
+    scroll-margin-top: 20px;
+  }
+  .ch-head {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    margin-bottom: 10px;
+  }
+  .ch-badge {
+    font-family: var(--mono);
+    font-size: 12px;
+    font-weight: 800;
+    color: var(--surface);
+    background: var(--ink);
+    padding: 4px 10px;
+    border-radius: 6px;
+    letter-spacing: 0.04em;
+  }
+  .ch-tag {
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--teal);
+    background: var(--teal-soft);
+    padding: 3px 10px;
+    border-radius: 999px;
+  }
+  section.chapter h2 {
+    margin: 4px 0 14px;
+    font-size: 24px;
+    line-height: 1.3;
+    letter-spacing: -0.02em;
+  }
+  section.chapter h3 {
+    margin: 24px 0 10px;
+    font-size: 17.5px;
+    color: var(--ink);
+    border-left: 3px solid var(--blue);
+    padding-left: 10px;
+  }
+  p { margin: 0 0 14px; }
+  ul, ol { margin: 0 0 16px; padding-left: 22px; }
+  li { margin-bottom: 6px; }
+
+  /* Callout boxes */
+  .callout {
+    border-radius: 10px;
+    padding: 16px 18px;
+    margin: 18px 0;
+    border: 1px solid var(--line);
+  }
+  .callout.analogy { background: var(--amber-soft); border-color: #f3d285; }
+  .callout.core { background: var(--blue-soft); border-color: #bfd3fb; }
+  .callout.warn { background: var(--red-soft); border-color: #f5bcbc; }
+  .callout.ok { background: var(--green-soft); border-color: #a9e5bc; }
+  .callout-title {
+    font-weight: 800;
+    font-size: 14px;
+    margin-bottom: 6px;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .callout.analogy .callout-title { color: var(--amber); }
+  .callout.core .callout-title { color: var(--blue); }
+  .callout.warn .callout-title { color: var(--red); }
+  .callout.ok .callout-title { color: var(--green); }
+  .callout p:last-child, .callout ul:last-child { margin-bottom: 0; }
+
+  /* Code blocks */
+  code {
+    font-family: var(--mono);
+    font-size: 0.88em;
+    background: var(--surface-2);
+    padding: 2px 6px;
+    border-radius: 5px;
+    color: #0f3d7a;
+  }
+  pre {
+    background: #1b212c;
+    color: #e6edf5;
+    padding: 16px 18px;
+    border-radius: 10px;
+    overflow-x: auto;
+    font-family: var(--mono);
+    font-size: 13px;
+    line-height: 1.6;
+    margin: 14px 0 18px;
+  }
+  pre code { background: none; padding: 0; color: inherit; font-size: inherit; }
+  .c-com { color: #8b9bb4; }
+  .c-key { color: #93c5fd; font-weight: 600; }
+  .c-str { color: #86efac; }
+  .c-num { color: #fcd34d; }
+
+  /* Tables */
+  .table-wrap { overflow-x: auto; margin: 14px 0 18px; }
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 14px;
+  }
+  th, td {
+    text-align: left;
+    padding: 10px 12px;
+    border-bottom: 1px solid var(--line);
+    vertical-align: top;
+  }
+  th {
+    background: var(--surface-2);
+    font-weight: 700;
+    color: var(--ink);
+    font-size: 13px;
+  }
+  tr:last-child td { border-bottom: none; }
+
+  /* Grids & Cards */
+  .grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; margin: 16px 0; }
+  .grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; margin: 16px 0; }
+  .card {
+    background: var(--bg);
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    padding: 16px;
+  }
+  .card h4 { margin: 0 0 8px; font-size: 15px; color: var(--ink); }
+  .card p { font-size: 14px; color: var(--ink-2); margin-bottom: 8px; }
+  .card p:last-child { margin-bottom: 0; }
+  .pill {
+    display: inline-block;
+    font-family: var(--mono);
+    font-size: 11px;
+    font-weight: 700;
+    padding: 2px 8px;
+    border-radius: 999px;
+    margin-bottom: 8px;
+  }
+  .pill.blue { background: var(--blue-soft); color: var(--blue); }
+  .pill.amber { background: var(--amber-soft); color: var(--amber); }
+  .pill.green { background: var(--green-soft); color: var(--green); }
+  .pill.red { background: var(--red-soft); color: var(--red); }
+  .pill.teal { background: var(--teal-soft); color: var(--teal); }
+
+  /* Interactive Labs */
+  .lab {
+    background: #f5f2ea;
+    border: 1.5px solid var(--line-strong);
+    border-radius: 12px;
+    padding: 20px 22px;
+    margin: 20px 0;
+  }
+  .lab-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-bottom: 14px;
+    padding-bottom: 10px;
+    border-bottom: 1px dashed var(--line-strong);
+  }
+  .lab-title {
+    font-weight: 800;
+    font-size: 15.5px;
+    color: var(--ink);
+  }
+  .lab-badge {
+    font-family: var(--mono);
+    font-size: 11px;
+    font-weight: 700;
+    color: var(--blue);
+    background: var(--surface);
+    border: 1px solid #bfd3fb;
+    padding: 3px 9px;
+    border-radius: 999px;
+  }
+  .control-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 14px;
+    margin-bottom: 12px;
+  }
+  .control-group {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 150px;
+    flex: 1;
+  }
+  .control-group label {
+    font-size: 12.5px;
+    font-weight: 700;
+    color: var(--ink-2);
+    display: flex;
+    justify-content: space-between;
+  }
+  input[type="range"] {
+    width: 100%;
+    accent-color: var(--blue);
+    cursor: pointer;
+  }
+  .btn {
+    font-family: var(--sans);
+    font-size: 13px;
+    font-weight: 700;
+    padding: 7px 14px;
+    border-radius: 8px;
+    border: 1px solid var(--line-strong);
+    background: var(--surface);
+    color: var(--ink);
+    cursor: pointer;
+    transition: all 0.15s;
+  }
+  .btn:hover { background: var(--surface-2); }
+  .btn.primary { background: var(--blue); color: #fff; border-color: var(--blue); }
+  .btn.primary:hover { background: #1e40af; }
+  .btn.active { background: var(--blue-soft); color: var(--blue); border-color: var(--blue); }
+
+  /* Bar visualizers */
+  .bar-row {
+    display: grid;
+    grid-template-columns: 150px 1fr 90px;
+    align-items: center;
+    gap: 10px;
+    margin: 8px 0;
+    font-size: 13.5px;
+  }
+  .bar-track {
+    background: #e7e2d5;
+    border-radius: 999px;
+    height: 14px;
+    overflow: hidden;
+  }
+  .bar-fill {
+    height: 100%;
+    border-radius: 999px;
+    transition: width 0.25s ease;
+  }
+  .bar-fill.single { background: var(--red); }
+  .bar-fill.orch { background: var(--blue); }
+  .bar-fill.green { background: var(--green); }
+
+  /* DAG interactive nodes */
+  .dag-board {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 10px;
+    margin: 14px 0;
+  }
+  .dag-col-title {
+    font-family: var(--mono);
+    font-size: 11.5px;
+    font-weight: 700;
+    color: var(--ink-3);
+    text-align: center;
+    margin-bottom: 8px;
+  }
+  .dag-node {
+    width: 100%;
+    text-align: left;
+    padding: 10px 11px;
+    border-radius: 9px;
+    border: 1.5px solid var(--line-strong);
+    background: var(--surface);
+    margin-bottom: 8px;
+    cursor: pointer;
+    transition: transform 0.12s, border-color 0.15s, background 0.15s;
+    font-family: var(--sans);
+  }
+  .dag-node:hover:not(:disabled) { transform: translateY(-1px); }
+  .dag-node.locked { background: #efece4; color: var(--ink-3); border-style: dashed; cursor: not-allowed; opacity: 0.78; }
+  .dag-node.ready { border-color: var(--blue); background: var(--blue-soft); }
+  .dag-node.done { border-color: var(--green); background: var(--green-soft); }
+  .dag-node .nid { font-family: var(--mono); font-size: 12px; font-weight: 800; }
+  .dag-node .ntitle { font-size: 12.5px; font-weight: 600; margin-top: 2px; color: var(--ink); }
+  .dag-node .ndeps { font-size: 11px; color: var(--ink-2); margin-top: 4px; }
+
+  /* Routing score board */
+  .route-winner {
+    background: var(--surface);
+    border: 2px solid var(--blue);
+    border-radius: 10px;
+    padding: 14px 16px;
+    margin: 12px 0;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+  }
+  .route-list {
+    display: grid;
+    gap: 6px;
+    margin-top: 10px;
+  }
+  .route-item {
+    display: grid;
+    grid-template-columns: 155px 72px 1fr;
+    gap: 10px;
+    align-items: center;
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    padding: 8px 12px;
+    font-size: 13px;
+  }
+  .route-item.top { border-color: var(--blue); background: var(--blue-soft); font-weight: 700; }
+  .route-score { font-family: var(--mono); font-weight: 800; text-align: right; }
+  .route-why { color: var(--ink-2); font-size: 12.5px; }
+
+  /* SVG Diagram wrapper */
+  .diagram {
+    background: var(--bg);
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    padding: 14px;
+    margin: 16px 0;
+    overflow-x: auto;
+  }
+  .diagram svg { display: block; margin: 0 auto; max-width: 100%; height: auto; }
+
+  /* Case files accordion */
+  details.case {
+    background: var(--bg);
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    padding: 12px 16px;
+    margin-bottom: 10px;
+  }
+  details.case[open] { background: var(--surface); border-color: var(--line-strong); }
+  details.case summary {
+    cursor: pointer;
+    font-weight: 700;
+    font-size: 15px;
+    list-style: none;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+  }
+  details.case summary::-webkit-details-marker { display: none; }
+  details.case summary::after {
+    content: "펼쳐보기";
+    font-family: var(--mono);
+    font-size: 11px;
+    color: var(--blue);
+    background: var(--blue-soft);
+    padding: 2px 8px;
+    border-radius: 999px;
+    flex-shrink: 0;
+  }
+  details.case[open] summary::after { content: "접기"; }
+  .case-body {
+    margin-top: 12px;
+    padding-top: 12px;
+    border-top: 1px dashed var(--line);
+    font-size: 14.5px;
+  }
+
+  /* Timeline */
+  .timeline {
+    position: relative;
+    padding-left: 24px;
+    margin: 16px 0;
+  }
+  .timeline::before {
+    content: "";
+    position: absolute;
+    left: 7px; top: 6px; bottom: 6px;
+    width: 2px;
+    background: var(--line-strong);
+  }
+  .tl-item {
+    position: relative;
+    margin-bottom: 16px;
+    padding-left: 10px;
+  }
+  .tl-item::before {
+    content: "";
+    position: absolute;
+    left: -21px; top: 7px;
+    width: 10px; height: 10px;
+    border-radius: 50%;
+    background: var(--blue);
+    border: 2px solid var(--surface);
+    box-shadow: 0 0 0 2px var(--blue);
+  }
+  .tl-ver { font-family: var(--mono); font-weight: 800; font-size: 13px; color: var(--blue); }
+  .tl-desc { font-size: 14.5px; color: var(--ink-2); margin-top: 2px; }
+
+  /* Quiz */
+  .quiz-q {
+    background: var(--bg);
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    padding: 16px 18px;
+    margin-bottom: 14px;
+  }
+  .quiz-q h4 { margin: 0 0 10px; font-size: 15.5px; }
+  .quiz-opts { display: grid; gap: 7px; }
+  .quiz-opt {
+    text-align: left;
+    padding: 10px 12px;
+    border-radius: 8px;
+    border: 1px solid var(--line-strong);
+    background: var(--surface);
+    cursor: pointer;
+    font-family: var(--sans);
+    font-size: 14px;
+    color: var(--ink);
+    transition: background 0.15s, border-color 0.15s;
+  }
+  .quiz-opt:hover { background: var(--surface-2); }
+  .quiz-opt.correct { background: var(--green-soft); border-color: var(--green); color: #0f5132; font-weight: 700; }
+  .quiz-opt.wrong { background: var(--red-soft); border-color: var(--red); color: #842029; }
+  .quiz-exp {
+    margin-top: 10px;
+    padding: 10px 12px;
+    border-radius: 8px;
+    font-size: 13.5px;
+    background: var(--surface);
+    border-left: 3px solid var(--blue);
+    display: none;
+  }
+  .quiz-exp.show { display: block; }
+  .score-box {
+    background: var(--ink);
+    color: #fff;
+    border-radius: 12px;
+    padding: 20px 24px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 14px;
+    margin-top: 16px;
+  }
+  .score-box .big { font-family: var(--mono); font-size: 28px; font-weight: 800; color: #93c5fd; }
+
+  footer {
+    text-align: center;
+    font-size: 13px;
+    color: var(--ink-3);
+    margin-top: 32px;
+    padding-top: 18px;
+    border-top: 1px solid var(--line);
+  }
+
+  @media (max-width: 920px) {
+    .shell { grid-template-columns: 1fr; padding: 16px 14px 60px; }
+    .toc { position: static; }
+    .hero-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .grid-2, .grid-3, .dag-board { grid-template-columns: 1fr; }
+    section.chapter { padding: 22px 18px; }
+    .bar-row { grid-template-columns: 110px 1fr 76px; }
+    .route-item { grid-template-columns: 130px 62px 1fr; }
+  }
+</style>
+</head>
+<body>
+<div class="progress-bar" id="progressBar"></div>
+
+<div class="shell">
+  <!-- Sticky Table of Contents -->
+  <aside class="toc" aria-label="목차">
+    <div class="toc-title">학습 목차 · v0.18.5</div>
+    <a href="#ch0"><span class="num">00</span>왜 AI 1명으론 부족할까?</a>
+    <a href="#ch1"><span class="num">01</span>3계층 팀과 토큰 0원 루프</a>
+    <a href="#ch2"><span class="num">02</span>작업 지도(DAG)와 워크트리</a>
+    <a href="#ch3"><span class="num">03</span>AI 반 배정: 자동 라우팅</a>
+    <a href="#ch4"><span class="num">04</span>품질 4중 안전망과 병합 관문</a>
+    <a href="#ch5"><span class="num">05</span>메모장 → SQLite DB 전환</a>
+    <a href="#ch6"><span class="num">06</span>현장 사건 파일 5선 (장애 복구)</a>
+    <a href="#ch7"><span class="num">07</span>버전 진화 &amp; 실력 점검 퀴즈</a>
+    <div class="toc-meta">
+      대상: 중학생 (기초 코딩 관심자)<br>
+      실습: 시뮬레이터 3종 + 퀴즈 6문항<br>
+      기준 코드: <code>v0.18.5</code> (시험 309건)
+    </div>
+  </aside>
+
+  <!-- Main Content -->
+  <main>
+    <!-- Hero -->
+    <header class="hero">
+      <div class="eyebrow">ORCA-ORCHESTRATION-KIT · 중학생용 심층 교과서</div>
+      <h1>AI 여러 명을 한 팀으로<br>움직이게 만드는 소프트웨어 공학</h1>
+      <p class="lead">
+        요즘 AI 한 명에게 코드를 짜 달라고 하면 꽤 잘 만듭니다. 그런데 큰 프로그램을 만들다 보면
+        AI가 앞 내용을 까먹고, 파일을 망가뜨리고, 사용 한도에 걸려 멈춥니다.
+        <strong>orca-orchestration-kit</strong>은 이 문제를 풀기 위해 만든
+        <em>"멀티 AI 지휘 시스템(오케스트레이션 하네스)"</em>입니다.
+        직접 시뮬레이터를 눌러 보며 진짜 개발자들이 설계한 7가지 핵심 원리를 배워 봅시다.
+      </p>
+      <div class="hero-stats">
+        <div class="stat">
+          <div class="k">최신 버전</div>
+          <div class="v">v0.18.5</div>
+          <div class="s">52번의 개선으로 진화</div>
+        </div>
+        <div class="stat">
+          <div class="k">자동 회귀 시험</div>
+          <div class="v">309개</div>
+          <div class="s">버그 재발 방지 안전장치</div>
+        </div>
+        <div class="stat">
+          <div class="k">평시 조율 토큰</div>
+          <div class="v">0</div>
+          <div class="s">규칙은 파이썬이 담당</div>
+        </div>
+        <div class="stat">
+          <div class="k">실측 문맥 절감</div>
+          <div class="v">2.71×</div>
+          <div class="s">177.5k → 최대 65.4k</div>
+        </div>
+      </div>
+    </header>
+
+    <!-- CHAPTER 0 -->
+    <section class="chapter" id="ch0">
+      <div class="ch-head">
+        <span class="ch-badge">PROLOGUE</span>
+        <span class="ch-tag">핵심 문제의식</span>
+      </div>
+      <h2>0장. 왜 똑똑한 AI 한 명에게 다 시키면 안 될까?</h2>
+      <p>
+        가장 똑똑한 AI 모델 1개에게 "쇼핑몰 서버부터 결제, 알림, 화면까지 전부 만들어 줘!"라고 한 번에 시키면 어떻게 될까요?
+        처음 2~3개 기능은 아주 잘 만듭니다. 하지만 작업이 10개, 20개로 늘어나면 세 가지 큰 벽에 부딪힙니다.
+      </p>
+
+      <div class="grid-3">
+        <div class="card">
+          <span class="pill red">문제 1 · 기억 폭발</span>
+          <h4>문맥 부패 (Context Rot)</h4>
+          <p>AI는 대답할 때마다 <strong>지금까지 대화한 모든 내용</strong>을 매번 처음부터 다시 읽습니다. 대화가 길어질수록 읽는 양이 눈덩이처럼 불어나고, 앞부분의 중요한 약속을 놓치기 시작합니다.</p>
+        </div>
+        <div class="card">
+          <span class="pill amber">문제 2 · 줄 서기 병목</span>
+          <h4>직렬 실행의 느림</h4>
+          <p>혼자서는 한 번에 하나씩만 할 수 있습니다. 서로 관계없는 기능 4개도 순서대로 기다려야 하니, 작업 수 <code>N</code>에 비례해 시간이 끝없이 늘어납니다.</p>
+        </div>
+        <div class="card">
+          <span class="pill blue">문제 3 · 단일 구독 한도</span>
+          <h4>한 번 막히면 올스톱</h4>
+          <p>AI 구독(Claude, Codex 등)에는 5시간·주간 사용 한도가 있습니다. 가장 비싼 모델 1개만 계속 쓰면 한도가 금방 바닥나고, 오류 창 하나에 전체 프로젝트가 멈춥니다.</p>
+        </div>
+      </div>
+
+      <div class="callout analogy">
+        <div class="callout-title">쉬운 비유: 시험 전날 노트 1권 vs 과목별 노트 10권</div>
+        <p>
+          국어·영어·수학·과학 필기를 <strong>연습장 1권에 뒤죽박죽</strong> 적어 놓으면(단일 세션), 시험 문제를 풀 때마다 200쪽을 전부 뒤져야 합니다.
+          반면 <strong>과목마다 얇은 공책 1권씩</strong> 나누고(1 작업 = 1 AI 세션), 목차표로 정리하면(오케스트레이션) 각 AI는 자기 과목 20쪽만 또렷하게 보고 훨씬 정확하고 빠르게 일할 수 있습니다.
+        </p>
+      </div>
+
+      <h3>실제 대결 성적표 (EventLedger 10개 작업 · 숨은 50문항 채점)</h3>
+      <p>
+        이 키트를 만든 뒤, <strong>최고급 모델 1명(Claude Opus 단독)</strong>과 <strong>키트(v0.18.2, 여러 AI 병렬)</strong>에게
+        글자 하나까지 똑같은 10개 과제를 주고 에이전트에게 숨겨 둔 50문항 시험을 치렀습니다.
+      </p>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>비교 항목</th>
+              <th>단독 최고 모델 1명 (Arm A)</th>
+              <th>오케스트레이션 키트 v0.18.2 (Arm B)</th>
+              <th>배울 점</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>숨은 50문항 점수</strong></td>
+              <td>50 / 50 (100%)</td>
+              <td><strong>50 / 50 (100%)</strong></td>
+              <td>비싼 Opus 없이 중저가 모델 조합으로 만점!</td>
+            </tr>
+            <tr>
+              <td><strong>총 걸린 시간</strong></td>
+              <td>13.45분</td>
+              <td><strong>11.48분 (1.17배 빠름)</strong></td>
+              <td>4명이 동시에 일해 병합 시험까지 더 빨리 끝냄</td>
+            </tr>
+            <tr>
+              <td><strong>한 번에 읽는 최대 문맥</strong></td>
+              <td>177,500 토큰 (2배 팽창)</td>
+              <td><strong>65,400 토큰 (2.71배 작음)</strong></td>
+              <td>작업이 늘어도 워커 머릿속이 깨끗하게 유지됨</td>
+            </tr>
+            <tr>
+              <td><strong>추정 API 비용</strong></td>
+              <td>$6.04 ~ $18.12</td>
+              <td><strong>$2.49 ~ $2.93 (2~6배 저렴)</strong></td>
+              <td>단순 토큰은 많아도 캐시 93% + 저가 모델 덕에 훨씬 쌈</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <!-- INTERACTIVE LAB 1 -->
+      <div class="lab" id="lab1">
+        <div class="lab-head">
+          <span class="lab-title">실험실 1 · 작업이 늘어날수록 왜 격차가 벌어질까? (O(N²) vs O(N))</span>
+          <span class="lab-badge">INTERACTIVE LAB</span>
+        </div>
+        <div class="control-row">
+          <div class="control-group">
+            <label><span>전체 작업 수 (N)</span><strong id="l1NVal">10개</strong></label>
+            <input type="range" id="l1N" min="2" max="30" value="10">
+          </div>
+          <div class="control-group">
+            <label><span>동시에 일하는 AI 수 (병렬 P)</span><strong id="l1PVal">4명</strong></label>
+            <input type="range" id="l1P" min="1" max="8" value="4">
+          </div>
+          <div class="control-group">
+            <label><span>작업 1개 평균 시간</span><strong id="l1TVal">8분</strong></label>
+            <input type="range" id="l1T" min="2" max="20" value="8">
+          </div>
+        </div>
+        <div class="bar-row">
+          <span><strong>단독 AI</strong> 최대 문맥</span>
+          <div class="bar-track"><div class="bar-fill single" id="l1BarCtxA" style="width:40%"></div></div>
+          <span style="font-family:var(--mono);text-align:right" id="l1CtxA">180k</span>
+        </div>
+        <div class="bar-row">
+          <span><strong>키트 워커</strong> 최대 문맥</span>
+          <div class="bar-track"><div class="bar-fill orch" id="l1BarCtxB" style="width:15%"></div></div>
+          <span style="font-family:var(--mono);text-align:right" id="l1CtxB">65k</span>
+        </div>
+        <div class="bar-row">
+          <span><strong>단독 AI</strong> 예상 시간</span>
+          <div class="bar-track"><div class="bar-fill single" id="l1BarTimeA" style="width:60%"></div></div>
+          <span style="font-family:var(--mono);text-align:right" id="l1TimeA">80분</span>
+        </div>
+        <div class="bar-row">
+          <span><strong>키트 병렬</strong> 예상 시간</span>
+          <div class="bar-track"><div class="bar-fill green" id="l1BarTimeB" style="width:25%"></div></div>
+          <span style="font-family:var(--mono);text-align:right" id="l1TimeB">27분</span>
+        </div>
+        <p id="l1Note" style="margin:10px 0 0;font-size:13.5px;color:var(--ink-2)"></p>
+      </div>
+    </section>
+
+    <!-- CHAPTER 1 -->
+    <section class="chapter" id="ch1">
+      <div class="ch-head">
+        <span class="ch-badge">CHAPTER 01</span>
+        <span class="ch-tag">아키텍처 · 제어 커널</span>
+      </div>
+      <h2>1장. 3계층 조직도와 '토큰 0원' 자율 루프의 비밀</h2>
+      <p>
+        사람 1명이 AI 워커 10명과 직접 채팅하면 어떻게 될까요? 금방 알림이 쏟아져서 누가 어디까지 했는지 잊어버립니다.
+        그래서 이 키트는 회사의 조직도처럼 역할을 <strong>3개 층</strong>으로 딱 나눴습니다.
+      </p>
+
+      <div class="diagram">
+        <svg viewBox="0 0 760 285" width="760" height="285" role="img" aria-label="3계층 세션과 자율 루프 구조도">
+          <defs>
+            <marker id="arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#47505e"/>
+            </marker>
+          </defs>
+          <!-- Layer 1: User + Master -->
+          <rect x="20" y="16" width="140" height="58" rx="10" fill="#fef3c7" stroke="#b45309" stroke-width="1.5"/>
+          <text x="90" y="40" text-anchor="middle" font-size="13" font-weight="700" fill="#92400e">사용자 (사람)</text>
+          <text x="90" y="59" text-anchor="middle" font-size="11" fill="#78350f">목표·중요 결정</text>
+
+          <line x1="160" y1="45" x2="222" y2="45" stroke="#47505e" stroke-width="1.6" marker-end="url(#arr)"/>
+
+          <rect x="226" y="16" width="290" height="58" rx="10" fill="#e8effd" stroke="#1d4ed8" stroke-width="1.5"/>
+          <text x="371" y="40" text-anchor="middle" font-size="13.5" font-weight="700" fill="#1e3a8a">마스터 세션 (MASTER)</text>
+          <text x="371" y="59" text-anchor="middle" font-size="11" fill="#1e40af">사람과 대화 · 방향 결정 · 코드는 직접 안 씀</text>
+
+          <!-- Arrow down to L0 -->
+          <line x1="371" y1="74" x2="371" y2="112" stroke="#47505e" stroke-width="1.6" marker-end="url(#arr)"/>
+          <text x="382" y="97" font-size="11" fill="#47505e">Run 메일함 통신</text>
+
+          <!-- Layer 2: L0 Drive + Judge -->
+          <rect x="70" y="116" width="380" height="68" rx="10" fill="#dcfce7" stroke="#15803d" stroke-width="1.8"/>
+          <text x="260" y="140" text-anchor="middle" font-size="13.5" font-weight="800" fill="#14532d">자율 운영 커널: drive.py (파이썬 · 토큰 0원)</text>
+          <text x="260" y="159" text-anchor="middle" font-size="11" fill="#166534">투입(launch) → 사전시험·검토(advance) → 병합(gate) → 고아 복구</text>
+          <text x="260" y="174" text-anchor="middle" font-size="10.5" fill="#166534">할 일 없으면 메일 올 때까지 잠자기 (check --wait)</text>
+
+          <line x1="450" y1="150" x2="508" y2="150" stroke="#47505e" stroke-width="1.6" stroke-dasharray="4 3" marker-end="url(#arr)"/>
+          <text x="479" y="142" text-anchor="middle" font-size="10" fill="#b45309">예외만</text>
+
+          <rect x="512" y="116" width="228" height="68" rx="10" fill="#fee2e2" stroke="#b91c1c" stroke-width="1.5"/>
+          <text x="626" y="140" text-anchor="middle" font-size="13" font-weight="700" fill="#7f1d1d">단발 판단 세션 (Judge)</text>
+          <text x="626" y="159" text-anchor="middle" font-size="11" fill="#991b1b">충돌·질문·반복 실패 때만 깨어남</text>
+          <text x="626" y="174" text-anchor="middle" font-size="10.5" fill="#991b1b">requests.jsonl 주문서만 작성</text>
+
+          <!-- Arrows down to Workers -->
+          <line x1="160" y1="184" x2="115" y2="218" stroke="#47505e" stroke-width="1.5" marker-end="url(#arr)"/>
+          <line x1="230" y1="184" x2="290" y2="218" stroke="#47505e" stroke-width="1.5" marker-end="url(#arr)"/>
+          <line x1="300" y1="184" x2="465" y2="218" stroke="#47505e" stroke-width="1.5" marker-end="url(#arr)"/>
+          <line x1="370" y1="184" x2="640" y2="218" stroke="#47505e" stroke-width="1.5" marker-end="url(#arr)"/>
+
+          <!-- Layer 3: Workers -->
+          <rect x="30" y="222" width="165" height="50" rx="8" fill="#ffffff" stroke="#1d4ed8" stroke-width="1.3"/>
+          <text x="112" y="244" text-anchor="middle" font-size="12" font-weight="700" fill="#181c22">L2 워커 (T-01)</text>
+          <text x="112" y="261" text-anchor="middle" font-size="10.5" fill="#47505e">전용 워크트리 req/T-01</text>
+
+          <rect x="208" y="222" width="165" height="50" rx="8" fill="#ffffff" stroke="#1d4ed8" stroke-width="1.3"/>
+          <text x="290" y="244" text-anchor="middle" font-size="12" font-weight="700" fill="#181c22">L2 워커 (T-02)</text>
+          <text x="290" y="261" text-anchor="middle" font-size="10.5" fill="#47505e">전용 워크트리 req/T-02</text>
+
+          <rect x="386" y="222" width="165" height="50" rx="8" fill="#ffffff" stroke="#0f766e" stroke-width="1.3"/>
+          <text x="468" y="244" text-anchor="middle" font-size="12" font-weight="700" fill="#181c22">교차 검토 (-RV)</text>
+          <text x="468" y="261" text-anchor="middle" font-size="10.5" fill="#47505e">다른 AI가 반례만 검증</text>
+
+          <rect x="564" y="222" width="165" height="50" rx="8" fill="#ffffff" stroke="#b45309" stroke-width="1.3"/>
+          <text x="646" y="244" text-anchor="middle" font-size="12" font-weight="700" fill="#181c22">병합 관문 (gate.py)</text>
+          <text x="646" y="261" text-anchor="middle" font-size="10.5" fill="#47505e">build → 전체 시험 → 합치기</text>
+        </svg>
+      </div>
+
+      <h3>왜 'AI 매니저'를 '파이썬 커널(drive.py)'로 바꿨을까? (교훈 L-24)</h3>
+      <p>
+        초기 버전(<code>v0.1</code>~<code>v0.11</code>)에서는 매니저도 AI였습니다.
+        그런데 실제로 측정해 보니 충격적인 숫자가 나왔습니다.
+        <strong>전체 프로젝트 토큰의 52%~81%를 코드를 한 줄도 안 짜는 AI 매니저가 쓰고 있었습니다!</strong>
+        메일이 올 때마다 "검토를 띄워야지", "합쳐야지" 같은 뻔한 규칙을 AI가 거대한 문맥을 다시 읽으며 처리하고 있었기 때문입니다.
+      </p>
+      <div class="callout core">
+        <div class="callout-title">핵심 설계 원칙: 규칙은 코드에게, 판단만 AI에게</div>
+        <p>
+          <strong>① 결정론적 커널(<code>drive.py</code> · <code>advance.py</code> · <code>gate.py</code>):</strong>
+          "구현 통과 → 사전 시험 → 검토 투입 → 통과 시 병합"처럼 정답이 정해진 길은 파이썬 스크립트가 <strong>토큰 0원, 실수 0번</strong>으로 처리합니다.<br>
+          <strong>② 단발 판단 세션(<code>judge-spec.md</code>):</strong>
+          코드가 충돌하거나, 워커가 질문을 하거나, 같은 이유로 2번 막혔을 때만 짧은 새 AI 세션을 딱 1번 깨웁니다.
+          판단 세션은 중요한 설정 파일을 직접 마구 고치지 않고 <code>requests.jsonl</code>이라는 <strong>정형 주문서</strong>만 남기고 퇴장합니다.
+        </p>
+      </div>
+
+<pre><code><span class="c-com">// 판단 세션이 남기는 주문서 예시 (orchestration/state/drive/requests.jsonl)</span>
+{<span class="c-key">"unhold"</span>: <span class="c-str">"T-04"</span>}
+{<span class="c-key">"launch"</span>: [<span class="c-str">"--agent"</span>, <span class="c-str">"codex"</span>, <span class="c-str">"--model"</span>, <span class="c-str">"gpt-6.2-sol"</span>, <span class="c-str">"T-04"</span>]}
+{<span class="c-key">"issue"</span>: <span class="c-str">"grok 신뢰 확인 창 정지 → codex-sol로 재투입"</span>}
+<span class="c-com">// 커널(drive.py)이 문법·권한·DAG 규칙을 전부 검사한 뒤에만 안전하게 실행!</span></code></pre>
+    </section>
+
+    <!-- CHAPTER 2 -->
+    <section class="chapter" id="ch2">
+      <div class="ch-head">
+        <span class="ch-badge">CHAPTER 02</span>
+        <span class="ch-tag">그래프 이론 · Git 격리</span>
+      </div>
+      <h2>2장. 작업 지도(DAG)와 Git 워크트리: 4명이 동시에 안 부딪히는 법</h2>
+
+      <h3>① DAG (방향성 비순환 그래프)가 뭐예요?</h3>
+      <p>
+        이름이 거창해 보이지만 중학교 수학/정보 시간의 <strong>화살표 순서도</strong>와 똑같습니다.
+      </p>
+      <ul>
+        <li><strong>방향성(Directed):</strong> "A가 끝나야 B를 시작할 수 있다(<code>A → B</code>)"처럼 순서가 있습니다.</li>
+        <li><strong>비순환(Acyclic):</strong> <code>A → B → C → A</code>처럼 꼬리를 물고 도는 <strong>순환(사이클)이 없어야</strong> 합니다. 만약 "라면을 끓이려면 라면을 다 먹어야 한다"는 규칙이 있으면 영원히 시작할 수 없겠죠? <code>validate_dag.py</code>는 출발 전에 이런 순환이나 없는 작업 ID를 자동으로 잡아냅니다.</li>
+      </ul>
+
+      <h3>② 계약 우선(W0)과 웨이브 전략</h3>
+      <p>
+        여러 AI가 동시에 코드를 짜려면 <strong>출발 전에 약속(계약)부터 고정</strong>해야 합니다.
+        함수 이름이나 데이터 모양을 제각각 정해 버리면 나중에 합칠 때 전부 깨집니다. 그래서 키트는 일을 4단계 파도(웨이브)로 나눕니다.
+      </p>
+      <ol>
+        <li><strong>W0 (기획 → 유사 오픈소스 조사 → 계약 · 공통 골격):</strong> 남들이 이미 잘 만든 오픈소스도 먼저 조사(<code>F-00b</code>)하고, 데이터 규격과 빈 파일 골격을 먼저 완성합니다.</li>
+        <li><strong>G-0 (기반 머지 게이트):</strong> W0가 완성되면 기준 브랜치(<code>int/&lt;모듈&gt;</code>)를 만들어 병렬 출발선을 긋습니다.</li>
+        <li><strong>W1 (병렬 요구사항 L2):</strong> 선행 조건(<code>deps</code>)이 풀린 작업들을 <strong>최대 4~8개 동시에</strong> 투입합니다.</li>
+        <li><strong>W2~W3 (모듈 통합 → 전체 체계 통합):</strong> 각 기능을 합쳐서 처음부터 끝까지(End-to-End) 실제로 돌아가는지 검증합니다.</li>
+      </ol>
+
+      <h3>③ Git 워크트리와 쓰기 범위(<code>write_scope</code>)</h3>
+      <p>
+        같은 폴더에서 AI 4명이 동시에 파일을 고치면 서로의 코드를 덮어써 버립니다.
+        그래서 키트는 <strong>Git 워크트리(Worktree)</strong>로 AI마다 독립된 작업 책상과 브랜치(<code>req/T-01</code>, <code>req/T-02</code>)를 따로 열어 줍니다.
+        게다가 각 작업에는 <code>write_scope</code>(수정해도 되는 폴더/파일 목록)가 적혀 있어, 남의 영역을 몰래 건드리면 병합 관문(<code>gate.py</code>)이 바로 경고하거나 차단합니다.
+      </p>
+
+      <!-- INTERACTIVE LAB 2 -->
+      <div class="lab" id="lab2">
+        <div class="lab-head">
+          <span class="lab-title">실험실 2 · 미니 DAG 실행기 (직접 작업을 완료해 보세요!)</span>
+          <span class="lab-badge">CLICK TO COMPLETE</span>
+        </div>
+        <p style="font-size:13.5px;color:var(--ink-2);margin-bottom:10px;">
+          파란색(<strong>투입 가능</strong>) 카드를 클릭하면 그 작업이 <code>merged</code>(완료)되고, 기다리던 다음 웨이브 작업들의 잠금이 자동으로 풀립니다!
+        </p>
+        <div class="dag-board" id="dagBoard"></div>
+        <div class="control-row" style="margin-top:8px;margin-bottom:0;justify-content:space-between;">
+          <span id="dagStatus" style="font-size:13.5px;font-weight:700;color:var(--blue)"></span>
+          <button class="btn" id="dagReset">처음으로 되돌리기</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- CHAPTER 3 -->
+    <section class="chapter" id="ch3">
+      <div class="ch-head">
+        <span class="ch-badge">CHAPTER 03</span>
+        <span class="ch-tag">알고리즘 · 자원 최적화</span>
+      </div>
+      <h2>3장. AI 반 배정 알고리즘: 모델 자동 라우팅 (<code>routing.py</code>)</h2>
+      <p>
+        우리 팀에는 성격도 가격도 다른 AI들이 여러 명 있습니다.
+        아주 어려운 설계에 천재지만 비싸고 느린 <strong>Claude Opus</strong>, 빠르고 코딩에 강한 <strong>Codex Sol · Terra</strong>,
+        UI·조사에 강한 <strong>Gemini Neon · Carbon</strong>, 그리고 조금 약하지만 한도가 넉넉하고 저렴한 <strong>Grok</strong>.
+      </p>
+      <div class="callout analogy">
+        <div class="callout-title">쉬운 비유: 수학 경시대회 vs 교실 게시판 정리</div>
+        <p>
+          교실 게시판 오타 수정(난이도 1~2)까지 전교 1등 수학 천재에게 맡기면 정작 어려운 경시대회 문제(난이도 5)를 풀 체력이 바닥납니다.
+          반대로 게시판 정리를 잘하는 친구에게 경시대회 문제를 억지로 맡기면 틀려서 다시 해야 합니다.
+          <code>routing.py</code>는 <strong>"벤치마크 점수로 할 수 있는 애들만 추린 뒤, 쉬운 일은 아껴 쓰고 어려운 일엔 에이스를 보내는 점수 공식"</strong>입니다!
+        </p>
+      </div>
+
+      <h3>실제 <code>v0.18.4</code> 라우팅 점수 공식 해부</h3>
+      <p>키트는 LLM에게 물어보지 않고, 아래 6가지 항목을 0.001초 만에 수학적으로 더해서 1등 모델을 뽑습니다.</p>
+      <ol>
+        <li><strong>능력 부족 벌점 (<code>-3.5 × max(0, 난이도 - 품질)</code>):</strong> 모델의 공개 벤치마크(Terminal-Bench 4.1) 품질 <code>q</code>가 작업 난이도 <code>d</code>보다 모자라면 큰 감점을 줍니다. 그래서 약한 모델은 어려운 작업에 절대 뽑히지 않습니다.</li>
+        <li><strong>적정 배치 — 상위 모델 아낌 (<code>-0.3 × max(0, (q - d) - 1.5)</code>):</strong> 쉬운 작업에 능력치가 너무 넘치는 최고급 모델을 쓰면 오히려 소폭 감점해서, 쉬운 일은 <code>grok</code>·<code>codex-terra</code>로 자연스럽게 넘깁니다.</li>
+        <li><strong>비용·속도 점수 (<code>-0.55 × 비용 - 0.25 × (5 - 속도)</code>):</strong> 티어별 차등 비용(<code>grok 1.5</code>, <code>terra/neon 2.0</code>, <code>sol/carbon 2.5</code>, <code>sonnet 3.0</code>, <code>opus 4.0</code>)을 반영합니다.</li>
+        <li><strong>특화 강점 (<code>+0.5</code>/태그, 최대 <code>+1.0</code>):</strong> 모든 작업에 붙는 <code>coding</code>은 빼고, <code>frontend</code>·<code>contract</code>·<code>integration</code>·<code>design</code> 같은 진짜 특기만 가산합니다.</li>
+        <li><strong>동시 부하 분산 (<code>-0.7 × 현재 실행 수</code>):</strong> 한 구독에 워커가 몰리지 않도록 이미 뛰고 있는 수만큼 감점합니다.</li>
+        <li><strong>주간 한도 보정 (<code>여유 가점 최대 +0.4</code> / <code>페이스 초과 벌점 -0.5~-2.0</code> / <code>98% 이상 제외</code>):</strong> 한도가 빡빡한 구독은 피하고, 여유 있는 구독에 가점을 줍니다. <em>(연속 실패한 모델은 최대 -2.5 감점으로 다시 못 뽑히게 막음!)</em></li>
+      </ol>
+
+      <!-- INTERACTIVE LAB 3 -->
+      <div class="lab" id="lab3">
+        <div class="lab-head">
+          <span class="lab-title">실험실 3 · 실시간 AI 라우터 시뮬레이터 (실제 v0.18.4 공식!)</span>
+          <span class="lab-badge">LIVE FORMULA</span>
+        </div>
+        <div class="control-row">
+          <div class="control-group">
+            <label><span>작업 난이도 (d)</span><strong id="rDiffVal">3.0 (보통)</strong></label>
+            <input type="range" id="rDiff" min="1" max="5" step="0.5" value="3">
+          </div>
+          <div class="control-group">
+            <label><span>작업 성격 (특화 태그)</span></label>
+            <div style="display:flex;flex-wrap:wrap;gap:6px;" id="rTags">
+              <button type="button" class="btn active" data-tag="test">test</button>
+              <button type="button" class="btn" data-tag="contract">contract</button>
+              <button type="button" class="btn" data-tag="integration">integration</button>
+              <button type="button" class="btn" data-tag="frontend">frontend</button>
+              <button type="button" class="btn" data-tag="design">design</button>
+              <button type="button" class="btn" data-tag="docs">docs</button>
+            </div>
+          </div>
+        </div>
+        <div class="control-row">
+          <div class="control-group">
+            <label><span>Claude 주간 사용률</span><strong id="qClaudeVal">4%</strong></label>
+            <input type="range" id="qClaude" min="0" max="100" value="4">
+          </div>
+          <div class="control-group">
+            <label><span>Codex 주간 사용률</span><strong id="qCodexVal">37%</strong></label>
+            <input type="range" id="qCodex" min="0" max="100" value="37">
+          </div>
+          <div class="control-group">
+            <label><span>Gemini 주간 사용률</span><strong id="qAgyVal">85%</strong></label>
+            <input type="range" id="qAgy" min="0" max="100" value="85">
+          </div>
+          <div class="control-group">
+            <label><span>Grok 주간 사용률</span><strong id="qGrokVal">0%</strong></label>
+            <input type="range" id="qGrok" min="0" max="100" value="0">
+          </div>
+        </div>
+        <div class="control-row">
+          <div class="control-group">
+            <label><span>Codex 현재 실행 중 워커</span><strong id="runCodexVal">0명</strong></label>
+            <input type="range" id="runCodex" min="0" max="4" value="0">
+          </div>
+          <div class="control-group">
+            <label><span>목표 (objective)</span></label>
+            <div style="display:flex;gap:6px;" id="rObj">
+              <button type="button" class="btn active" data-obj="balanced">balanced</button>
+              <button type="button" class="btn" data-obj="quality">quality</button>
+              <button type="button" class="btn" data-obj="economy">economy</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="route-winner" id="routeWinner"></div>
+        <div class="route-list" id="routeList"></div>
+      </div>
+    </section>
+
+    <!-- CHAPTER 4 -->
+    <section class="chapter" id="ch4">
+      <div class="ch-head">
+        <span class="ch-badge">CHAPTER 04</span>
+        <span class="ch-tag">품질 공학 · 자동 검증</span>
+      </div>
+      <h2>4장. 버그를 절대 통과시키지 않는 4중 안전망</h2>
+      <p>
+        AI가 "다 만들었어요! 통과입니다!"라고 보고해도 그대로 믿으면 안 됩니다.
+        실제로는 다른 파일과 부딪히거나, 정상 입력을 고장으로 착각하는 버그가 숨어 있곤 합니다.
+        이 키트는 코드가 본류(<code>int/&lt;모듈&gt;</code>)에 합쳐지기 전에 <strong>4개의 검문소</strong>를 세웠습니다.
+      </p>
+
+      <div class="grid-2">
+        <div class="card">
+          <span class="pill blue">검문소 1 · 투입 전 (validate_dag.py)</span>
+          <h4>열린 약속 금지 &amp; 반례 시험 명세</h4>
+          <p>
+            "언제나 완벽하게 막는다"처럼 모호한 요구를 적으면 검토 AI가 끝없이 트집을 잡습니다(교훈 <code>L-22</code>).
+            그래서 <code>guarantees</code>(보장할 것), <code>out_of_scope</code>(안 할 것), 그리고
+            <code>counterexamples</code>(<strong>정상 입력을 오탐하지 않는 조건</strong>)를 출발 전에 닫아 둡니다.
+          </p>
+        </div>
+        <div class="card">
+          <span class="pill teal">검문소 2 · 검토 전 사전 시험 (gate.py --check)</span>
+          <h4>실행부터 해 보고 검토 AI 부르기 (v0.17.0)</h4>
+          <p>
+            구현 AI가 통과했다고 보고하면, 비싼 검토 AI를 부르기 <strong>전에</strong> 먼저 통합 브랜치에 임시로 합쳐
+            <code>build</code>와 전체 <code>test</code>를 돌려 봅니다. 여기서 떨어지면 검토 토큰을 0원만 쓰고 곧바로 보완으로 돌려보냅니다!
+          </p>
+        </div>
+        <div class="card">
+          <span class="pill amber">검문소 3 · 교차 검토 &amp; 세션 재사용</span>
+          <h4>다른 AI가 채점 + 앞 세션에서 바로 수정</h4>
+          <p>
+            Codex가 짠 코드는 Claude가, Claude가 짠 코드는 Codex가 검토합니다(<strong>교차 검토</strong> — 같은 AI는 같은 착각을 하기 때문).
+            지적이 나오면 새 AI를 처음부터 불러 코드를 다시 읽히는 대신, <strong>아까 코드를 짰던 터미널(<code>--terminal</code>)에 그대로 이어 붙여</strong> 빠르고 싸게 고칩니다.
+          </p>
+        </div>
+        <div class="card">
+          <span class="pill green">검문소 4 · 사전 충돌 정렬 관문 (gate.py --plan)</span>
+          <h4>메모리에서 미리 합쳐 보고 순서 정하기 (v0.16.0)</h4>
+          <p>
+            작업 3개가 동시에 끝나면 무엇부터 합칠까요? <code>git merge-tree --write-tree</code>로
+            실제 폴더를 건드리지 않고 메모리 속에서 3방향 병합을 시뮬레이션합니다.
+            <strong>안 겹치는 작은 작업 → 같은 파일이지만 줄이 다른 무충돌 작업 → 충돌 예상 작업</strong> 순서로 안전하게 합칩니다.
+          </p>
+        </div>
+      </div>
+
+      <div class="callout ok">
+        <div class="callout-title">왜 '범위 결정 필요(hold)' 장치가 있을까?</div>
+        <p>
+          만약 검토에서 <strong>똑같은 구조적 원인(예: <code>--category 영역분리</code>)으로 2번 연속 차단</strong>되면,
+          AI가 코드를 아무리 다시 짜도 해결되지 않는 <em>설계 문제</em>일 가능성이 높습니다.
+          이때 <code>advance.py</code>는 무한 보완 루프에 빠지지 않도록 작업을 자동으로 <code>hold</code>(보류)하고 사람(마스터)에게 결정을 요청합니다.
+        </p>
+      </div>
+    </section>
+
+    <!-- CHAPTER 5 -->
+    <section class="chapter" id="ch5">
+      <div class="ch-head">
+        <span class="ch-badge">CHAPTER 05</span>
+        <span class="ch-tag">데이터베이스 · 트랜잭션</span>
+      </div>
+      <h2>5장. 메모장(YAML/TSV)에서 SQLite DB(<code>kit.db</code>)로 진화한 이유</h2>
+      <p>
+        <code>v0.17</code>까지 이 키트는 모든 상태를 텍스트 파일(<code>tasks.yaml</code>, <code>dispatch.tsv</code>, <code>route_feedback.tsv</code>)에 직접 적었습니다.
+        텍스트 파일은 사람이 읽기 편하지만, 여러 프로그램이 동시에 달려들자 진짜 컴퓨터과학 교과서에 나올 법한 3가지 문제가 터졌습니다.
+      </p>
+
+      <div class="grid-3">
+        <div class="card">
+          <span class="pill red">한계 1 · 줄 수정 파손</span>
+          <h4>여러 줄 YAML의 함정</h4>
+          <p>정규식으로 <code>hold:</code> 한 줄만 지우려다 두 줄짜리 문자열의 앞줄만 잘라 버려, 문법 검사를 통과하고도 <strong>작업 ID가 조용히 바뀌어 버리는 버그</strong>(v0.16.4에서 발견)가 있었습니다.</p>
+        </div>
+        <div class="card">
+          <span class="pill amber">한계 2 · 초 단위 시각</span>
+          <h4>같은 1초 안의 순서 혼선</h4>
+          <p>검토 투입과 보완 투입이 같은 초(<code>10:05:12</code>)에 기록되면 시각 비교(<code>&gt;</code>)로는 누가 나중인지 알 수 없었고, 검토 판정이 어느 투입 것인지 연결도 없었습니다.</p>
+        </div>
+        <div class="card">
+          <span class="pill blue">한계 3 · 동시 쓰기 경합</span>
+          <h4>갑자기 강제 종료(SIGKILL)되면?</h4>
+          <p>프로세스 6개가 동시에 상태를 바꾸거나 파일 쓰는 도중 전원이 꺼지면 반쪽짜리 파일이 남아 전체 시스템이 멈출 위험이 있었습니다.</p>
+        </div>
+      </div>
+
+      <h3>해결책: SQLite(<code>kit.db</code>) + 텍스트 양방향 동기화 (<code>v0.18.0</code>~<code>v0.18.2</code>)</h3>
+      <p>
+        그렇다고 텍스트 파일을 없애면 사람이 <code>tasks.yaml</code>을 직접 고치거나 Git으로 이력을 볼 수 없습니다.
+        그래서 키트는 아주 영리한 <strong>이중 저장 구조</strong>를 선택했습니다.
+      </p>
+
+      <div class="diagram">
+        <svg viewBox="0 0 760 205" width="760" height="205" role="img" aria-label="SQLite 트랜잭션과 텍스트 파일 원자적 교체 흐름">
+          <rect x="20" y="24" width="165" height="68" rx="10" fill="#e8effd" stroke="#1d4ed8" stroke-width="1.5"/>
+          <text x="102" y="50" text-anchor="middle" font-size="13" font-weight="800" fill="#1e3a8a">1. 잠금 + BEGIN</text>
+          <text x="102" y="70" text-anchor="middle" font-size="11" fill="#1e40af">파일 잠금 + DB 트랜잭션</text>
+
+          <line x1="185" y1="58" x2="215" y2="58" stroke="#47505e" stroke-width="1.6" marker-end="url(#arr)"/>
+
+          <rect x="219" y="24" width="160" height="68" rx="10" fill="#dcfce7" stroke="#15803d" stroke-width="1.5"/>
+          <text x="299" y="50" text-anchor="middle" font-size="13" font-weight="800" fill="#14532d">2. DB 수정</text>
+          <text x="299" y="70" text-anchor="middle" font-size="11" fill="#166534">아직 미확정 (되돌리기 가능)</text>
+
+          <line x1="379" y1="58" x2="409" y2="58" stroke="#47505e" stroke-width="1.6" marker-end="url(#arr)"/>
+
+          <rect x="413" y="24" width="165" height="68" rx="10" fill="#fef3c7" stroke="#b45309" stroke-width="1.5"/>
+          <text x="495" y="48" text-anchor="middle" font-size="12.5" font-weight="800" fill="#92400e">3. 임시 파일 → 바꿔치기</text>
+          <text x="495" y="66" text-anchor="middle" font-size="10.5" fill="#78350f">사람이 그 사이 고쳤나 확인</text>
+          <text x="495" y="81" text-anchor="middle" font-size="10.5" fill="#78350f">os.replace(tmp, tasks.yaml)</text>
+
+          <line x1="578" y1="58" x2="608" y2="58" stroke="#47505e" stroke-width="1.6" marker-end="url(#arr)"/>
+
+          <rect x="612" y="24" width="130" height="68" rx="10" fill="#ccfbf1" stroke="#0f766e" stroke-width="1.5"/>
+          <text x="677" y="48" text-anchor="middle" font-size="12.5" font-weight="800" fill="#115e59">4. 해시 + COMMIT</text>
+          <text x="677" y="67" text-anchor="middle" font-size="10.5" fill="#134e4a">SHA-1 기록 후 확정</text>
+
+          <!-- Crash safety box -->
+          <rect x="20" y="116" width="722" height="72" rx="10" fill="#ffffff" stroke="#c8bfa9" stroke-dasharray="5 3"/>
+          <text x="36" y="140" font-size="12.5" font-weight="800" fill="#181c22">만약 중간에 컴퓨터가 꺼지거나 강제 종료(SIGKILL)되면?</text>
+          <text x="36" y="160" font-size="11.5" fill="#47505e">• 3번 전에 죽으면: SQLite가 자동 ROLLBACK → DB도 파일도 둘 다 이전 상태 그대로!</text>
+          <text x="36" y="177" font-size="11.5" fill="#47505e">• 3번 직후, 4번 전에 죽으면: 파일은 새 값인데 해시는 옛 값 → 다음 읽기 때 해시 불일치 감지 → 파일을 DB로 자동 들여와 일치!</text>
+        </svg>
+      </div>
+
+      <div class="callout core">
+        <div class="callout-title">왜 <code>kit.db</code>는 Git에 올리지 않나요?</div>
+        <p>
+          SQLite 파일은 사람이 읽을 수 없는 <strong>바이너리(0과 1)</strong>라서 두 사람이 고쳤을 때 Git이 합칠 수 없습니다.
+          그래서 <code>kit.db</code>는 <code>.gitignore</code>로 빼고, <strong>텍스트 내보내기 파일만 Git에 커밋</strong>합니다.
+          다른 PC에서 저장소를 새로 받으면(<code>git clone</code>) 첫 실행 때 텍스트 파일에서 <code>kit.db</code>를 자동으로 다시 만들고,
+          반대로 실수로 <code>tasks.yaml</code>을 지웠을 때는 <code>store.py export</code> 한 줄로 DB에서 되살릴 수 있습니다!
+        </p>
+      </div>
+    </section>
+
+    <!-- CHAPTER 6 -->
+    <section class="chapter" id="ch6">
+      <div class="ch-head">
+        <span class="ch-badge">CHAPTER 06</span>
+        <span class="ch-tag">실전 디버깅 · 생존 공학</span>
+      </div>
+      <h2>6장. 실제 현장에서 터졌던 사건 파일 5선</h2>
+      <p>
+        좋은 시스템은 책상 위에서 나오지 않습니다. 실제 프로젝트를 돌리다 <strong>진짜로 터졌던 아찔한 사고들</strong>을 하나씩 막아 내면서
+        <code>orca-orchestration-kit</code>의 방어 기능이 만들어졌습니다. 카드를 눌러 사건의 전말을 열어 보세요!
+      </p>
+
+      <details class="case" open>
+        <summary>사건 01 · 빈 변수 하나 때문에 컴퓨터 폴더가 날아갈 뻔한 날 (교훈 L-02)</summary>
+        <div class="case-body">
+          <p><strong>무슨 일이 있었나?</strong> AI 워커가 <code>rm -rf "$TARGET_DIR/"</code> 같은 명령을 실행하려는데, 실수로 <code>TARGET_DIR</code> 변수가 비어 있으면 이 명령은 <code>rm -rf /</code>(컴퓨터 전체 삭제)가 됩니다! 다행히 확인 창에서 멈췄지만, 사람이 없는 밤새 작업이 그대로 올스톱됐습니다.</p>
+          <p><strong>어떻게 고쳤나?</strong> (1) 규칙에 <code>"${VAR:?}"</code>(변수가 비면 아예 실행 금지)을 못 박고, (2) <code>drive.py</code>와 <code>quota_watch.py</code>가 이런 위험한 확인 창을 발견하면 <strong>자동으로 거절(deny)</strong>해서 워커가 안전하게 다른 방법을 찾도록 만들었습니다.</p>
+        </div>
+      </details>
+
+      <details class="case">
+        <summary>사건 02 · 코딩 절반 했는데 구독 한도가 100% 꽉 찼다! (v0.8 한도 전환)</summary>
+        <div class="case-body">
+          <p><strong>무슨 일이 있었나?</strong> 밤새 열심히 코드를 짜던 Codex 워커가 한도 100%에 걸려 멈췄습니다. 그렇다고 워커를 그냥 닫으면 아직 커밋하지 않은 코드가 날아가고, 다른 AI가 처음부터 다시 짜야 합니다.</p>
+          <p><strong>어떻게 고쳤나?</strong> <code>quota_switch.py</code>가 (1) 멈춘 워커를 세우고, (2) 커밋 안 된 파일까지 통째로 임시 브랜치(<code>wip/&lt;ID&gt;-quota-...</code>)에 사진 찍듯 저장(스냅샷)한 뒤, (3) <strong>같은 작업 폴더에서 한도가 남은 다른 구독 AI에게 이어받기(<code>--handoff</code>)</strong>를 시킵니다. 곧 풀릴 한도(30분 이내)면 바꾸지 않고 기다렸다가 풀리는 순간 자동으로 "이어서 해!"라고 깨웁니다.</p>
+        </div>
+      </details>
+
+      <details class="case">
+        <summary>사건 03 · 테스트가 무한 대기(Deadlock)에 빠져 밤새 아무도 안 깼다 (교훈 L-23)</summary>
+        <div class="case-body">
+          <p><strong>무슨 일이 있었나?</strong> 워커가 돌린 시험 프로그램이 버그 때문에 끝나지 않고 영원히 멈춰 버렸습니다. 시간 제한이 없어서 몇 시간 동안 컴퓨터 자원만 먹고 있었습니다.</p>
+          <p><strong>어떻게 고쳤나?</strong> <code>run_logged.sh</code> 도구를 만들었습니다. 정해진 시간(예: 300초)이 지나면 <strong><code>SIGABRT</code> 신호를 보내 파이썬이 어느 줄에서 멈췄는지 스택 기록을 로그에 남긴 뒤</strong>, 자식 프로세스 묶음 전체를 깔끔하게 정리하고 종료 코드 <code>124</code>로 알려 줍니다.</p>
+        </div>
+      </details>
+
+      <details class="case">
+        <summary>사건 04 · 보고 없이 조용히 사라진 '고아 워커'와 30분째 멈춘 판단 세션 (v0.16)</summary>
+        <div class="case-body">
+          <p><strong>무슨 일이 있었나?</strong> 워커가 오류로 죽으면서 완료 보고(<code>worker_done</code>)조차 못 보내면, 메일만 기다리던 루프는 그 작업이 아직 진행 중인 줄 알고 영원히 기다립니다. 판단 세션도 승인 창에 걸려 30분 넘게 멈추면 전체 공장이 서 버립니다.</p>
+          <p><strong>어떻게 고쳤나?</strong> <code>drive.py</code>의 <strong>상태 재조정(<code>_reconcile</code>)</strong>이 매 바퀴 실제 실행 중인 워커 목록과 장부를 대조해 '고아 워커'를 스스로 찾아냅니다. 또 판단 세션은 <code>judge.max_s</code>(30분)를 넘기면 <code>worker-stop</code>으로 안전하게 세운 뒤 <strong>넘겼던 안건을 다음 판단 세션에 자동 복구</strong>합니다(단, 2번 실패하면 무한 반복을 막고 사람에게 보고).</p>
+        </div>
+      </details>
+
+      <details class="case">
+        <summary>사건 05 · "이 폴더 믿어도 돼요?" 신뢰 확인 창에 10분 묶인 Grok (v0.18.5)</summary>
+        <div class="case-body">
+          <p><strong>무슨 일이 있었나?</strong> <code>v0.18.4</code> 벤치마크에서 쉬운 작업 <code>T-02</code>를 배정받은 Grok이 처음 보는 폴더에 들어가자마자 "이 폴더를 신뢰할까요?" 확인 창을 띄우고 멈췄습니다. 무인 세션이라 눌러 줄 사람이 없어 10분 뒤에야 실패 처리되었고, 그 뒤에 기다리던 작업들까지 8분이나 밀렸습니다.</p>
+          <p><strong>어떻게 고쳤나?</strong> (1) <code>launch.py</code>가 출발 전에 Grok의 신뢰 목록(<code>~/.grok/trusted_folders.toml</code>)을 미리 확인해, 등록되지 않은 폴더면 아예 자동 라우팅에서 빼고 다른 AI를 고릅니다(<code>flow.auto_trust</code> 설정 시 자동 등록). (2) 혹시 실행 중에 신뢰 창이 떠도 <code>drive.py</code>가 감지 즉시 워커를 세우고 판단 세션 없이 다른 구독으로 바로 재투입합니다.</p>
+        </div>
+      </details>
+    </section>
+
+    <!-- CHAPTER 7 -->
+    <section class="chapter" id="ch7">
+      <div class="ch-head">
+        <span class="ch-badge">CHAPTER 07</span>
+        <span class="ch-tag">성장의 역사 · 최종 점검</span>
+      </div>
+      <h2>7장. 처음부터 완벽한 소프트웨어는 없다 (`v0.1` → `v0.18.5`)</h2>
+      <p>
+        이 키트는 하루아침에 뚝딱 만들어진 것이 아닙니다. 작은 문서 규칙에서 시작해
+        <strong>"실제 써 보고 → 문제 발견 → 원리 수정 → 회귀 시험 추가"</strong>를 52번(<code>KIT-01</code>~<code>KIT-52</code>) 반복하며 자랐습니다.
+      </p>
+
+      <div class="timeline">
+        <div class="tl-item">
+          <div class="tl-ver">v0.1 ~ v0.3 · 뼈대와 위생</div>
+          <div class="tl-desc">3계층 세션, DAG, Git 워크트리 규약, 시험 슬롯(<code>slot.sh</code>), 보관 분리(<code>archive_tasks.py</code>), 개인정보 린터(<code>evidence_lint.py</code>) 확립.</div>
+        </div>
+        <div class="tl-item">
+          <div class="tl-ver">v0.4 ~ v0.10 · 다중 구독 지능화</div>
+          <div class="tl-desc">모델 자동 라우팅, Terminal-Bench 품질 연동, 잔여 한도 반영, 한도 전환 스냅샷(<code>quota_switch.py</code>), 범위 관리(<code>guarantees</code>), 워크트리 자동 청소(<code>worktree_sweep.py</code>).</div>
+        </div>
+        <div class="tl-item">
+          <div class="tl-ver">v0.11 ~ v0.14 · 코드 커널과 자율 루프</div>
+          <div class="tl-desc"><code>run_logged.sh</code> 타임아웃 보호, 자동 전이(<code>advance.py</code>), 원스톱 병합 관문(<code>gate.py</code>), 토큰 0원 대기 루프(<code>drive.py</code>)와 단발 판단 세션 도입.</div>
+        </div>
+        <div class="tl-item">
+          <div class="tl-ver">v0.15 ~ v0.16 · 충돌 예측 · 정형 액션 · A/B 실증</div>
+          <div class="tl-desc"><code>git merge-tree</code> 사전 충돌 정렬, 판단 세션 주문서(<code>requests.jsonl</code>), 고아 워커 재조정, 반례 검증, 10작업 대칭 A/B 벤치마크(<code>benchmarks/ab_prove/</code>) 구축.</div>
+        </div>
+        <div class="tl-item">
+          <div class="tl-ver">v0.17 ~ v0.18.5 · 사전 시험 · 세션 재사용 · SQLite · 적정 배치 · 신뢰창 대응</div>
+          <div class="tl-desc">검토 전 사전 시험, 앞 터미널 세션 재사용, SQLite 트랜잭션 저장소(<code>kit.db</code>), 적정 배치·여유 한도 라우팅, Grok 폴더 신뢰 확인 창 자동 대응까지 완성(회귀 시험 <strong>309/309 통과</strong>).</div>
+        </div>
+      </div>
+
+      <h3>최종 점검 퀴즈 (6문항)</h3>
+      <p>오늘 배운 핵심 원리를 얼마나 이해했는지 직접 맞혀 보세요! 클릭하면 바로 정답과 해설이 나옵니다.</p>
+
+      <div id="quizContainer"></div>
+
+      <div class="score-box">
+        <div>
+          <div style="font-size:13px;color:#cbd5e1;">나의 오케스트레이션 이해도 점수</div>
+          <div class="big" id="quizScore">0 / 6</div>
+        </div>
+        <div id="quizRank" style="font-size:14.5px;color:#f8fafc;max-width:42ch;">
+          아직 풀지 않은 문제가 있습니다. 6문항을 모두 풀어 등급을 받아 보세요!
+        </div>
+        <button class="btn" id="quizReset">퀴즈 다시 풀기</button>
+      </div>
+    </section>
+
+    <footer>
+      <strong>orca-orchestration-kit v0.18.5</strong> 심층 학습서 · 실제 저장소 소스(<code>tools/</code> · <code>docs/</code> · <code>tests/smoke.sh</code>)를 기반으로 제작 · 오프라인 단일 HTML
+    </footer>
+  </main>
+</div>
+
+<script>
+(function () {
+  "use strict";
+
+  // ── 0. Reading progress bar & active TOC highlight
+  const bar = document.getElementById("progressBar");
+  const sections = Array.from(document.querySelectorAll("section.chapter"));
+  const tocLinks = Array.from(document.querySelectorAll(".toc a"));
+
+  function onScroll() {
+    const h = document.documentElement;
+    const max = h.scrollHeight - h.clientHeight;
+    bar.style.width = max > 0 ? Math.min(100, (h.scrollTop / max) * 100) + "%" : "0%";
+    let cur = sections[0]?.id || "";
+    for (const s of sections) {
+      if (s.getBoundingClientRect().top <= 120) cur = s.id;
+    }
+    for (const a of tocLinks) {
+      a.classList.toggle("active", a.getAttribute("href") === "#" + cur);
+    }
+  }
+  window.addEventListener("scroll", onScroll, { passive: true });
+  onScroll();
+
+  // ── 1. Lab 1: O(N^2) vs O(N) Context & Time Simulator
+  const l1N = document.getElementById("l1N");
+  const l1P = document.getElementById("l1P");
+  const l1T = document.getElementById("l1T");
+
+  function updateLab1() {
+    const N = Number(l1N.value);
+    const P = Number(l1P.value);
+    const t1 = Number(l1T.value);
+    document.getElementById("l1NVal").textContent = N + "개";
+    document.getElementById("l1PVal").textContent = P + "명";
+    document.getElementById("l1TVal").textContent = t1 + "분";
+
+    // Empirical EventLedger-inspired curve: single grows ~14k/task from 45k base; worker stays ~65k
+    const ctxA = Math.round(45 + N * 13.5);
+    const ctxB = Math.round(52 + Math.min(20, t1 * 1.1));
+    const maxCtx = Math.max(ctxA, ctxB, 200);
+    document.getElementById("l1CtxA").textContent = ctxA + "k";
+    document.getElementById("l1CtxB").textContent = ctxB + "k";
+    document.getElementById("l1BarCtxA").style.width = Math.min(100, (ctxA / maxCtx) * 100) + "%";
+    document.getElementById("l1BarCtxB").style.width = Math.min(100, (ctxB / maxCtx) * 100) + "%";
+
+    const timeA = N * t1;
+    const waves = Math.ceil(N / P);
+    const overhead = 0.8; // worktree + gate fixed cost per wave
+    const timeB = Math.round(waves * (t1 + overhead));
+    const maxTime = Math.max(timeA, timeB, 30);
+    document.getElementById("l1TimeA").textContent = timeA + "분";
+    document.getElementById("l1TimeB").textContent = timeB + "분";
+    document.getElementById("l1BarTimeA").style.width = Math.min(100, (timeA / maxTime) * 100) + "%";
+    document.getElementById("l1BarTimeB").style.width = Math.min(100, (timeB / maxTime) * 100) + "%";
+
+    const ratioCtx = (ctxA / ctxB).toFixed(1);
+    const ratioTime = (timeA / Math.max(1, timeB)).toFixed(2);
+    let msg = `호출당 문맥은 키트 워커가 약 ${ratioCtx}배 작고, 시간은 약 ${ratioTime}배 차이입니다. `;
+    if (ctxA >= 200) {
+      msg += "단독 AI는 200k 토큰을 넘기며 '문맥 부패(압축 손실)' 위험 구간에 들어갔습니다!";
+    } else if (N <= 3 && t1 <= 3) {
+      msg += "작업이 아주 작고 적을 때는 단독 AI가 더 간편할 수 있습니다(손익분기점 아래).";
+    } else {
+      msg += "작업이 많고 길어질수록 병렬 분업과 격리된 문맥의 위력이 커집니다.";
+    }
+    document.getElementById("l1Note").textContent = msg;
+  }
+  [l1N, l1P, l1T].forEach(el => el.addEventListener("input", updateLab1));
+  updateLab1();
+
+  // ── 2. Lab 2: Interactive Mini-DAG Executor
+  const DAG_TASKS = [
+    { id: "F-01", wave: 0, title: "데이터 계약 정의", deps: [] },
+    { id: "G-0",  wave: 0, title: "기반 머지 (출발선)", deps: ["F-01"] },
+    { id: "T-01", wave: 1, title: "입력 파서 구현", deps: ["G-0"] },
+    { id: "T-02", wave: 1, title: "통계 집계 엔진", deps: ["G-0"] },
+    { id: "T-03", wave: 1, title: "요금 정산기", deps: ["G-0"] },
+    { id: "T-05", wave: 2, title: "플러그인 A (정규화)", deps: ["T-01"] },
+    { id: "T-06", wave: 2, title: "고장 감지기", deps: ["T-02"] },
+    { id: "T-08", wave: 2, title: "플러그인 B (경보)", deps: ["T-03"] },
+    { id: "T-10", wave: 3, title: "전체 종단 통합", deps: ["T-05", "T-06", "T-08"] }
+  ];
+  const WAVE_NAMES = ["W0 · 계약/기반", "W1 · 병렬 구현", "W2 · 확장 기능", "W3 · 최종 통합"];
+  let dagDone = new Set();
+
+  function renderDag() {
+    const board = document.getElementById("dagBoard");
+    board.innerHTML = "";
+    const readyList = [];
+    for (let w = 0; w < 4; w++) {
+      const col = document.createElement("div");
+      const h = document.createElement("div");
+      h.className = "dag-col-title";
+      h.textContent = WAVE_NAMES[w];
+      col.appendChild(h);
+      for (const t of DAG_TASKS.filter(x => x.wave === w)) {
+        const isDone = dagDone.has(t.id);
+        const openDeps = t.deps.filter(d => !dagDone.has(d));
+        const isReady = !isDone && openDeps.length === 0;
+        if (isReady) readyList.push(t.id);
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "dag-node " + (isDone ? "done" : (isReady ? "ready" : "locked"));
+        btn.disabled = !isReady;
+        btn.innerHTML =
+          `<div class="nid">${t.id} ${isDone ? "· merged" : (isReady ? "· 투입 가능!" : "· 대기")}</div>` +
+          `<div class="ntitle">${t.title}</div>` +
+          `<div class="ndeps">${t.deps.length ? "선행: " + t.deps.join(", ") : "선행 없음 (바로 시작)"}</div>`;
+        btn.addEventListener("click", () => {
+          dagDone.add(t.id);
+          renderDag();
+        });
+        col.appendChild(btn);
+      }
+      board.appendChild(col);
+    }
+    const status = document.getElementById("dagStatus");
+    if (dagDone.size === DAG_TASKS.length) {
+      status.textContent = "모든 9개 작업이 merged 완료! (drive.py 자동 종료 조건 달성)";
+      status.style.color = "var(--green)";
+    } else {
+      status.textContent = `완료 ${dagDone.size}/${DAG_TASKS.length} · 지금 동시 투입 가능(${readyList.length}개): ${readyList.join(", ")}`;
+      status.style.color = "var(--blue)";
+    }
+  }
+  document.getElementById("dagReset").addEventListener("click", () => { dagDone = new Set(); renderDag(); });
+  renderDag();
+
+  // ── 3. Lab 3: Live v0.18.4 Routing Simulator
+  const MODELS = [
+    { key: "claude-opus",       agent: "claude",      q: 5.0, sp: 2, co: 4.0, str: ["design", "contract", "integration", "review", "docs"] },
+    { key: "claude-sonnet",     agent: "claude",      q: 4.9, sp: 3, co: 3.0, str: ["coding", "frontend", "test", "docs"] },
+    { key: "codex-sol",         agent: "codex",       q: 4.7, sp: 3, co: 2.5, str: ["coding", "refactor", "debug", "test", "review"] },
+    { key: "codex-terra",       agent: "codex",       q: 4.1, sp: 4, co: 2.0, str: ["coding", "test", "config"] },
+    { key: "agy-gemini-carbon", agent: "antigravity", q: 4.9, sp: 3, co: 2.5, str: ["frontend", "docs", "research"] },
+    { key: "agy-gemini-neon",   agent: "antigravity", q: 4.7, sp: 3, co: 2.0, str: ["frontend", "design", "research", "review"] },
+    { key: "grok",              agent: "grok",        q: 2.9, sp: 3, co: 1.5, str: ["coding", "research"] }
+  ];
+  const OBJ_W = {
+    balanced: { under: 3.5, cost: 0.55, speed: 0.25, head: 0.6, over: 0.30 },
+    quality:  { under: 4.5, cost: 0.15, speed: 0.15, head: 1.0, over: 0.00 },
+    economy:  { under: 2.5, cost: 1.10, speed: 0.30, head: 0.15, over: 0.45 }
+  };
+  let selTags = new Set(["test"]);
+  let selObj = "balanced";
+
+  const rDiff = document.getElementById("rDiff");
+  const qClaude = document.getElementById("qClaude");
+  const qCodex = document.getElementById("qCodex");
+  const qAgy = document.getElementById("qAgy");
+  const qGrok = document.getElementById("qGrok");
+  const runCodex = document.getElementById("runCodex");
+
+  document.querySelectorAll("#rTags button").forEach(btn => {
+    btn.addEventListener("click", () => {
+      const t = btn.dataset.tag;
+      if (selTags.has(t)) selTags.delete(t); else selTags.add(t);
+      btn.classList.toggle("active", selTags.has(t));
+      updateLab3();
+    });
+  });
+  document.querySelectorAll("#rObj button").forEach(btn => {
+    btn.addEventListener("click", () => {
+      selObj = btn.dataset.obj;
+      document.querySelectorAll("#rObj button").forEach(b => b.classList.toggle("active", b === btn));
+      updateLab3();
+    });
+  });
+
+  function pickEffort(d, q, obj) {
+    const map = { 1: 0, 2: 0, 3: 1, 4: 2, 5: 3 };
+    const effs = ["low", "medium", "high", "xhigh"];
+    let idx = map[Math.max(1, Math.min(5, Math.round(d)))];
+    if (obj === "quality") idx += 1;
+    else if (obj === "economy") idx -= 1;
+    if (q - d >= 2) idx -= 1;
+    // min_effort.work = medium (1), max_first_effort.work = high (2) unless quality
+    const lo = 1;
+    const hi = obj === "quality" ? 3 : 2;
+    idx = Math.max(lo, Math.min(hi, idx));
+    return effs[idx];
+  }
+
+  function updateLab3() {
+    const d = Number(rDiff.value);
+    const dLabel = d <= 2 ? "쉬움" : (d <= 3 ? "보통" : (d <= 4 ? "어려움" : "최상"));
+    document.getElementById("rDiffVal").textContent = `${d.toFixed(1)} (${dLabel})`;
+    const used = {
+      claude: Number(qClaude.value),
+      codex: Number(qCodex.value),
+      antigravity: Number(qAgy.value),
+      grok: Number(qGrok.value)
+    };
+    document.getElementById("qClaudeVal").textContent = used.claude + "%";
+    document.getElementById("qCodexVal").textContent = used.codex + "%";
+    document.getElementById("qAgyVal").textContent = used.antigravity + "%";
+    document.getElementById("qGrokVal").textContent = used.grok + "%";
+    const codexRun = Number(runCodex.value);
+    document.getElementById("runCodexVal").textContent = codexRun + "명";
+
+    const w = OBJ_W[selObj];
+    const elapsedPct = 55; // assume mid-week (55% elapsed) for pace calculation
+    const paceMargin = 10;
+    const hb = 0.4; // v0.18.4 headroom_bonus default
+
+    const results = [];
+    for (const m of MODELS) {
+      const u = used[m.agent];
+      if (u >= 98) {
+        results.push({ key: m.key, agent: m.agent, excluded: true, score: -999, why: [`주간 한도 ${u}% 소진(제외)`], eff: "-" });
+        continue;
+      }
+      const why = [];
+      let s = -w.under * Math.max(0, d - m.q) - w.cost * m.co - w.speed * (5 - m.sp);
+      s += w.head * Math.min(0.5, Math.max(0, m.q - d));
+      if (d > m.q) why.push(`능력 부족 ${(d - m.q).toFixed(1)}`);
+      const over = Math.max(0, (m.q - d) - 1.5);
+      if (over > 0 && w.over > 0) {
+        s -= w.over * over;
+        why.push(`상위 모델 아낌 ${(m.q - d).toFixed(1)}`);
+      }
+      const hits = m.str.filter(t => t !== "coding" && selTags.has(t));
+      if (hits.length) {
+        s += Math.min(1.0, 0.5 * hits.length);
+        why.push("강점 " + hits.join(","));
+      }
+      if (m.agent === "codex" && codexRun > 0) {
+        s -= 0.7 * codexRun;
+        why.push(`codex 진행 ${codexRun}`);
+      }
+      const paceOver = u - elapsedPct;
+      if (paceOver > paceMargin) {
+        const pen = Math.min(2.0, 0.5 + (paceOver - paceMargin) / 20);
+        s -= pen;
+        why.push(`주간 ${u}% (페이스 초과 -${pen.toFixed(2)})`);
+      } else {
+        const rem = Math.max(0, 100 - u);
+        const factor = paceOver <= 0 ? 1 : Math.max(0, 1 - paceOver / paceMargin);
+        const bonus = hb * (rem / 100) * factor;
+        if (bonus >= 0.05) {
+          s += bonus;
+          why.push(`주간 여유 ${rem}% (+${bonus.toFixed(2)})`);
+        }
+      }
+      results.push({ key: m.key, agent: m.agent, excluded: false, score: s, why, eff: pickEffort(d, m.q, selObj), q: m.q });
+    }
+
+    results.sort((a, b) => (a.excluded - b.excluded) || (b.score - a.score));
+    const win = results[0];
+    const winnerEl = document.getElementById("routeWinner");
+    if (win.excluded) {
+      winnerEl.innerHTML = `<div><strong>후보 없음 (모든 구독 한도 소진)</strong> — 한도가 풀릴 때까지 투입을 보류합니다.</div>`;
+    } else {
+      winnerEl.innerHTML =
+        `<div><span class="pill blue" style="margin:0 8px 0 0;">최종 선택</span>` +
+        `<strong style="font-size:17px;">${win.key}</strong> ` +
+        `<span style="font-family:var(--mono);font-size:13px;color:var(--ink-2)">(${win.agent} · effort: ${win.eff} · 품질 ${win.q.toFixed(1)})</span></div>` +
+        `<div style="font-family:var(--mono);font-weight:800;font-size:17px;color:var(--blue)">${win.score >= 0 ? "+" : ""}${win.score.toFixed(2)}점</div>`;
+    }
+
+    const listEl = document.getElementById("routeList");
+    listEl.innerHTML = results.map((r, i) =>
+      `<div class="route-item ${i === 0 && !r.excluded ? "top" : ""}">` +
+      `<span>${r.key}</span>` +
+      `<span class="route-score" style="color:${r.excluded ? "var(--red)" : (i === 0 ? "var(--blue)" : "var(--ink)")}">${r.excluded ? "제외" : (r.score >= 0 ? "+" : "") + r.score.toFixed(2)}</span>` +
+      `<span class="route-why">${r.why.length ? r.why.join(" · ") : "기본 점수"}</span>` +
+      `</div>`
+    ).join("");
+  }
+  [rDiff, qClaude, qCodex, qAgy, qGrok, runCodex].forEach(el => el.addEventListener("input", updateLab3));
+  updateLab3();
+
+  // ── 4. Chapter 7 Interactive Quiz (6 questions)
+  const QUIZ = [
+    {
+      q: "Q1. AI 한 명에게 작업 20개를 연달아 시킬 때 생기는 가장 큰 문제는 무엇인가요?",
+      opts: [
+        "컴퓨터 화면이 꺼진다",
+        "대화가 쌓일수록 매 호출마다 읽는 문맥이 커져 앞 약속을 놓친다 (Context Rot)",
+        "Git 브랜치를 만들 수 없다",
+        "파이썬이 실행되지 않는다"
+      ],
+      ans: 1,
+      exp: "정답! AI는 대답할 때마다 이전 대화 전체를 다시 읽습니다. 작업이 늘면 문맥이 눈덩이처럼 커져(O(N²)) 비용이 늘고 앞부분 주의력이 떨어집니다."
+    },
+    {
+      q: "Q2. v0.14에서 '상시 AI 매니저' 대신 파이썬 커널(drive.py) + 단발 판단 세션으로 바꾼 결정적 이유는?",
+      opts: [
+        "정해진 전이(투입·시험·검토·병합)는 코드가 토큰 0원으로 실수 없이 돌리고, AI는 예외 판단만 하기 위해",
+        "AI가 파이썬 코드를 못 읽어서",
+        "Git 커밋을 금지하기 위해",
+        "대시보드 색깔을 바꾸기 위해"
+      ],
+      ans: 0,
+      exp: "정답! 실측에서 상시 AI 매니저가 전체 토큰의 52~81%를 단순 조율에 썼습니다. 규칙은 코드에 맡기고 예외만 짧은 새 세션에 넘기면 평시 조율 토큰이 0이 됩니다."
+    },
+    {
+      q: "Q3. v0.17.0에서 검토 AI를 부르기 전에 '사전 시험(gate.py --check)'을 먼저 돌리는 이유는?",
+      opts: [
+        "코드를 더 길게 만들기 위해",
+        "빌드나 테스트조차 실패하는 코드를 비싼 검토 AI에게 보내는 낭비를 막기 위해",
+        "Git 워크트리를 삭제하기 위해",
+        "모델의 이름을 바꾸기 위해"
+      ],
+      ans: 1,
+      exp: "정답! 기계가 1초 만에 잡을 수 있는 빌드·테스트 실패는 사전 시험에서 바로 걸러 보완으로 돌려보내면 검토 토큰과 시간을 크게 아낄 수 있습니다."
+    },
+    {
+      q: "Q4. v0.18.4 라우팅에서 '상위 모델 아낌(over)' 벌점과 차등 cost를 넣은 의도는?",
+      opts: [
+        "어려운 작업에도 무조건 가장 약한 모델을 쓰기 위해",
+        "쉬운 작업은 충분히 해낼 수 있는 하위·여유 모델에 맡기고, 비싼 에이스 모델은 어려운 작업에 아껴 쓰기 위해",
+        "모든 모델을 한꺼번에 쿨다운에 넣기 위해",
+        "Claude와 Codex를 사용하지 않기 위해"
+      ],
+      ans: 1,
+      exp: "정답! 벤치마크 품질(q)이 난이도(d)에 못 미치면 강한 벌점으로 막되, 기준을 넘긴 쉬운 작업에서는 하위/여유 구독을 적극 활용해 전체 비용과 한도 효율을 높입니다."
+    },
+    {
+      q: "Q5. v0.18.0에서 SQLite DB(kit.db)를 도입하면서도 tasks.yaml 텍스트 파일을 없애지 않은 이유는?",
+      opts: [
+        "SQLite가 텍스트를 저장하지 못해서",
+        "바이너리 DB는 Git에 합칠 수 없으므로, 텍스트 파일을 Git 커밋·이력·사람이 직접 고치는 창구로 함께 쓰기 위해",
+        "tasks.yaml이 없으면 파이썬이 설치 안 돼서",
+        "DB 용량이 100GB가 넘어서"
+      ],
+      ans: 1,
+      exp: "정답! DB는 동시성·트랜잭션·ID 연결을 책임지고(.gitignore), 텍스트 파일은 내보내기이자 사람이 편집하면 SHA-1 해시 변화로 자동 들여오는 창구 역할을 합니다."
+    },
+    {
+      q: "Q6. v0.18.5에서 새 저장소에 Grok 워커를 투입하기 전에 신뢰 폴더 목록을 미리 확인하는 이유는?",
+      opts: [
+        "Grok이 한국어를 못 읽어서",
+        "무인 세션에서 '이 폴더를 신뢰할까요?' 확인 창에 멈춰 10분 넘게 후속 작업을 묶는 사고를 막기 위해",
+        "Grok이 인터넷을 못 써서",
+        "테스트 파일 이름을 바꾸기 위해"
+      ],
+      ans: 1,
+      exp: "정답! v0.18.4 실제 벤치에서 Grok이 신뢰 확인 창에 10분 멈춰 후속 웨이브가 밀렸습니다. 투입 전에 미리 확인하고, 실행 중 멈춰도 drive.py가 감지 즉시 다른 구독으로 재투입합니다."
+    }
+  ];
+
+  let answered = {};
+  function renderQuiz() {
+    const box = document.getElementById("quizContainer");
+    box.innerHTML = "";
+    QUIZ.forEach((item, qi) => {
+      const wrap = document.createElement("div");
+      wrap.className = "quiz-q";
+      const h = document.createElement("h4");
+      h.textContent = item.q;
+      wrap.appendChild(h);
+      const opts = document.createElement("div");
+      opts.className = "quiz-opts";
+      item.opts.forEach((txt, oi) => {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.className = "quiz-opt";
+        b.textContent = `${oi + 1}) ${txt}`;
+        if (answered[qi] !== undefined) {
+          if (oi === item.ans) b.classList.add("correct");
+          else if (oi === answered[qi]) b.classList.add("wrong");
+        }
+        b.addEventListener("click", () => {
+          answered[qi] = oi;
+          renderQuiz();
+        });
+        opts.appendChild(b);
+      });
+      wrap.appendChild(opts);
+      const exp = document.createElement("div");
+      exp.className = "quiz-exp" + (answered[qi] !== undefined ? " show" : "");
+      exp.textContent = item.exp;
+      wrap.appendChild(exp);
+      box.appendChild(wrap);
+    });
+    const correctCount = QUIZ.reduce((acc, item, i) => acc + (answered[i] === item.ans ? 1 : 0), 0);
+    const doneCount = Object.keys(answered).length;
+    document.getElementById("quizScore").textContent = `${correctCount} / ${QUIZ.length}`;
+    const rank = document.getElementById("quizRank");
+    if (doneCount < QUIZ.length) {
+      rank.textContent = `${doneCount}/${QUIZ.length}문항 응답 완료 — 나머지도 풀어 보세요!`;
+    } else if (correctCount === 6) {
+      rank.textContent = "만점! [수석 오케스트레이션 엔지니어] — 멀티 AI 하네스의 설계 원리를 완벽히 꿰뚫었습니다!";
+    } else if (correctCount >= 4) {
+      rank.textContent = "훌륭해요! [주니어 시스템 설계자] — 틀린 문항의 해설만 한 번 더 읽으면 완벽합니다.";
+    } else {
+      rank.textContent = "[견습 조율가] — 위의 실험실 1~3을 다시 만져 보고 재도전해 보세요!";
+    }
+  }
+  document.getElementById("quizReset").addEventListener("click", () => { answered = {}; renderQuiz(); });
+  renderQuiz();
+})();
+</script>
+</body>
+</html>
