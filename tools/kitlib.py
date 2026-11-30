@@ -48,6 +48,8 @@ class locked:
         self.f = None
         self.dry = dry   # 미리 보기(--dry-run)는 아무것도 쓰지 않는다: 잠금 파일도 만들지 않는다
 
+    _held = {}   # 이 프로세스가 쥔 잠금 {경로: [횟수, 파일]} — 같은 잠금을 안쪽에서 다시 잡아도 멈추지 않게(저장소 계층이 안에서 또 잡는다)
+
     def __enter__(self):
         if self.dry:
             return self
@@ -55,16 +57,30 @@ class locked:
             import fcntl
         except ImportError:
             return self
+        key = str(self.path)
+        h = locked._held.get(key)
+        if h:
+            h[0] += 1
+            self.f = h[1]
+            return self
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.f = open(self.path, "a")
         fcntl.flock(self.f, fcntl.LOCK_EX)
+        locked._held[key] = [1, self.f]
         return self
 
     def __exit__(self, *exc):
         if self.f:
             import fcntl
+            h = locked._held.get(str(self.path))
+            if h and h[0] > 1:
+                h[0] -= 1
+                self.f = None
+                return False
+            locked._held.pop(str(self.path), None)
             fcntl.flock(self.f, fcntl.LOCK_UN)
             self.f.close()
+            self.f = None
         return False
 
 
@@ -130,13 +146,11 @@ def log_event(repo, kind, task="", **fields):
     (되짚기·지표). 쓰기 실패는 무시한다(기록 때문에 운영이 멈추지 않게)."""
     import time as _t
     try:
-        p = Path(repo) / "orchestration" / "state" / "events.jsonl"
-        p.parent.mkdir(parents=True, exist_ok=True)
         rec = {"ts": _t.strftime("%Y-%m-%dT%H:%M:%S"), "kind": kind, "task": task}
         rec.update({k: v for k, v in fields.items() if v not in (None, "")})
-        with locked(repo, "events"), open(p, "a", encoding="utf-8") as f:
-            f.write(json.dumps(rec, ensure_ascii=False) + "\n")
-    except OSError:
+        import store
+        store.add_event(repo, rec)   # 상태 저장소(DB) + events.jsonl
+    except Exception:   # noqa: BLE001  (기록 때문에 운영이 멈추지 않게)
         pass
 
 
@@ -226,6 +240,9 @@ def load_archive(repo, cfg):
 
 def all_tasks(repo, cfg, override=None):
     """(tasks.yaml data, {id: 작업}) — 보관 파일 작업도 포함한다(같은 ID면 tasks.yaml이 이긴다)."""
+    if not override:   # 상태 저장소(DB)에서 읽는다. tasks.yaml이 바뀌었으면 먼저 들여온다
+        import store
+        return store.all_tasks(repo, cfg)
     data, _ = load_tasks_text(tasks_path(repo, cfg, override).read_text(encoding="utf-8"))
     out = {}
     for t in load_archive(repo, cfg) + [t for t in (data.get("tasks") or []) if isinstance(t, dict)]:

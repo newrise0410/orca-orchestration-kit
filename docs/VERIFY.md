@@ -258,6 +258,14 @@ v0.4.1(10장)에서 snap 설치본은 작업 폴더 신뢰 확인 창에 막혔�
 - 시험 165/165(이전 157 + 8): 이메일 도메인(example.com·하위 도메인 통과, notexample.com 걸림), pre-push(설정 못 읽으면 막고 이유 출력, `KIT_HOOK_NO_CONFIG_OK=1`이면 통과), cleanup(둘째 쪽 워커 목록의 진행 중 디스패치로 보류, `--cursor` 호출), launch(JSON `result.task.id`로 Task ID — 출력 속 다른 `task_…` 문자열에 속지 않음, worker-start 실패면 `task-update --status failed --result cancelled`), 쓰기 잠금(두 스레드가 차례로, 잠금 파일은 .gitignore), quota_watch 안전장치(실행 기록에 completed가 있으면 `automations edit --disabled`와 매니저 알림, 사전 확인은 그래도 1).
 - 시험이 잡은 시험 결함: pre-push 시험이 상대 경로로 훅을 불러 `cd` 뒤 파일을 못 찾았고, '막는다' 시험은 그 오류(종료코드 2)로 잘못 통과하고 있었다. 절대 경로로 부르고 막은 이유 문구까지 확인한다.
 
+## 42. v0.18.0: 상태 저장소 SQLite (2026-11-30)
+- 결정: 범위는 '작업 정의까지 전부', Git 처리는 'DB는 미추적, 텍스트 내보내기 커밋'. 그래서 `tasks.yaml`을 없애지 않았다 — 작업의 원본은 DB지만 내보내기이자 사람이 고치는 창구로 남는다(고치면 들여온다). 작업을 DB에만 두고 파일을 없애면 clone·이력·사람의 명세 작성 경로가 다 끊긴다.
+- 시험 288/288(이전 283 + 5, 기존 1건은 판정 줄에 dispatch 칸이 붙어 패턴만 고침). 기존 시험 283건은 손대지 않고 통과했다: 시험들이 `tasks.yaml`·tsv를 직접 덧붙이고 직접 읽는데, 들여오기·내보내기가 그 둘을 매번 맞춘다는 뜻이다. 새 시험: DB 생성·gitignore·표별 일치 / 손으로 더한 작업 들여오기와 줄 단위 반영(주석·줄 끝 주석·따옴표 안 `hold:` 글자 보존) / 여러 줄 값 항목은 통째 다시 쓰기 / 6개 프로세스 동시 status 변경 / 행 번호 순서·같은 초 판정의 ID 연결·DB 삭제 뒤 재구성.
+- DB로 옮긴 것: 작업, 투입(dispatch), 검토 판정(feedback, dispatch 칸 추가), 한도 전환 기록, 이력(events), `drive.json`·`advance.json`. 읽기·쓰기 경로는 `kitlib.all_tasks`·`log_event`, `routing.read_*`, `store.update_task`·`add_*`·`kv_*`.
+- 옮기지 않은 것: 캐시·쿨다운류(`models_cache`·`quota_cache`·`jev_cache`·`cooldown`·`cli_update`·`sweep`·`quota_wait`·`quota_accounts`), `dispatch_accounts.tsv`, `issues.md`, 명세·증적 파일. 그리고 일부 읽기 도구는 아직 내보내기 파일을 직접 읽는다(`metrics.py`·`compare_ab.py`의 events.jsonl, `validate_dag.py`·`archive_tasks.py`의 tasks.yaml 본문). 파일이 DB와 맞춰져 있어 결과는 같지만 DB 질의로 바꾸지는 않았다.
+- 알려 둘 동작: 미리 보기(`--dry-run`)도 읽으려면 DB를 만든다(v0.16.5의 '미리 보기는 아무것도 쓰지 않는다'에서 kit.db는 예외다. 잠금 파일·Git 객체는 여전히 없다). 보관된 작업(tasks.archive.yaml)의 칸을 도구로 바꾸면 DB에만 반영되고 다음 들여오기 때 보관 파일 값으로 돌아간다. 이벤트를 한 줄 더할 때마다 events.jsonl 전체 해시를 다시 잰다(파일이 수십 MB가 되면 느려질 수 있다 — 재지 않았다).
+- 확인하지 못한 것: 실제 프로젝트(현장)의 큰 상태 파일로 들여오기, 네트워크 파일시스템 위의 SQLite(WAL), 여러 PC가 같은 저장소를 번갈아 돌릴 때의 들여오기 충돌(양쪽에서 텍스트 파일이 달라진 채 pull하면 Git 병합 결과를 그대로 들여온다).
+
 ## 41. v0.17.0: 검토 전에 시험 · 보완 세션 재사용 (2026-11-30)
 - 계기: Orkestra(github.com/andyyaro/orkestra)와의 비교. 같은 기능인데 그쪽이 싸게 하는 세 가지(시험을 검토 앞에, 고치는 차수는 같은 세션에서, 무인 세션에 확인 창 금지 명시)를 옮겼다. 그리고 v0.16.3 A/B 실기동(10작업)의 결과: 품질 50/50 동률, 8작업 병렬 구간은 키트가 앞섬, 총 완료는 단독 세션이 2.3분 앞섬, 총토큰은 키트가 1.9배(워커 10개가 저장소를 매번 새로 읽는 고정비).
 - 시험 283/283(이전 277 + 6): `gate.py --check` 실패 시 rc 1·통합 브랜치와 status 그대로·`pretest` 이벤트 / `advance.py` 실제 실행으로 '통과 보고 → 사전 시험 실패 → 검토 dispatch 없음 → 보완 명세에 실패 출력' / 보완 투입이 `worker-start --task … --terminal term_pt1`로 나가고 `--agent` 호출이 없음 / 고친 뒤 두 번째 보고에서 사전 시험 통과 → 검토 투입 / 재사용 조건 다섯 경우 / effort 상한과 접미사 매칭.

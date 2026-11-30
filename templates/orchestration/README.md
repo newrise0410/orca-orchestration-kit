@@ -136,3 +136,6 @@ L1 작업은 소속 req/*를 모두 머지하고, 모듈 스모크를 통과하�
 | 작업 명세 템플릿 `templates/<이름>.md` | `templates/<이름>.local.md` (예: `worker-spec.local.md`) | 렌더러가 명세의 '## 종료' 앞에 넣는다. `{branch}` 같은 자리표시자를 쓸 수 있다 |
 | 매니저 명세 | `sessions/MANAGER.local.md` | 매니저 기동 명세 끝에 붙는다 |
 | 마스터 명세 | `sessions/MASTER.local.md` | 마스터가 MASTER.md 다음에 읽는다 |
+
+## 상태 저장소
+작업·투입·검토 판정·이력의 원본은 `state/kit.db`(SQLite, Git에 넣지 않음)다. `tasks.yaml`과 `state/*.tsv`는 그 내보내기이고 커밋된다. `tasks.yaml`은 손으로 고쳐도 된다 — 다음 도구 실행 때 DB로 들여온다. 점검은 `python3 orchestration/tools/store.py status`, 파일에서 다시 만들기는 `rebuild`.

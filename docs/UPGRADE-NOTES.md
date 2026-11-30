@@ -6,7 +6,7 @@
 적용 절차는 `skills/orca-orchestration-kit/references/upgrade.md`(적용 직전·끝에 매니저에게 알리고, 키트가 바꾼 경로만 커밋).
 아래는 매니저가 **한 번만 다시 익히면 되게** 묶음마다 바뀐 운영을 모은 것이다.
 
-## 다음 묶음: v0.8.4 → v0.17.0 (v0.8.5 · v0.9.0 · v0.9.1 · v0.10.0 · v0.10.1 · v0.11.0 · v0.12.0 · v0.12.1 · v0.12.2 · v0.12.3 · v0.13.0 · v0.14.0 · v0.14.1 · v0.14.2 · v0.15.0 · v0.16.0 · v0.16.1 · v0.16.2 · v0.16.3 · v0.16.4 · v0.16.5 · v0.16.6 · v0.17.0)
+## 다음 묶음: v0.8.4 → v0.18.0 (v0.8.5 · v0.9.0 · v0.9.1 · v0.10.0 · v0.10.1 · v0.11.0 · v0.12.0 · v0.12.1 · v0.12.2 · v0.12.3 · v0.13.0 · v0.14.0 · v0.14.1 · v0.14.2 · v0.15.0 · v0.16.0 · v0.16.1 · v0.16.2 · v0.16.3 · v0.16.4 · v0.16.5 · v0.16.6 · v0.17.0 · v0.18.0)
 
 ### 매니저가 새로 할 일
 1. **투입 전에 약속과 반례를 닫는다.** L1·L2 작업에 `guarantees`(보장하는 것)와 `out_of_scope`(범위 밖)를 적고, 판정·차단·가림·폴트 작업은 정상 입력에서 오판하지 않는 조건을 `counterexamples`(또는 `guarantees`)에 적는다. `validate_dag.py`가 빠진 항목과 열린·모호한 약속('언제나', '적절히' 등)을 경고한다(v0.9.0 · v0.16.0). 이미 돌고 있는 작업은 다음 차수(보완·이어받기)를 낼 때 적는다.
@@ -55,4 +55,5 @@
 - (v0.16.4) tasks.yaml에 흐름형 항목(`- {id: …}`)의 값이 여러 줄에 걸친 곳이 있으면 한 줄로 고친다 — `task_status.py`가 그 칸의 수정을 거부한다. 판단 세션이 오류·시간 초과·실패 보고로 끝나면 그 세션이 적어 둔 요청은 실행되지 않고 `orchestration/state/drive/requests.unrun-N.jsonl`에 남는다(다음 판단 세션이 안건으로 받는다). 통합 브랜치에서 직접 하는 작업(`branch: int/…`)은 관문 대상이 아니다: `gate.py`가 받지 않고 `status merged`로 닫는다. 판단 명세 틀(`judge-spec.md`)을 고쳐 쓴 프로젝트는 안건 절 제목 '## 처리할 일'을 유지한다.
 - (v0.16.5) 검토·보완 워커가 도는 작업에 `launch.sh --review`·`--retry`를 다시 내면 보류된다. 일부러 하나 더 띄우려면 `--force`.
 - (v0.17.0) 구현 통과 보고가 오면 검토 전에 build·전체 시험이 한 번 돈다(시험 슬롯 사용, drive 한 바퀴가 그만큼 길어진다). `project.build_cmd`·`test_cmd`가 비어 있으면 건너뛴다. 끄려면 kit.yaml `flow.test_before_review: false`(kit.yaml은 프로젝트 소유라 키가 없으면 켜진 것으로 본다). 보완 워커는 앞 구현 워커의 터미널에서 이어진다 — 끝난 구현 워커의 터미널을 손으로 닫으면 새 워커로 뜬다. 끄려면 `flow.retry_reuse_session: false`. models.yaml에 `max_first_effort: {work: high}`를 더하지 않아도 기본값이 high다(xhigh를 첫 시도부터 쓰려면 `max_first_effort: {}`).
-- 커밋: `[L0] orchestration kit v0.17.0 upgrade`(apply 출력의 경로만)
+- (v0.18.0) 상태 저장소가 SQLite(`orchestration/state/kit.db`)가 된다. 따로 옮길 것은 없다: 적용 뒤 처음 도는 도구가 지금 있는 `tasks.yaml`·`state/*.tsv`·`events.jsonl`·`drive.json`·`advance.json`을 읽어 DB를 만든다. `.gitignore`에 `kit.db`·`kit.db-wal`·`kit.db-shm`가 더해지는지 확인한다(apply가 넣는다). `tasks.yaml`은 전처럼 손으로 고쳐도 된다(다음 실행 때 들여온다). 다만 도구가 줄 단위로 못 고치는 항목이 있으면 파일을 통째 다시 써서 그때 주석·서식이 사라진다. 이상하면 `python3 orchestration/tools/store.py status`로 보고 `rebuild`로 파일에서 다시 만든다. 여러 PC에서 같은 저장소를 돌릴 때 이력은 전처럼 커밋된 텍스트 파일로 따라온다.
+- 커밋: `[L0] orchestration kit v0.18.0 upgrade`(apply 출력의 경로만)

@@ -752,7 +752,7 @@ rv1=$(awk -F'\t' '$1=="X-AD-RV"{d=$3} END{print d}' orchestration/state/dispatch
 mkdir -p "$W/wt-x-sw/docs/06_evidence/X-AD-RV"; printf '# 검토 X-AD\n- H1 영역분리: api/ad가 다른 모듈 상태를 바꾼다(재현: pytest tests/ad)\n' > "$W/wt-x-sw/docs/06_evidence/X-AD-RV/report.md"
 done_msg msg_d2 "$rv1" "판정: 차단 · H 1 · M 2 · 계열: 영역분리" docs/06_evidence/X-AD-RV/report.md
 o=$($AD FAKE_SW_DID=$rv1 $SW python3 $T/advance.py 2>&1)
-check "advance: 검토 '판정: 차단 · 계열' → 실적 major·계열 기록 · 보고서를 지적으로 보완 투입 r1 · status running" bash -c 'grep -q "^\[자동\] X-AD: 검토 차단(계열 영역분리, H 1) → 실적 major 기록 · 보완 투입 --suffix r1" <<<"$0" && grep -q "	X-AD	.*영역분리$" orchestration/state/route_feedback.tsv && grep -q "H1 영역분리" orchestration/specs/X-AD.retry-r1.md && grep -A12 "id: X-AD" orchestration/tasks.yaml | grep -q "status: running"' "$o"
+check "advance: 검토 '판정: 차단 · 계열' → 실적 major·계열 기록 · 보고서를 지적으로 보완 투입 r1 · status running" bash -c 'grep -q "^\[자동\] X-AD: 검토 차단(계열 영역분리, H 1) → 실적 major 기록 · 보완 투입 --suffix r1" <<<"$0" && grep -q "	X-AD	.*영역분리	ctx_[0-9a-z_]*$" orchestration/state/route_feedback.tsv && grep -q "H1 영역분리" orchestration/specs/X-AD.retry-r1.md && grep -A12 "id: X-AD" orchestration/tasks.yaml | grep -q "status: running"' "$o"
 rt1=$(awk -F'\t' '$1=="X-AD retry-r1"{d=$3} END{print d}' orchestration/state/dispatch.tsv)
 done_msg msg_d3 "$rt1" "결과: 통과"
 o=$($AD $SW python3 $T/advance.py 2>&1)
@@ -2096,6 +2096,69 @@ PY
 )
 check "routing 첫 시도 effort 상한(high, 실패 뒤·하한이 높으면 풀림) · metrics: 접미사 붙은 워크트리 이름 매칭" bash -c 'grep -q CAP-OK <<<"$0"' "$eo"
 rm -f v17-inbox.json; git worktree remove --force "$W/wt-pt" >/dev/null 2>&1; git branch -D req/X-PT >/dev/null 2>&1
+
+# 7-10) v0.18.0: 상태 저장소(SQLite) — DB가 원본, 텍스트 파일은 내보내기(사람이 고치면 들여온다)
+so=$(python3 $T/store.py status 2>&1)
+check "store: kit.db가 생기고 Git에는 넣지 않으며 표마다 파일과 일치" bash -c 'test -f orchestration/state/kit.db && git check-ignore -q orchestration/state/kit.db && test "$(grep -c "파일과 일치" <<<"$0")" = 5' "$so"
+cat >> orchestration/tasks.yaml <<'YAML'
+# 사람이 단 주석: 이 줄은 status를 바꿔도 남아야 한다
+- {id: X-DB1, title: "저장소 시험, hold: 글자", layer: L2, module: api, branch: req/X-DB1, base: int/api, deps: [], write_scope: [api/], acceptance: "d", guarantees: ["d"], out_of_scope: ["x"], status: todo}   # 줄 끝 주석
+- {id: X-DB2, title: 여러 줄 값, layer: L2, module: api, branch: req/X-DB2, base: int/api, deps: [], write_scope: [api/], acceptance: "첫 줄
+     둘째 줄", guarantees: ["d"], out_of_scope: ["x"], status: todo}
+YAML
+python3 $T/task_status.py X-DB1 ready --hold "범위 결정 대기" >/dev/null 2>&1; python3 $T/task_status.py X-DB1 --unhold >/dev/null 2>&1
+check "store: 손으로 더한 작업을 들여오고, status·hold 변경은 그 줄만 고쳐 주석·서식을 지킨다" bash -c '
+grep -q "^# 사람이 단 주석" orchestration/tasks.yaml && grep -q "^- {id: X-DB1, title: \"저장소 시험, hold: 글자\".*status: ready}   # 줄 끝 주석$" orchestration/tasks.yaml &&
+python3 -c "
+import sys, yaml; sys.path.insert(0, \"$0\"); import kitlib
+repo = kitlib.repo_root(None); cfg = kitlib.load_config(repo); t = kitlib.all_tasks(repo, cfg)[1]
+f = {x[\"id\"]: x for x in yaml.safe_load(open(\"orchestration/tasks.yaml\"))[\"tasks\"]}
+assert t[\"X-DB1\"][\"status\"] == \"ready\" and \"hold\" not in t[\"X-DB1\"] and t[\"X-DB1\"] == f[\"X-DB1\"], t[\"X-DB1\"]"' "$T"
+python3 $T/task_status.py X-DB2 ready >/dev/null 2>&1; db2rc=$?
+check "store: 줄 단위로 못 고치는 항목(여러 줄 값)도 DB에서 바꾸고 파일을 통째 다시 쓴다(다른 작업·ID는 그대로)" bash -c '
+test "$1" = 0 && python3 -c "
+import sys, yaml; sys.path.insert(0, \"$0\"); import kitlib
+repo = kitlib.repo_root(None); cfg = kitlib.load_config(repo); t = kitlib.all_tasks(repo, cfg)[1]
+f = {x[\"id\"]: x for x in yaml.safe_load(open(\"orchestration/tasks.yaml\"))[\"tasks\"]}
+assert t[\"X-DB2\"][\"status\"] == \"ready\" and t[\"X-DB2\"][\"acceptance\"] == \"첫 줄 둘째 줄\", t[\"X-DB2\"]
+assert set(f) == {k for k, v in t.items()} - set(kitlib.load_archive(repo, cfg) and [x[\"id\"] for x in kitlib.load_archive(repo, cfg)] or []) or set(f) <= set(t)
+assert f[\"X-DB1\"][\"status\"] == \"ready\" and f[\"X-DB2\"] == t[\"X-DB2\"]"' "$T" "$db2rc"
+for i in 1 2 3 4 5 6; do printf -- '- {id: X-PAR%s, title: 동시 %s, layer: L2, module: api, branch: req/X-PAR%s, base: int/api, deps: [], write_scope: [api/], acceptance: "p", guarantees: ["p"], out_of_scope: ["x"], status: todo}\n' $i $i $i >> orchestration/tasks.yaml; done
+for i in 1 2 3 4 5 6; do python3 $T/task_status.py X-PAR$i ready >/dev/null 2>&1 & done; wait
+check "store: 여러 프로세스가 동시에 다른 작업의 status를 바꿔도 모두 반영되고 파일이 깨지지 않는다" python3 -c "
+import sys, yaml; sys.path.insert(0, '$T'); import kitlib
+repo = kitlib.repo_root(None); cfg = kitlib.load_config(repo); t = kitlib.all_tasks(repo, cfg)[1]
+f = {x['id']: x for x in yaml.safe_load(open('orchestration/tasks.yaml'))['tasks']}
+assert all(t[f'X-PAR{i}']['status'] == 'ready' and f[f'X-PAR{i}']['status'] == 'ready' for i in range(1, 7)), [t[f'X-PAR{i}']['status'] for i in range(1, 7)]"
+do=$(python3 - "$T" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1])
+import gate, kitlib, routing, store
+repo = kitlib.repo_root(None); cfg = kitlib.load_config(repo)
+tasks = kitlib.all_tasks(repo, cfg)[1]
+rows = routing.read_dispatch(repo, set(tasks))
+assert rows and [r["n"] for r in rows] == sorted(r["n"] for r in rows) and len({r["n"] for r in rows}) == len(rows)
+n0 = len(rows)
+# 판정은 dispatch ID로 묶는다: 검토 투입과 같은 초에 적힌 판정이라도 그 투입의 것이면 통과, 다른 투입의 것이면 아니다
+store.add_dispatch(repo, title="X-DB1-RV", otid="task_db1", did="ctx_db1_rv", name="x-db1-rv", ts="2026-11-30 12:00:00", agent="codex", model="gpt", effort="high")
+assert len(routing.read_dispatch(repo, set(tasks))) == n0 + 1
+store.add_feedback(repo, "2026-11-30 12:00:00", "X-DB1", 1.0, "다른 투입의 판정", "", did="ctx_other")
+ok, why = gate.review_passed(repo, cfg, tasks, "X-DB1"); assert not ok and "판정 기록 없음" in why, (ok, why)
+store.add_feedback(repo, "2026-11-30 12:00:00", "X-DB1", 1.0, "이 검토의 판정", "", did="ctx_db1_rv")
+assert gate.review_passed(repo, cfg, tasks, "X-DB1") == (True, "")
+fb = [f for f in routing.read_feedback(repo) if f["kit_id"] == "X-DB1"]
+assert [f["did"] for f in fb] == ["ctx_other", "ctx_db1_rv"]
+print("LINK-OK")
+# DB를 지우고 텍스트 파일에서 다시 만든다(새로 clone한 저장소와 같다)
+before = (len(kitlib.all_tasks(repo, cfg)[1]), len(store.dispatch_rows(repo)), len(store.feedback_rows(repo)), len(store.switch_rows(repo)))
+store.rebuild(repo, cfg)
+after = (len(kitlib.all_tasks(repo, cfg)[1]), len(store.dispatch_rows(repo)), len(store.feedback_rows(repo)), len(store.switch_rows(repo)))
+assert before == after and before[0] > 5 and before[1] > 5, (before, after)
+assert [f["did"] for f in routing.read_feedback(repo) if f["kit_id"] == "X-DB1"] == ["ctx_other", "ctx_db1_rv"]
+print("REBUILD-OK")
+PY
+)
+check "store: 투입 순서는 행 번호 · 검토 판정은 dispatch ID로 묶인다(같은 초라도) · DB를 지워도 텍스트 파일에서 그대로 다시 만든다" bash -c 'grep -q LINK-OK <<<"$0" && grep -q REBUILD-OK <<<"$0"' "$do"
 
 # v0.16 시험 뒤 원상 복구 (뒤 대시보드 시험이 이전 상태를 그대로 쓰게)
 cp "$W/v16-bak/kit.yaml" orchestration/kit.yaml

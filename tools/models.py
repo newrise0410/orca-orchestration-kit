@@ -356,11 +356,9 @@ def cmd_feedback(a):
     if a.id not in tasks:
         print(f"알 수 없는 작업 {a.id}", file=sys.stderr)
         return 1
-    p = routing.state_dir(repo) / "route_feedback.tsv"
-    p.parent.mkdir(parents=True, exist_ok=True)
-    with kitlib.locked(repo), open(p, "a", encoding="utf-8") as f:
-        f.write("\t".join([dt.datetime.now().strftime("%F %T"), a.id, str(VERDICT[a.verdict]), (a.note or "").replace("\t", " "),
-                           (a.category or "").replace("\t", " ").strip()]) + "\n")
+    import store
+    store.add_feedback(repo, dt.datetime.now().strftime("%F %T"), a.id, VERDICT[a.verdict], (a.note or "").replace("\t", " "),
+                       (a.category or "").replace("\t", " ").strip(), did=(getattr(a, "dispatch", None) or "").strip())
     kitlib.log_event(repo, "feedback", a.id, verdict=a.verdict, category=(a.category or "").strip(), note=a.note or "")
     print(f"{a.id}: {a.verdict} ({VERDICT[a.verdict]})" + (f" · 계열 {a.category}" if a.category else "") + " 기록 → 마지막 구현 투입의 실적에 반영")
     return 0
@@ -401,6 +399,7 @@ def main(argv=None):
     p.add_argument("id")
     p.add_argument("verdict", choices=list(VERDICT))
     p.add_argument("--note")
+    p.add_argument("--dispatch", help="이 판정이 난 투입(dispatch ID). 적으면 병합 관문이 '마지막 검토의 판정'을 시각이 아니라 이 ID로 찾는다")
     p.add_argument("--category", help="차단 원인 계열(같은 구조적 원인이면 같은 이름. 예: 영역분리). 같은 계열이 연속되면 정지 점검이 범위 결정을 권한다")
     a = ap.parse_args(argv)
     return {"discover": cmd_discover, "update": cmd_update, "bench": cmd_bench, "quota": cmd_quota, "route": cmd_route, "plan": cmd_plan, "stats": cmd_stats,

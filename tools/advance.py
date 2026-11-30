@@ -31,6 +31,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import kitlib  # noqa: E402
 import routing  # noqa: E402
+import store  # noqa: E402
 import task_status  # noqa: E402
 
 T = Path(__file__).resolve().parent
@@ -75,10 +76,8 @@ def state_path(repo):
 
 
 def read_state(repo):
-    try:
-        return json.loads(state_path(repo).read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return {}
+    st = store.kv_get(repo, "advance", {})
+    return dict(st) if isinstance(st, dict) else {}
 
 
 def next_suffix(rows, tid, mode, repo, kind):
@@ -147,8 +146,8 @@ def _run_advance(repo, cfg, wr, flow, max_age, lim, a):
     rows = routing.read_dispatch(repo, set(tasks))
     by_did = {r["did"]: r for r in rows}
     try:   # drive.py가 띄운 판단 세션의 보고는 drive가 받는다
-        judges = set(json.loads((routing.state_dir(repo) / "drive.json").read_text(encoding="utf-8")).get("judges") or [])
-    except (OSError, ValueError):
+        judges = set((store.kv_get(repo, "drive", {}) or {}).get("judges") or [])
+    except (OSError, ValueError, AttributeError):
         judges = set()
     ws = {}
     try:
@@ -209,7 +208,7 @@ def _run_advance(repo, cfg, wr, flow, max_age, lim, a):
         if rc not in (1, 3):   # 시험을 돌리지 못했다(브랜치 없음·hold 등) → 막지 않고 검토로
             note("참고", tid, f"사전 시험을 돌리지 못해 건너뛴다(rc {rc}): {first}")
             return False
-        run_tool([sys.executable, str(T / "models.py"), "feedback", tid, "fail", "--note", f"advance: {r['title']} 실패/거절(사전 시험)"], False)
+        run_tool([sys.executable, str(T / "models.py"), "feedback", tid, "fail", "--dispatch", did, "--note", f"advance: {r['title']} 실패/거절(사전 시험)"], False)
         ri = next(i for i, x in enumerate(rows) if x is r)
         since = [x for x in rows[:ri + 1] if x["kit_id"] == tid]
         last_rv = max((i for i, x in enumerate(since) if x["mode"] == "review"), default=-1)
@@ -231,7 +230,7 @@ def _run_advance(repo, cfg, wr, flow, max_age, lim, a):
         if rc2 == 0:
             if str(t_.get("status", "")).lower() != "running":   # 보완이 도는 동안은 running
                 with kitlib.locked(repo):
-                    tpath.write_text(task_status.set_status(tpath.read_text(encoding="utf-8"), tid, "running"), encoding="utf-8")
+                    store.set_status(repo, cfg, tid, "running")
             note("자동", tid, f"구현 통과 보고 → {kind} → 검토 없이 보완 투입 --suffix {sfx}: {first}", message=mid, did=did, suffix=sfx, pretest="fail")
         else:
             note("판단", tid, f"{kind}인데 보완 투입도 실패 → failedStage 확인 뒤 tools/launch.sh --retry {nf.relative_to(repo)} --suffix {sfx} {tid}: "
@@ -274,14 +273,14 @@ def _run_advance(repo, cfg, wr, flow, max_age, lim, a):
                 continue
             if p["verdict"] == "통과":
                 verdict = "minor" if (p["m"] or 0) > 0 else "pass"
-                rc, o = run_tool([sys.executable, str(T / "models.py"), "feedback", tid, verdict, "--note", f"advance: 검토 {r['title']} 통과"], a.dry_run)
+                rc, o = run_tool([sys.executable, str(T / "models.py"), "feedback", tid, verdict, "--dispatch", did, "--note", f"advance: 검토 {r['title']} 통과"], a.dry_run)
                 if not gate(tid, f"검토 통과(실적 {verdict})", message=mid, did=did, verdict=verdict):
                     note("판단", tid, f"검토 통과(실적 {verdict}) → 병합 관문(tools/gate.py {tid} — build → 전체 시험 → 반영을 한 번에. flow.auto_gate를 켜면 자동)",
                          message=mid, did=did, verdict=verdict)
             elif p["verdict"] == "차단":
                 cats = p["categories"]
                 verdict = "major"
-                args = [sys.executable, str(T / "models.py"), "feedback", tid, verdict, "--note", f"advance: 검토 {r['title']} 차단 H {p['h'] if p['h'] is not None else '?'}"]
+                args = [sys.executable, str(T / "models.py"), "feedback", tid, verdict, "--dispatch", did, "--note", f"advance: 검토 {r['title']} 차단 H {p['h'] if p['h'] is not None else '?'}"]
                 if cats:
                     args += ["--category", ",".join(cats)]
                 rc, o = run_tool(args, a.dry_run)
@@ -293,8 +292,7 @@ def _run_advance(repo, cfg, wr, flow, max_age, lim, a):
                     reason = f"범위 결정 필요: 계열 {flag[3]} {flag[2]}회 연속(advance)"
                     if not a.dry_run:
                         with kitlib.locked(repo):
-                            tpath.write_text(task_status.set_field(tpath.read_text(encoding="utf-8"), tid, "hold", json.dumps(reason, ensure_ascii=False)),
-                                             encoding="utf-8")
+                            store.update_task(repo, cfg, tid, {"hold": reason})
                     note("판단", tid, f"{reason} → hold로 묶었다. 보완을 또 내지 말고 범위 선택지(축소·기본 차단·범위 밖)를 마스터에 올린다(procedures/review.md 3)",
                          message=mid, did=did, category=flag[3])
                 elif not cats:
@@ -315,7 +313,7 @@ def _run_advance(repo, cfg, wr, flow, max_age, lim, a):
                         rc, o = run_tool([str(T / "launch.sh"), "--retry", str(nf.relative_to(repo)), "--suffix", sfx, tid], a.dry_run)
                         if rc == 0 and not a.dry_run:   # 보완이 도는 동안은 running(그 보고가 오면 다시 review로)
                             with kitlib.locked(repo):
-                                tpath.write_text(task_status.set_status(tpath.read_text(encoding="utf-8"), tid, "running"), encoding="utf-8")
+                                store.set_status(repo, cfg, tid, "running")
                         if rc == 0:
                             note("자동", tid, f"검토 차단(계열 {', '.join(cats)}, H {p['h'] if p['h'] is not None else '?'}) → 실적 major 기록 · 보완 투입 --suffix {sfx}",
                                  message=mid, did=did, category=cats[0], suffix=sfx)
@@ -347,7 +345,7 @@ def _run_advance(repo, cfg, wr, flow, max_age, lim, a):
                 fresh = [x for x in routing.read_dispatch(repo, set(tasks)) if x["kit_id"] == tid and x["mode"] == "review" and x["did"] not in dids]
                 if not a.dry_run and (rc == 0 or fresh):
                     with kitlib.locked(repo):
-                        tpath.write_text(task_status.set_status(tpath.read_text(encoding="utf-8"), tid, "review"), encoding="utf-8")
+                        store.set_status(repo, cfg, tid, "review")
                 why = o.splitlines()[-1] if o else "?"
                 if rc == 0:
                     note("자동", tid, f"구현 통과 → status review · 검토 투입" + (f" {prior + 1}회차" if prior else ""), message=mid, did=did)
@@ -361,7 +359,7 @@ def _run_advance(repo, cfg, wr, flow, max_age, lim, a):
             note("판단", tid, "부분 완료 → 보고의 남은 목록으로 다음 차수(<ID>a/b)를 낸다", message=mid, did=did)
         else:
             if p["result"] == "실패" or str(p["outcome"] or "").lower() == "failed":
-                run_tool([sys.executable, str(T / "models.py"), "feedback", tid, "fail", "--note", f"advance: {r['title']} 실패/거절"], a.dry_run)
+                run_tool([sys.executable, str(T / "models.py"), "feedback", tid, "fail", "--dispatch", did, "--note", f"advance: {r['title']} 실패/거절"], a.dry_run)
             note("판단", tid, f"구현 결과 {p['result'] or '형식 없음'}(outcome {p['outcome'] or '?'}) → 원인을 보고 보완·재투입·질문", message=mid, did=did)
         mark()
     if pending_gates:
@@ -375,9 +373,7 @@ def _run_advance(repo, cfg, wr, flow, max_age, lim, a):
     if not a.dry_run:
         st["processed"] = sorted(done)[-1000:]
         st["last_run"] = now
-        p_ = state_path(repo)
-        p_.parent.mkdir(parents=True, exist_ok=True)
-        p_.write_text(json.dumps(st, ensure_ascii=False, indent=1), encoding="utf-8")
+        store.kv_set(repo, "advance", st, indent=1)
     if not out:
         print("새 worker_done 없음")
         return 0

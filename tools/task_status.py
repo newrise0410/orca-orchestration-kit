@@ -227,15 +227,27 @@ def main(argv=None):
         ap.error("status 또는 --hold/--unhold 중 하나는 지정해야 한다")
     repo = kitlib.repo_root(a.repo)
     p = kitlib.tasks_path(repo, kitlib.load_config(repo, a.config), a.tasks)
-    with kitlib.locked(repo):
-        txt = p.read_text(encoding="utf-8")
+    cfg = kitlib.load_config(repo, a.config)
+    if a.tasks:   # 다른 파일을 지정하면 그 파일만 줄 단위로 고친다(저장소 밖)
+        with kitlib.locked(repo):
+            txt = p.read_text(encoding="utf-8")
+            if a.status:
+                txt = set_status(txt, a.id, a.status)
+            if a.hold:
+                txt = set_field(txt, a.id, "hold", json.dumps(a.hold, ensure_ascii=False))
+            elif a.unhold or a.hold == "":
+                txt = unset_field(txt, a.id, "hold")
+            p.write_text(txt, encoding="utf-8")
+    else:
+        import store
+        ch = {}
         if a.status:
-            txt = set_status(txt, a.id, a.status)
-        if a.hold is not None:
-            txt = set_field(txt, a.id, "hold", json.dumps(a.hold, ensure_ascii=False)) if a.hold else unset_field(txt, a.id, "hold")
-        elif a.unhold:
-            txt = unset_field(txt, a.id, "hold")
-        p.write_text(txt, encoding="utf-8")
+            ch["status"] = a.status
+        if a.hold:
+            ch["hold"] = a.hold
+        elif a.unhold or a.hold == "":
+            ch["hold"] = None
+        store.update_task(repo, cfg, a.id, ch)
     if a.status:
         kitlib.log_event(repo, "status", a.id, status=a.status)
     if a.hold is not None or a.unhold:

@@ -30,6 +30,7 @@ from pathlib import Path
 T = Path(__file__).resolve().parent
 sys.path.insert(0, str(T))
 import kitlib  # noqa: E402
+import store  # noqa: E402
 import task_status  # noqa: E402
 
 
@@ -179,8 +180,10 @@ def review_passed(repo, cfg, tasks, tid):
     li = max(i for i, r in enumerate(rows) if r is last)
     if any(r["mode"] != "review" for r in rows[li + 1:]):
         return False, "마지막 검토 뒤에 보완 투입이 있다(다시 검토 전)"
-    # 검토는 투입한 그 초에 끝나지 않는다: 같은 초의 판정은 이전 차수 것이다
-    fb = [f for f in routing.read_feedback(repo) if f["kit_id"] == tid and f["ts"] > last["ts"]]
+    # 판정은 그 검토 투입의 것이어야 한다: dispatch ID가 적힌 판정은 ID로 묶는다. ID 없는 기록(손으로 남긴 판정·예전 기록)은
+    # 시각으로 본다 — 검토는 투입한 그 초에 끝나지 않으므로 같은 초의 판정은 이전 차수 것이다
+    fb = [f for f in routing.read_feedback(repo) if f["kit_id"] == tid
+          and (f["did"] == last["did"] if f.get("did") else f["ts"] > last["ts"])]
     if not fb:
         return False, "검토 판정 기록 없음(검토 진행 중이거나 보고 미처리)"
     if fb[-1]["score"] < 0.7:
@@ -333,9 +336,7 @@ def run_one(repo, cfg, tasks, tid, a):
         return 0
 
     def finish(commit, text):
-        with kitlib.locked(repo):
-            tp = kitlib.tasks_path(repo, cfg)
-            tp.write_text(task_status.set_status(tp.read_text(encoding="utf-8"), tid, "merged"), encoding="utf-8")
+        store.set_status(repo, cfg, tid, "merged")
         kitlib.log_event(repo, "gate", tid, result="pass", commit=commit, text=text)
         kitlib.log_event(repo, "status", tid, status="merged")
         print(f"관문 통과({tid}): {text}")
