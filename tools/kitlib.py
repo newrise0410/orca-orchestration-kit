@@ -40,13 +40,24 @@ def orca_cli():
     return shutil.which("orca-ide") or p or "orca"
 
 
+DRY = False   # 미리 보기(--dry-run) 중: 잠금 파일도 만들지 않는다(set_dry)
+
+
+def set_dry(on=True):
+    """미리 보기로 도는 도구가 부른다. 저장소 계층(store)이 안에서 잡는 잠금까지 파일을 만들지 않게 한다(자식 프로세스에도 전한다)."""
+    global DRY
+    if on:   # 켜기만 한다: 미리 보기로 도는 부모가 띄운 자식이 이것을 끄지 않게
+        DRY = True
+        os.environ["KIT_DRY"] = "1"
+
+
 class locked:
     """orchestration/state/.<name>.lock 파일 잠금(여러 세션이 dispatch.tsv·tasks.yaml을 동시에 고칠 때). fcntl이 없으면(Windows) 그냥 지나간다."""
 
     def __init__(self, repo, name="state", dry=False):
         self.path = Path(repo) / "orchestration" / "state" / f".{name}.lock"
         self.f = None
-        self.dry = dry   # 미리 보기(--dry-run)는 아무것도 쓰지 않는다: 잠금 파일도 만들지 않는다
+        self.dry = dry or DRY or os.environ.get("KIT_DRY") == "1"   # 미리 보기(--dry-run)는 아무것도 쓰지 않는다: 잠금 파일도 만들지 않는다
 
     _held = {}    # 이 프로세스가 쥔 잠금 {경로: [횟수, 파일]} — 같은 잠금을 안쪽에서 다시 잡아도 멈추지 않게(저장소 계층이 안에서 또 잡는다)
     _thread = {}  # {경로: RLock} — 같은 프로세스의 다른 스레드는 여기서 기다린다(재진입은 같은 스레드만)

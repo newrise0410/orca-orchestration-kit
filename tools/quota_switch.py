@@ -204,6 +204,7 @@ def main(argv=None):
     ap.add_argument("--due", action="store_true", help="할 일이 있으면 0, 없으면 1 (아무것도 바꾸지 않는다)")
     ap.add_argument("--repo"), ap.add_argument("--config")
     a = ap.parse_args(argv)
+    kitlib.set_dry(a.dry_run)
     repo = kitlib.repo_root(a.repo)
     os.chdir(repo)
     cfg = kitlib.load_config(repo, a.config)

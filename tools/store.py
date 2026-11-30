@@ -141,18 +141,25 @@ def _mark(c, p, raw=False):
     _set_meta(c, _key(c, p), _sha(p) if raw is False else _sha_of(raw))
 
 
-def _write(p, text):
-    """파일을 통째 바꿔 쓴다(임시 파일 → 바꿔치기: 쓰다 끊겨도 반쪽 파일이 남지 않는다)."""
+def _write(p, text, expect=False):
+    """파일을 통째 바꿔 쓴다(임시 파일 → 바꿔치기: 쓰다 끊겨도 반쪽 파일이 남지 않는다). 쓴 내용(bytes).
+    expect(고치기 전에 읽은 내용)를 주면 바꿔치기 직전에 파일이 아직 그 내용인지 본다 — 그 사이 사람이 저장했으면 덮지 않고 예외."""
     p = Path(p)
     p.parent.mkdir(parents=True, exist_ok=True)
     tmp = p.with_name(f".{p.name}.{os.getpid()}.tmp")
     raw = text.encode("utf-8")
     try:
         tmp.write_bytes(raw)
+        if expect is not False and _read(p) != expect:
+            raise Changed(f"{p}가 고치는 사이에 바뀌었다")
         os.replace(tmp, p)
     finally:
         tmp.unlink(missing_ok=True)
     return raw
+
+
+class Changed(Exception):
+    """도구가 읽은 뒤 쓰기 전에 파일이 바뀌었다(사람이 저장함)."""
 
 
 def _cell(v):
@@ -278,15 +285,12 @@ def _tasks_text(c):
     return EXPORT_NOTE + yaml.safe_dump(data, allow_unicode=True, sort_keys=False, width=200)
 
 
-def _write_tasks_file(repo, cfg, c):
+def _write_tasks_file(repo, cfg, c, expect=False):
     """tasks.yaml을 DB 내용으로 통째 다시 쓴다(주석·서식은 남지 않는다 — 줄 단위 반영이 안 될 때만). 쓴 내용(bytes)."""
-    return _write(kitlib.tasks_path(repo, cfg), _tasks_text(c))
+    return _write(kitlib.tasks_path(repo, cfg), _tasks_text(c), expect)
 
 
-def update_task(repo, cfg, tid, changes, validate=None):
-    """작업 한 칸(또는 여러 칸)을 바꾼다. changes: {칸: 값} — 값이 None이면 그 칸을 지운다.
-    DB와 tasks.yaml을 한 묶음으로 바꾼다(가능하면 그 줄만 고쳐 주석·서식을 지키고, 안 되면 통째 다시 쓴다. 파일을 못 쓰면 DB도 되돌린다).
-    validate(새 작업 목록) → 오류 문자열 목록: 비어 있지 않으면 아무것도 바꾸지 않고 (False, 오류)를 돌려준다. 반환 (True, "")."""
+def _update_task(repo, cfg, tid, changes, validate=None):
     import task_status
     tid = str(tid)
     c = conn(repo)
@@ -328,8 +332,20 @@ def update_task(repo, cfg, tid, changes, validate=None):
                     txt = None
             except (SystemExit, Exception):   # noqa: BLE001
                 txt = None
-            _mark(c, tp, _write_tasks_file(repo, cfg, c) if txt is None else _write(tp, txt))
+            _mark(c, tp, _write_tasks_file(repo, cfg, c, raw) if txt is None else _write(tp, txt, raw))
     return True, ""
+
+
+def update_task(repo, cfg, tid, changes, validate=None):
+    """작업 한 칸(또는 여러 칸)을 바꾼다. changes: {칸: 값} — 값이 None이면 그 칸을 지운다.
+    DB와 tasks.yaml을 한 묶음으로 바꾼다(가능하면 그 줄만 고쳐 주석·서식을 지키고, 안 되면 통째 다시 쓴다. 파일을 못 쓰면 DB도 되돌린다).
+    validate(새 작업 목록) → 오류 문자열 목록: 비어 있지 않으면 아무것도 바꾸지 않고 (False, 오류)를 돌려준다. 반환 (True, "")."""
+    for _ in range(4):
+        try:
+            return _update_task(repo, cfg, tid, changes, validate)
+        except Changed:   # 쓰기 직전에 사람이 저장했다 → DB는 되돌아갔다. 새 내용을 들여와 다시 한다
+            continue
+    raise SystemExit(f"{kitlib.tasks_path(repo, cfg)}가 계속 바뀌고 있어 고치지 못했다. 잠시 뒤 다시 한다")
 
 
 def _load_task_file_text(text):
@@ -360,12 +376,20 @@ def _sync_lines(repo, c, p, table, parse):
 def _append(repo, c, p, table, parse, row, line):
     """들여오기 확인과 덧붙이기를 한 잠금·한 트랜잭션으로(사이에 다른 프로세스가 끼어들지 못한다)."""
     with _tx(repo, c):
-        _sync_lines(repo, c, p, table, parse)
+        for _ in range(5):   # 들여온 내용과 지금 파일이 같을 때 덧붙인다
+            _sync_lines(repo, c, p, table, parse)
+            raw = _read(p)
+            if _sha_of(raw) == _meta(c, _key(c, p)):
+                break
+        else:
+            raise SystemExit(f"{p}가 계속 바뀌고 있어 덧붙이지 못했다. 잠시 뒤 다시 한다")
         p.parent.mkdir(parents=True, exist_ok=True)
         c.execute(f"INSERT INTO {table}({', '.join(row)}) VALUES({', '.join('?' * len(row))})", list(row.values()))
-        with open(p, "a", encoding="utf-8") as f:
-            f.write(line.rstrip("\n") + "\n")
-        _mark(c, p)
+        add = (("\n" if raw and not raw.endswith(b"\n") else "") + line.rstrip("\n") + "\n").encode("utf-8")   # 끝 줄바꿈이 없던 파일에 줄이 붙지 않게
+        with open(p, "ab") as f:
+            f.write(add)
+        # 해시는 '읽은 내용 + 덧붙인 줄'로 적는다(파일을 다시 읽지 않는다): 그 사이 누가 고쳤으면 해시가 안 맞아 다음 읽기 때 들여온다
+        _mark(c, p, (raw or b"") + add)
 
 
 def _state(repo, name):
