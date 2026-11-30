@@ -90,10 +90,8 @@ def prior_notes(repo, cfg, title, tid):
 
 
 def switch_count(repo, tid):
-    p = routing.state_dir(repo) / "quota_switch.tsv"
-    if not p.is_file():
-        return 0
-    return sum(1 for ln in p.read_text(encoding="utf-8").splitlines() if ln.split("\t")[1:2] == [tid])
+    import store
+    return sum(1 for c in store.switch_rows(repo) if c[1:2] == [tid])
 
 
 def orca(*args):
@@ -308,9 +306,9 @@ def main(argv=None):
         if prev:
             lines.append(f"\n### 지적\n{prev}")
         notes.write_text("\n".join(lines) + "\n", encoding="utf-8")
-        with kitlib.locked(repo), open(routing.state_dir(repo) / "quota_switch.tsv", "a", encoding="utf-8") as f:
-            f.write("\t".join([dt.datetime.now().strftime("%F %T"), tid, q["dispatch"], q["agent"], q["key"], reason.replace("\t", " "),
-                               snap["branch"], suffix, "filter" if filt else "quota"]) + "\n")
+        import store
+        store.add_switch(repo, [dt.datetime.now().strftime("%F %T"), tid, q["dispatch"], q["agent"], q["key"], reason.replace("\t", " "),
+                                snap["branch"], suffix, "filter" if filt else "quota"])
         kitlib.log_event(repo, "switch", tid, did=q["dispatch"], agent=q["agent"], key=q["key"], stop="filter" if filt else "quota",
                          reason=reason, wip=snap["branch"], suffix=suffix)
         # 고른 구독을 그대로 넘긴다(kit.yaml review.agent 같은 고정이 한도 찬 구독을 다시 고르지 않게)

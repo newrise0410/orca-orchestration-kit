@@ -6,7 +6,7 @@
 #   module: core(항상) / run(실행 격리) / ros2(ROS 2 프로필)  (검토 단계 review는 kit.py가 kit.yaml·docs/README.md에 렌더링)
 #   render: true면 {{...}}를 채운다. keep: 설치 때 남겨 둘 자리표시자(부트스트랩에서 채움)
 #   mode:  실행 권한 등 (기본 644)
-version: 0.17.0
+version: 0.18.0
 
 files:
   # ── 공통 규칙
@@ -43,6 +43,7 @@ files:
   - {src: tools/validate_dag.py, dst: orchestration/tools/validate_dag.py, kind: managed, module: core, mode: "755"}
   - {src: tools/render_spec.py, dst: orchestration/tools/render_spec.py, kind: managed, module: core, mode: "755"}
   - {src: tools/task_status.py, dst: orchestration/tools/task_status.py, kind: managed, module: core, mode: "755"}
+  - {src: tools/store.py, dst: orchestration/tools/store.py, kind: managed, module: core, mode: "755"}
   - {src: tools/launch.sh, dst: orchestration/tools/launch.sh, kind: managed, module: core, mode: "755"}
   - {src: tools/launch.py, dst: orchestration/tools/launch.py, kind: managed, module: core, mode: "755"}
   - {src: tools/status.py, dst: orchestration/tools/status.py, kind: managed, module: core, mode: "755"}
@@ -98,4 +99,4 @@ dirs: [orchestration/specs, docs/05_reports, docs/07_process/snapshots]
 
 # .gitignore에 넣을 줄 (표시 블록 안에서 관리. init이 넣고 upgrade가 이 목록과 맞춘다)
 # /dashboard/는 저장소 루트의 대시보드 출력만 가리킨다. 앞의 /가 없으면 orchestration/tools/dashboard/(도구)까지 무시된다.
-gitignore: [/dashboard/, .runs/, "*.kit-new", __pycache__/, orchestration/state/models_cache.json, orchestration/state/cooldown.json, orchestration/state/jev_cache.json, orchestration/state/cli_update.json, orchestration/state/bench_scores.yaml, orchestration/state/quota_cache.json, orchestration/state/quota_wait.json, orchestration/state/quota_watch.json, orchestration/state/sweep.json, orchestration/state/sweep.log, orchestration/state/quota_accounts.json, orchestration/state/dispatch_accounts.tsv, orchestration/state/advance.json, orchestration/state/advance/, orchestration/state/drive.json, orchestration/state/drive/, orchestration/state/events.jsonl, "orchestration/state/.*.lock"]
+gitignore: [/dashboard/, .runs/, "*.kit-new", __pycache__/, orchestration/state/models_cache.json, orchestration/state/cooldown.json, orchestration/state/jev_cache.json, orchestration/state/cli_update.json, orchestration/state/bench_scores.yaml, orchestration/state/quota_cache.json, orchestration/state/quota_wait.json, orchestration/state/quota_watch.json, orchestration/state/sweep.json, orchestration/state/sweep.log, orchestration/state/quota_accounts.json, orchestration/state/dispatch_accounts.tsv, orchestration/state/advance.json, orchestration/state/advance/, orchestration/state/drive.json, orchestration/state/drive/, orchestration/state/kit.db, orchestration/state/kit.db-wal, orchestration/state/kit.db-shm, orchestration/state/events.jsonl, "orchestration/state/.*.lock"]

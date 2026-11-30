@@ -27,6 +27,7 @@ sys.path.insert(0, str(T))
 import kitlib  # noqa: E402
 import routing  # noqa: E402
 import status  # noqa: E402
+import store  # noqa: E402
 import task_status  # noqa: E402
 import validate_dag  # noqa: E402
 
@@ -59,10 +60,8 @@ def state_path(repo):
 
 
 def read_state(repo):
-    try:
-        st = json.loads(state_path(repo).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        st = {}
+    st = store.kv_get(repo, "drive", None)
+    st = dict(st) if isinstance(st, dict) else {}
     for k, v in (("seen", []), ("pending", []), ("judges", []), ("active", None), ("n", 0), ("done_sent", False), ("last_watch", 0),
                  ("active_since", 0), ("judge_tries", {})):
         st.setdefault(k, v)
@@ -107,28 +106,22 @@ def _send_orca(to, mtype, subject, body):
 
 def write_state(repo, st):
     st["seen"], st["judges"] = st["seen"][-2000:], st["judges"][-500:]
-    p = state_path(repo)
-    p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(json.dumps(st, ensure_ascii=False, indent=1), encoding="utf-8")
+    store.kv_set(repo, "drive", st, indent=1)
 
 
 REQ_KEYS = ("launch", "reply", "send", "quota_switch", "status", "hold", "unhold", "issue", "extra", "gate")
 
 
-def _edit_tasks_checked(repo, cfg, fn):
-    """커널 정책 검사: tasks.yaml 수정 결과가 validate_dag 오류 0일 때만 반영한다. (성공 여부, 오류 문자열)"""
-    tpath = kitlib.tasks_path(repo, cfg)
-    with kitlib.locked(repo):
-        old = tpath.read_text(encoding="utf-8")
-        try:
-            new = fn(old)
-        except SystemExit as e:
-            return False, str(e)
-        res = validate_dag.validate(new, cfg, kitlib.load_archive(repo, cfg))
-        if res["errors"]:
-            return False, "; ".join(res["errors"][:3])
-        tpath.write_text(new, encoding="utf-8")
-    return True, ""
+def _change_task(repo, cfg, tid, changes):
+    """커널 정책 검사: 작업 칸을 바꾼 결과가 validate_dag 오류 0일 때만 반영한다(상태 저장소 한 트랜잭션). (성공 여부, 오류 문자열)"""
+    import yaml
+
+    def check(new_tasks):
+        return validate_dag.validate(yaml.safe_dump({"tasks": new_tasks}, allow_unicode=True, sort_keys=False), cfg, kitlib.load_archive(repo, cfg))["errors"]
+    try:
+        return store.update_task(repo, cfg, tid, changes, validate=check)
+    except SystemExit as e:
+        return False, str(e)
 
 
 def _run_requests(repo, cfg, rq, st, dry, log):
@@ -168,7 +161,7 @@ def _run_requests(repo, cfg, rq, st, dry, log):
             elif dry:
                 log(f"[자동] 판단 세션 상태 변경(dry-run): {tid} → {val}")
             else:
-                ok, err = _edit_tasks_checked(repo, cfg, lambda txt: task_status.set_status(txt, tid, val))
+                ok, err = _change_task(repo, cfg, tid, {"status": val})
                 if ok:
                     log(f"[자동] 판단 세션 상태 변경: {tid} → {val}")
                     kitlib.log_event(repo, "status", tid, status=val, source="judge")
@@ -192,9 +185,7 @@ def _run_requests(repo, cfg, rq, st, dry, log):
             elif dry:
                 log(f"[자동] 판단 세션 {'보류 설정' if reason else '보류 해제'}(dry-run): {tid}")
             else:
-                fn = (lambda txt: task_status.set_field(txt, tid, "hold", json.dumps(reason, ensure_ascii=False))) if reason \
-                    else (lambda txt: task_status.unset_field(txt, tid, "hold"))
-                ok, err = _edit_tasks_checked(repo, cfg, fn)
+                ok, err = _change_task(repo, cfg, tid, {"hold": reason or None})
                 if ok:
                     log(f"[자동] 판단 세션 {'보류 설정' if reason else '보류 해제'}: {tid}" + (f" ({reason[:60]})" if reason else ""))
                     kitlib.log_event(repo, "hold" if reason else "unhold", tid, hold=reason, source="judge")
@@ -269,7 +260,7 @@ def _run_requests(repo, cfg, rq, st, dry, log):
                 if rmode == "new" and "--force" not in args and "--dry-run" not in args \
                         and str(ct.get("status", "")).lower() == "running" and not ct.get("hold") and not kitlib.open_deps(ct, cur_tasks):
                     with kitlib.locked(repo):
-                        tpath.write_text(task_status.set_status(tpath.read_text(encoding="utf-8"), x, "ready"), encoding="utf-8")
+                        store.set_status(repo, cfg, x, "ready")
                     readied.append(x)
             before = {r["did"] for r in routing.read_dispatch(repo, set(cur_tasks))}
             rc, o = run([str(T / "launch.sh"), *args], repo)
@@ -278,13 +269,13 @@ def _run_requests(repo, cfg, rq, st, dry, log):
                 # 투입이 안 됐으면 running으로 되돌린다: ready로 두면 같은 바퀴의 자동 투입이 판단 세션이 고른 에이전트·모델을 무시하고 기본 라우팅으로 낸다
                 if x not in fresh and str((kitlib.all_tasks(repo, cfg)[1].get(x) or {}).get("status", "")).lower() == "ready":
                     with kitlib.locked(repo):
-                        tpath.write_text(task_status.set_status(tpath.read_text(encoding="utf-8"), x, "running"), encoding="utf-8")
+                        store.set_status(repo, cfg, x, "running")
             if "--dry-run" not in args and rmode in ("retry", "review"):
                 want = "running" if rmode == "retry" else "review"
                 for x in sorted(set(tids) | (fresh & set(cur_tasks))):   # 투입이 실제로 된 작업마다 status를 맞춘다(일부만 된 요청도)
                     if rc == 0 or x in fresh:
                         with kitlib.locked(repo):
-                            tpath.write_text(task_status.set_status(tpath.read_text(encoding="utf-8"), x, want), encoding="utf-8")
+                            store.set_status(repo, cfg, x, want)
             last = (o.splitlines() or ["?"])[-1][:200]
             log(f"[자동] 판단 세션 요청 투입: launch.sh {' '.join(args)} → {'됨' if rc == 0 else '실패: ' + last}")
             kitlib.log_event(repo, "drive:request", tid, args=args, rc=rc)
@@ -345,20 +336,8 @@ _msg_epoch = kitlib.msg_epoch
 
 
 def _handled_dids(repo):
-    evp = routing.state_dir(repo) / "events.jsonl"
-    if not evp.is_file():
-        return set()
-    out = set()
-    for ln in evp.read_text(encoding="utf-8").splitlines():
-        if '"did"' not in ln:
-            continue
-        try:
-            j = json.loads(ln)
-            if str(j.get("kind", "")).startswith("advance:") and j.get("did"):
-                out.add(str(j["did"]))
-        except ValueError:
-            pass
-    return out
+    """advance가 이미 처리한(이력에 남긴) dispatch ID."""
+    return {str(j["did"]) for j in store.events(repo, "advance:") if j.get("did")}
 
 
 def _reconcile(repo, cfg, wr, msgs, st, seen, dry, log):
@@ -394,7 +373,7 @@ def _reconcile(repo, cfg, wr, msgs, st, seen, dry, log):
             # 반대 방향(status review인데 최신 시도가 구현)은 사람이 직접 옮겼을 수 있어 status는 두고, 고아 판정만 최신 시도로 한다
             log(f"[재조정] {tid}: status {tst} ↔ 최신 시도 {did}({last_r['mode']}) 불일치 → {want}")
             if not dry:
-                ok, err = _edit_tasks_checked(repo, cfg, lambda txt, _t=tid, _w=want: task_status.set_status(txt, _t, _w))
+                ok, err = _change_task(repo, cfg, tid, {"status": want})
                 if ok:
                     kitlib.log_event(repo, "status", tid, status=want, source="reconcile")
                     acted = True

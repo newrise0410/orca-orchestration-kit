@@ -411,63 +411,35 @@ def kit_id_of(title, ids):
 
 
 def read_dispatch(repo, ids):
-    """dispatch.tsv → [{title, kit_id, mode, did, ts, agent, model, effort, key, difficulty}] (오래된 5칸 형식도 읽는다)."""
-    p = state_dir(repo) / "dispatch.tsv"
+    """투입 기록(상태 저장소) → [{title, kit_id, mode, did, ts, agent, model, effort, key, difficulty, n}] — n은 행 번호(순서)."""
+    import store
     rows = []
-    if not p.is_file():
-        return rows
-    for ln in p.read_text(encoding="utf-8").splitlines():
-        if not ln.strip() or ln.startswith("#"):
-            continue
-        c = ln.split("\t")
-        if len(c) < 5:
-            continue
-        kid, mode = kit_id_of(c[0], ids)
-        r = {"title": c[0], "kit_id": kid, "mode": mode, "did": c[2], "name": c[3], "ts": c[4],
-             "agent": c[5] if len(c) > 5 else "", "model": c[6] if len(c) > 6 else "",
-             "effort": c[7] if len(c) > 7 else "", "key": c[8] if len(c) > 8 else "",
-             "difficulty": c[9] if len(c) > 9 else "", "jev": c[10] if len(c) > 10 else ""}
-        rows.append(r)
+    for r in store.dispatch_rows(repo):
+        kid, mode = kit_id_of(r["title"], ids)
+        rows.append(dict(r, kit_id=kid, mode=mode))
     return rows
 
 
 def read_switches(repo):
-    """한도 전환으로 멈춘 dispatch ID 집합(state/quota_switch.tsv 3번째 칸). 그 투입은 실적(성공·실패)에 넣지 않는다."""
-    p = state_dir(repo) / "quota_switch.tsv"
-    out = set()
-    if p.is_file():
-        for ln in p.read_text(encoding="utf-8").splitlines():
-            c = ln.split("\t")
-            if len(c) >= 3 and not ln.startswith("#"):
-                out.add(c[2])
-    return out
+    """한도 전환으로 멈춘 dispatch ID 집합(전환 기록 3번째 칸). 그 투입은 실적(성공·실패)에 넣지 않는다."""
+    import store
+    return {c[2] for c in store.switch_rows(repo) if len(c) >= 3}
 
 
 def read_filter_blocks(repo):
-    """{작업 ID: {카탈로그 키}} — 그 작업에서 안전 필터로 끊긴 모델(quota_switch.tsv 9번째 칸 filter). 그 작업의 후보에서 뺀다."""
-    p = state_dir(repo) / "quota_switch.tsv"
+    """{작업 ID: {카탈로그 키}} — 그 작업에서 안전 필터로 끊긴 모델(전환 기록 9번째 칸 filter). 그 작업의 후보에서 뺀다."""
+    import store
     out = {}
-    if p.is_file():
-        for ln in p.read_text(encoding="utf-8").splitlines():
-            c = ln.split("\t")
-            if len(c) >= 9 and c[8] == "filter" and c[4]:
-                out.setdefault(c[1], set()).add(c[4])
+    for c in store.switch_rows(repo):
+        if len(c) >= 9 and c[8] == "filter" and c[4]:
+            out.setdefault(c[1], set()).add(c[4])
     return out
 
 
 def read_feedback(repo):
-    p = state_dir(repo) / "route_feedback.tsv"
-    out = []
-    if p.is_file():
-        for ln in p.read_text(encoding="utf-8").splitlines():
-            c = ln.split("\t")
-            if len(c) >= 3 and not ln.startswith("#"):
-                try:
-                    out.append({"ts": c[0], "kit_id": c[1], "score": float(c[2]), "note": c[3] if len(c) > 3 else "",
-                                "category": c[4].strip() if len(c) > 4 else ""})
-                except ValueError:
-                    pass
-    return out
+    """검토 판정·실적 기록 → [{ts, kit_id, score, note, category, did, n}] — did는 그 판정이 난 투입(예전 기록은 빈 값)."""
+    import store
+    return store.feedback_rows(repo)
 
 
 def key_of_row(r, models):

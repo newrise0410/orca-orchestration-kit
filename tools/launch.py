@@ -38,6 +38,7 @@ import kitlib  # noqa: E402
 import render_spec  # noqa: E402
 import routing  # noqa: E402
 import status  # noqa: E402
+import store  # noqa: E402
 import task_status  # noqa: E402
 import validate_dag  # noqa: E402
 import worktree_sweep  # noqa: E402
@@ -381,11 +382,10 @@ def main(argv=None):
             launched[agent] = launched.get(agent, 0) + 1
             continue
         with kitlib.locked(repo):   # 매니저·quota_switch·다른 launch가 같은 파일을 동시에 고치지 않게
-            with open(repo / "orchestration/state/dispatch.tsv", "a", encoding="utf-8") as f:
-                f.write("\t".join([title, otid, did, name, dt.datetime.now().strftime("%F %T"),
-                                   agent, str(model or ""), str(effort or ""), rkey, rdiff, rjev]) + "\n")
+            store.add_dispatch(repo, title=title, otid=otid, did=did, name=name, ts=dt.datetime.now().strftime("%F %T"),
+                               agent=agent, model=str(model or ""), effort=str(effort or ""), key=rkey, difficulty=rdiff, jev=rjev)
             if mode == "new" and tid in active:
-                tpath.write_text(task_status.set_status(tpath.read_text(encoding="utf-8"), tid, "running"), encoding="utf-8")
+                store.set_status(repo, cfg, tid, "running")
             kitlib.log_event(repo, "dispatch", tid, mode=mode, did=did, title=title, agent=agent, model=str(model or ""),
                              effort=str(effort or ""), route=rkey)
             acct = (routing.read_accounts(repo).get(agent) or {}).get("active")   # 이 워커가 뜬 계정(Orca에서 고른 계정)
