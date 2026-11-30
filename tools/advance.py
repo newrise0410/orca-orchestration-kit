@@ -192,6 +192,52 @@ def _run_advance(repo, cfg, wr, flow, max_age, lim, a):
         pending_gates.append((tid, lead, ev))
         return True
 
+    def pretest_blocks(tid, r, mid, did):
+        """검토 전에 시험부터(flow.test_before_review): 통합 브랜치에 합친 상태로 build·test를 돌려, 떨어지면 검토 세션을 쓰지 않고
+        실패 출력을 지적으로 보완을 낸다. 반환 True = 검토를 내지 않는다. 돌릴 수 없으면(명령 없음·관문 대상 아님·중단) False로 검토로 간다."""
+        t_ = tasks.get(tid) or {}
+        cmds = [str(kitlib.cfg_get(cfg, f"project.{k}", "") or "").strip() for k in ("build_cmd", "test_cmd")]
+        if not flow("test_before_review", True) or not any(cmds) or not kitlib.is_gate_target(t_, cfg):
+            return False
+        if a.dry_run:
+            note("자동", tid, "구현 통과 → 검토 전에 사전 시험(gate.py --check)", message=mid, did=did)
+            return False
+        rc, o = run_tool([sys.executable, str(T / "gate.py"), "--check", tid], False)
+        if rc == 0:
+            return False
+        first = next((ln for ln in o.splitlines() if ln.startswith("사전 시험 ")), o.splitlines()[-1] if o else "?")
+        if rc not in (1, 3):   # 시험을 돌리지 못했다(브랜치 없음·hold 등) → 막지 않고 검토로
+            note("참고", tid, f"사전 시험을 돌리지 못해 건너뛴다(rc {rc}): {first}")
+            return False
+        run_tool([sys.executable, str(T / "models.py"), "feedback", tid, "fail", "--note", f"advance: {r['title']} 실패/거절(사전 시험)"], False)
+        ri = next(i for i, x in enumerate(rows) if x is r)
+        since = [x for x in rows[:ri + 1] if x["kit_id"] == tid]
+        last_rv = max((i for i, x in enumerate(since) if x["mode"] == "review"), default=-1)
+        tried = sum(1 for x in since[last_rv + 1:] if x["mode"] == "retry")   # 마지막 검토 뒤(없으면 처음부터) 낸 보완 수
+        cap = int(flow("pretest_max_retries", 2) or 0)
+        kind = "통합 브랜치와 충돌" if rc == 3 else "사전 시험 실패"
+        if not flow("auto_retry", True) or tried >= cap:
+            note("판단", tid, f"구현 통과 보고인데 {kind}(보완 {tried}회 뒤에도) → 원인을 보고 보완·범위 조정·hold: {first}", message=mid, did=did)
+            return True
+        sfx = next_suffix(rows, tid, "retry", repo, "retry")
+        nf = routing.state_dir(repo) / "advance" / f"{tid}.pretest-{sfx}.md"
+        nf.parent.mkdir(parents=True, exist_ok=True)
+        body = "\n".join(o.splitlines()[-80:])
+        nf.write_text(f"# 사전 시험 결과: {kind}\n\n'결과: 통과'로 보고했지만, 이 브랜치를 통합 브랜치({t_.get('base')})에 합친 상태에서 매니저 도구가 돌린 "
+                      f"build·전체 시험이 통과하지 못했다. 검토는 아직 하지 않았다. 아래 출력의 원인을 고치고"
+                      + (" (통합 브랜치를 작업 브랜치에 병합해 충돌을 풀고)" if rc == 3 else "") + " 같은 명령으로 다시 확인한 뒤 보고한다.\n\n"
+                      f"- build: `{cmds[0] or '(없음)'}`\n- test: `{cmds[1] or '(없음)'}`\n\n```\n{body}\n```\n", encoding="utf-8")
+        rc2, o2 = run_tool([str(T / "launch.sh"), "--retry", str(nf.relative_to(repo)), "--suffix", sfx, tid], False)
+        if rc2 == 0:
+            if str(t_.get("status", "")).lower() != "running":   # 보완이 도는 동안은 running
+                with kitlib.locked(repo):
+                    tpath.write_text(task_status.set_status(tpath.read_text(encoding="utf-8"), tid, "running"), encoding="utf-8")
+            note("자동", tid, f"구현 통과 보고 → {kind} → 검토 없이 보완 투입 --suffix {sfx}: {first}", message=mid, did=did, suffix=sfx, pretest="fail")
+        else:
+            note("판단", tid, f"{kind}인데 보완 투입도 실패 → failedStage 확인 뒤 tools/launch.sh --retry {nf.relative_to(repo)} --suffix {sfx} {tid}: "
+                 f"{o2.splitlines()[-1] if o2 else '?'}", message=mid, did=did)
+        return True
+
     for m in sorted(msgs, key=lambda x: str(x.get("createdAt") or x.get("id"))):
         mid = m.get("id")
         if mid in done and not a.message:
@@ -289,6 +335,8 @@ def _run_advance(repo, cfg, wr, flow, max_age, lim, a):
             if t.get("review") is False or not flow("auto_review", True):
                 if not gate(tid, "구현 통과(검토 없는 작업)", message=mid, did=did):
                     note("판단", tid, f"구현 통과 → 검토 없이 가는 작업(review: false 또는 flow.auto_review 꺼짐): 병합 관문(tools/gate.py {tid})", message=mid, did=did)
+            elif pretest_blocks(tid, r, mid, did):
+                pass   # 사전 시험이 떨어졌다: 검토를 내지 않는다(보완 투입 또는 [판단]은 pretest_blocks가 했다)
             else:
                 prior = sum(1 for x in rows if x["kit_id"] == tid and x["mode"] == "review")
                 args = [str(T / "launch.sh"), "--review"] + (["--suffix", next_suffix(rows, tid, "review", repo, "review")] if prior else []) + [tid]

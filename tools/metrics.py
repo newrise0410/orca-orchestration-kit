@@ -109,7 +109,12 @@ def token_rows(repo, cfg, rows, since, ids):
                     coord += s["total"]
         else:
             base = str(tid).replace(" 검토", "")
-            paths[p] = (base, str(tid).endswith(" 검토")) if base in ids else by_name.get(Path(p).name, (None, False))
+            nm = Path(p).name
+            hit = by_name.get(nm)
+            if hit is None:   # Orca가 이름 충돌을 피해 붙인 접미사(t-01-3): 접미사를 뗀 이름이 기록에 있으면 그 워커다
+                stem = re.sub(r"-\d+$", "", nm)
+                hit = by_name.get(stem) if stem != nm else None
+            paths[p] = (base, str(tid).endswith(" 검토")) if base in ids else (hit or (None, False))
     for r in rows:
         if not r["kit_id"] or not r["name"]:
             continue

@@ -1088,13 +1088,16 @@ def apply_jev(c, t, repo, pol, mode, net=True):
 
 # ───────────────────────── 점수와 결정
 
-def pick_effort(m, d, objective, q, floor=None):
-    """난이도 → effort. 강한 모델에는 한 단계 낮게, quality 목표면 한 단계 높게. floor(routing.min_effort)가 있으면 그 아래로는 가지 않는다."""
+def pick_effort(m, d, objective, q, floor=None, cap=None):
+    """난이도 → effort. 강한 모델에는 한 단계 낮게, quality 목표면 한 단계 높게. floor(routing.min_effort)가 있으면 그 아래로는 가지 않는다.
+    cap(routing.max_first_effort)이 있으면 그 위로는 가지 않는다(하한이 더 높으면 하한이 이긴다)."""
     idx = {1: 0, 2: 0, 3: 1, 4: 2, 5: 3}[max(1, min(5, int(d + 0.5)))]
     idx += 1 if objective == "quality" else (-1 if objective in ("economy", "speed") else 0)
     if q - d >= 2:
         idx -= 1
     idx = max(0, min(len(EFFORTS) - 2, idx))   # max는 명시할 때만
+    if cap in EFFORTS:
+        idx = min(idx, EFFORTS.index(cap))
     if floor in EFFORTS:
         idx = max(idx, EFFORTS.index(floor))
     want = EFFORTS[idx]
@@ -1271,7 +1274,10 @@ def route(repo, cfg, tid, tasks, mode="new", live_dids=None, refresh=False, cata
         why = why + [f"{open_c[1][1]}와 동점 → 부하·실적·소모 순"]
     m = catalog["models"][key]
     eff_d = c["difficulty"] + (0.5 if c["critical"] else 0)   # 임계 경로는 effort도 여유 있게
-    effort, model, _want = pick_effort(m, eff_d, ctx["objective"], float(m.get("quality", 3)), floor)
+    # 첫 시도는 effort 상한을 둔다(기본 high): 가장 어려운 작업에 xhigh를 바로 주면 그 작업 혼자 오래 돌아 직렬 구간이 길어진다
+    # (v0.16.3 벤치: 마지막 합류 작업 xhigh 6.3분 vs 단독 opus high 1.45분). 앞선 시도가 실패했거나 목표가 quality면 상한을 두지 않는다
+    cap = None if (prior or ctx["objective"] == "quality") else (rcfg(pol, "max_first_effort", {"work": "high"}) or {}).get(kind)
+    effort, model, _want = pick_effort(m, eff_d, ctx["objective"], float(m.get("quality", 3)), floor, cap)
     return {"key": key, "agent": m.get("agent"), "model": model, "effort": effort, "score": round(s, 2),
             "difficulty": c["difficulty"], "tags": c["tags"], "critical": c["critical"], "reasons": c["reasons"],
             "why": why, "alts": [(k, round(sc, 2)) for sc, k, _, _ in open_c[1:5]], "excluded": excluded,

@@ -258,6 +258,13 @@ v0.4.1(10장)에서 snap 설치본은 작업 폴더 신뢰 확인 창에 막혔�
 - 시험 165/165(이전 157 + 8): 이메일 도메인(example.com·하위 도메인 통과, notexample.com 걸림), pre-push(설정 못 읽으면 막고 이유 출력, `KIT_HOOK_NO_CONFIG_OK=1`이면 통과), cleanup(둘째 쪽 워커 목록의 진행 중 디스패치로 보류, `--cursor` 호출), launch(JSON `result.task.id`로 Task ID — 출력 속 다른 `task_…` 문자열에 속지 않음, worker-start 실패면 `task-update --status failed --result cancelled`), 쓰기 잠금(두 스레드가 차례로, 잠금 파일은 .gitignore), quota_watch 안전장치(실행 기록에 completed가 있으면 `automations edit --disabled`와 매니저 알림, 사전 확인은 그래도 1).
 - 시험이 잡은 시험 결함: pre-push 시험이 상대 경로로 훅을 불러 `cd` 뒤 파일을 못 찾았고, '막는다' 시험은 그 오류(종료코드 2)로 잘못 통과하고 있었다. 절대 경로로 부르고 막은 이유 문구까지 확인한다.
 
+## 41. v0.17.0: 검토 전에 시험 · 보완 세션 재사용 (2026-11-30)
+- 계기: Orkestra(github.com/andyyaro/orkestra)와의 비교. 같은 기능인데 그쪽이 싸게 하는 세 가지(시험을 검토 앞에, 고치는 차수는 같은 세션에서, 무인 세션에 확인 창 금지 명시)를 옮겼다. 그리고 v0.16.3 A/B 실기동(10작업)의 결과: 품질 50/50 동률, 8작업 병렬 구간은 키트가 앞섬, 총 완료는 단독 세션이 2.3분 앞섬, 총토큰은 키트가 1.9배(워커 10개가 저장소를 매번 새로 읽는 고정비).
+- 시험 283/283(이전 277 + 6): `gate.py --check` 실패 시 rc 1·통합 브랜치와 status 그대로·`pretest` 이벤트 / `advance.py` 실제 실행으로 '통과 보고 → 사전 시험 실패 → 검토 dispatch 없음 → 보완 명세에 실패 출력' / 보완 투입이 `worker-start --task … --terminal term_pt1`로 나가고 `--agent` 호출이 없음 / 고친 뒤 두 번째 보고에서 사전 시험 통과 → 검토 투입 / 재사용 조건 다섯 경우 / effort 상한과 접미사 매칭.
+- 실제 Orca 확인(세션 재사용): 끝난 벤치 Run에서 `--keep-open` 워커에 낱말을 기억시키고 끝낸 뒤, 같은 터미널에 `worker-start --spec … --terminal <핸들>`로 새 작업을 넣었다. 새 dispatch ID로 시작됐고 `worker_done` 본문에 앞 대화의 낱말이 그대로 왔다. 워커 목록의 칸은 `terminal`·`terminalState`(retained·released).
+- 재지 않은 것: 사전 시험과 세션 재사용이 토큰·시간을 실제로 얼마나 줄이는지(벤치는 재시도 0회로 끝나 두 경로가 돌지 않았다). `--keep-open` 없이 새 워크트리에서 끝난 워커의 터미널이 얼마 동안 남는지(Orca의 autoReleaseAt)는 확인하지 않았다 — 닫혔으면 새 워커로 뜬다. effort 상한은 벤치 한 번의 관찰(T-10 xhigh 6.3분)에 근거한 것이고 상한 뒤의 품질은 재지 않았다.
+- 하지 않은 것: 벤치가 지적한 구독 쏠림(Claude 주간 2%인데 10건 모두 Codex). 진행 중 워커 수 벌점(구독당 −0.4)은 이미 있어서, 그 실행의 라우팅 근거(`launch.sh --explain` 출력)를 보기 전에는 가중치를 고치지 않았다.
+
 ## 40. v0.16.6: 구현 워커 effort 하한 기본값 medium (2026-11-30)
 - 템플릿 `routing.min_effort.work`를 high → medium으로 바꿨다. 시험 277/277(설치 기본값 시험을 'medium이 적혀 있고 low·minimal로 내려가지 않는다'로 고침).
 - 재지 않은 것: medium 하한에서의 품질. `benchmarks/ab_prove/RESULTS.md`와 DESIGN-NOTES 13.5~13.7의 수치는 하한 high 구성의 결과다.

@@ -282,10 +282,13 @@ def print_plan(pl, as_json=False):
 def run_one(repo, cfg, tasks, tid, a):
     t = tasks.get(tid)
 
+    check = bool(getattr(a, "check", False))   # 사전 시험: 합쳐서 build·test만 돌려 보고 아무것도 반영하지 않는다(검토 전에 쓴다)
+    what = "사전 시험" if check else "관문"
+
     def stop(code, msg):
-        print(f"관문 {'실패' if code == 1 else '중단'}({tid}): {msg}", file=sys.stderr if code else sys.stdout)
+        print(f"{what} {'실패' if code == 1 else '중단'}({tid}): {msg}", file=sys.stderr if code else sys.stdout)
         if not a.dry_run and code:
-            kitlib.log_event(repo, "gate", tid, result="fail", code=code, text=msg[:300])
+            kitlib.log_event(repo, "pretest" if check else "gate", tid, result="fail", code=code, text=msg[:300])
         return code
 
     if not t:
@@ -350,6 +353,9 @@ def run_one(repo, cfg, tasks, tid, a):
         return finish(commit, f"{dst}가 이미 {src}를 포함 → status merged{pushed}")
 
     if merged_already:
+        if check:
+            print(f"사전 시험 건너뜀({tid}): {dst}가 이미 {src}를 포함한다")
+            return 0
         return finish_already(d)
     if outside and scope_block:
         return stop(1, f"범위 밖 변경 {len(outside)}개: " + ", ".join(outside[:8]))
@@ -368,6 +374,9 @@ def run_one(repo, cfg, tasks, tid, a):
         except RuntimeError as e:
             return stop(2, str(e))
         if git(repo, "merge-base", "--is-ancestor", s, d, check=False).returncode == 0:
+            if check:
+                print(f"사전 시험 건너뜀({tid}): {dst}가 이미 {src}를 포함한다")
+                return 0
             return finish_already(d)
         outside = outside_files(repo, d, s, allow)
         if outside and scope_block:
@@ -387,7 +396,7 @@ def run_one(repo, cfg, tasks, tid, a):
         head = git(wt, "rev-parse", "HEAD")
         res = []
         for name, cmd, slot in (("build", build, False), ("test", test, True), ("smoke", smoke, True)):
-            if not cmd:
+            if not cmd or (check and name == "smoke"):   # 체계 스모크는 병합 관문에서만
                 continue
             rc, sec, log, out = stage(repo, wt, name, cmd, limit, logdir, slot)
             res.append((name, rc, sec))
@@ -397,6 +406,11 @@ def run_one(repo, cfg, tasks, tid, a):
         if git(wt, "rev-parse", "HEAD") != head or git(wt, "status", "--porcelain", "--untracked-files=no"):
             return stop(1, f"관문이 도는 동안 워크트리가 바뀌었다(HEAD {head[:9]}) — 이 회차는 버린다")
         summary = " · ".join(f"{n} 통과({sec:.0f}초)" for n, _, sec in res) or "돌린 명령 없음"
+        if check:
+            git(wt, "checkout", "-q", "-f", "--detach", d)   # 시험용 병합은 버린다(통합 브랜치·status·기록 그대로)
+            kitlib.log_event(repo, "pretest", tid, result="pass", commit=s, text=summary)
+            print(f"사전 시험 통과({tid}): {src}({s[:9]}) + {dst}({d[:9]}) · {summary} · 반영하지 않음")
+            return 0
         if kitlib.cfg_get(cfg, "flow.gate.evidence", True):
             p = wt / rec
             p.parent.mkdir(parents=True, exist_ok=True)
@@ -440,6 +454,7 @@ def main(argv=None):
     ap.add_argument("--plan", action="store_true", help="파일 겹침·3방향 충돌을 미리 재고 병합 순서만 출력")
     ap.add_argument("--ready", action="store_true", help="status가 review(hold 없음)이고 검토 통과 기록이 있는 통합 대상 작업을 순서대로 병합")
     ap.add_argument("--json", action="store_true", help="--plan 결과를 JSON으로")
+    ap.add_argument("--check", action="store_true", help="사전 시험: 통합 브랜치에 합친 상태로 build·test만 돌리고 아무것도 반영하지 않는다(검토 투입 전)")
     ap.add_argument("--dry-run", dest="dry_run", action="store_true")
     ap.add_argument("--no-push", dest="no_push", action="store_true")
     ap.add_argument("--force", action="store_true", help="status가 review·running이 아니어도 돈다")
