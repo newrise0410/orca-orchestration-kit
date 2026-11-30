@@ -2095,6 +2095,35 @@ print("CAP-OK")
 PY
 )
 check "routing 첫 시도 effort 상한(high, 실패 뒤·하한이 높으면 풀림) · metrics: 접미사 붙은 워크트리 이름 매칭" bash -c 'grep -q CAP-OK <<<"$0"' "$eo"
+# v0.18.1: 명시한 --effort는 세션 재사용보다 먼저 · 시험 명령을 못 돌린 것은 구현 실패가 아니다 · 받는 effort가 드물어도 상한을 넘지 않는다
+echo "보완 지시" > orchestration/state/advance/X-PT.manual.md
+: > "$W/v161.log"
+$V161 FAKE_NEW_DID=ctx_pte python3 $T/launch.py --retry orchestration/state/advance/X-PT.manual.md --suffix r8 --effort xhigh --force X-PT >/dev/null 2>&1
+check "launch --retry --effort: 명시한 effort가 있으면 앞 세션(다른 effort)에 이어 붙이지 않고 새 워커로 띄운다" bash -c '! grep -q -- "--terminal" "$0" && grep -q "worker-start.*--agent claude.*--effort xhigh" "$0" && tail -1 orchestration/state/dispatch.tsv | grep -q "	ctx_pte	.*	xhigh	"' "$W/v161.log"
+python3 - <<'PY'
+import yaml
+p = "orchestration/kit.yaml"; d = yaml.safe_load(open(p))
+d["project"]["test_cmd"] = "kit-no-such-command-xyz"
+yaml.safe_dump(d, open(p, "w"), allow_unicode=True, sort_keys=False)
+PY
+ptmsg ctx_pte msg_pt3
+echo '[{"dispatchId": "ctx_pte", "state": "succeeded", "terminal": "term_pt2", "terminalState": "retained"}]' > "$W/v161-workers.json"
+fb0=$(wc -l < orchestration/state/route_feedback.tsv); dp0=$(wc -l < orchestration/state/dispatch.tsv)
+ao3=$($V161 FAKE_INBOX=v17-inbox.json FAKE_NEW_DID=ctx_ptx python3 $T/advance.py 2>&1)
+check "advance: 사전 시험 명령을 실행하지 못한 것(rc 127)은 환경 문제 — 실적에 실패로 적지 않고 보완도 내지 않는다" bash -c 'grep -q "^\[판단\] X-PT: 사전 시험 명령을 실행하지 못했다" <<<"$0" && test "$(wc -l < orchestration/state/route_feedback.tsv)" = "$1" && test "$(wc -l < orchestration/state/dispatch.tsv)" = "$2"' "$ao3" "$fb0" "$dp0"
+eo2=$(python3 - "$T" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1])
+import routing
+m = {"efforts": ["medium", "xhigh"], "model": "x"}
+assert routing.pick_effort(m, 5, "balanced", 4, "medium", "high")[0] == "medium"    # high를 못 받는 모델: 상한 위(xhigh)가 아니라 범위 안(medium)
+assert routing.pick_effort(m, 5, "balanced", 4, "medium", None)[0] == "xhigh"
+assert routing.pick_effort({"model_by_effort": {"medium": "a", "xhigh": "b"}}, 5, "balanced", 4, "medium", "high")[1:] == ("a", "medium")
+assert routing.pick_effort({"efforts": ["low", "xhigh"], "model": "x"}, 3, "balanced", 4, "medium", "high")[0] == "xhigh"   # 범위 안에 받는 값이 없으면 하한 쪽
+print("CAP2-OK")
+PY
+)
+check "routing: 모델이 받는 effort가 드물어도 첫 시도 상한을 넘겨 고르지 않는다" bash -c 'grep -q CAP2-OK <<<"$0"' "$eo2"
 rm -f v17-inbox.json; git worktree remove --force "$W/wt-pt" >/dev/null 2>&1; git branch -D req/X-PT >/dev/null 2>&1
 
 # 7-10) v0.18.0: 상태 저장소(SQLite) — DB가 원본, 텍스트 파일은 내보내기(사람이 고치면 들여온다)
@@ -2159,6 +2188,129 @@ print("REBUILD-OK")
 PY
 )
 check "store: 투입 순서는 행 번호 · 검토 판정은 dispatch ID로 묶인다(같은 초라도) · DB를 지워도 텍스트 파일에서 그대로 다시 만든다" bash -c 'grep -q LINK-OK <<<"$0" && grep -q REBUILD-OK <<<"$0"' "$do"
+
+# 7-11) v0.18.1: 상태 저장소 보강 — 파일 유실·쓰기 실패·스레드·경로·줄바꿈
+sr=$(python3 - "$T" <<'PY'
+import os, sys, threading, time
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import kitlib, store
+repo = kitlib.repo_root(None); cfg = kitlib.load_config(repo)
+tp = kitlib.tasks_path(repo, cfg)
+n0 = len(kitlib.all_tasks(repo, cfg)[0]["tasks"]); keep = tp.read_text(encoding="utf-8")
+# 1) tasks.yaml이 사라지면 DB를 비우지 않고 멈춘다. export가 DB에서 되살린다
+tp.unlink()
+try:
+    kitlib.all_tasks(repo, cfg); raise AssertionError("멈추지 않았다")
+except SystemExit as e:
+    assert "store.py export" in str(e), e
+assert store.conn(repo).execute("SELECT COUNT(*) FROM tasks WHERE archived=0").fetchone()[0] == n0
+store.export(repo, cfg)
+assert len(kitlib.all_tasks(repo, cfg)[0]["tasks"]) == n0 and tp.is_file()
+tp.write_text(keep, encoding="utf-8"); kitlib.all_tasks(repo, cfg)
+print("LOST-OK")
+# 2) 파일을 못 쓰면 DB도 되돌린다(DB만 바뀌고 파일은 그대로인 채 '일치'로 남지 않는다)
+real = store._write
+def boom(p, text): raise OSError("disk full")
+store._write = boom
+try:
+    store.set_status(repo, cfg, "X-DB1", "merged"); raise AssertionError("오류가 나지 않았다")
+except OSError:
+    pass
+finally:
+    store._write = real
+assert kitlib.all_tasks(repo, cfg)[1]["X-DB1"]["status"] == "ready" and tp.read_text(encoding="utf-8") == keep
+assert not store._stale(store.conn(repo), tp)
+print("ROLLBACK-OK")
+# 3) 같은 프로세스의 스레드끼리도 잠금이 서로를 막는다(재진입은 같은 스레드만)
+inside, over = [0], [0]
+def work():
+    for _ in range(30):
+        with kitlib.locked(repo):
+            with kitlib.locked(repo):
+                inside[0] += 1
+                over[0] += inside[0] > 1
+                time.sleep(0.0005)
+                inside[0] -= 1
+ts = [threading.Thread(target=work) for _ in range(4)]
+[t.start() for t in ts]; [t.join() for t in ts]
+assert over[0] == 0, over
+print("THREAD-OK")
+# 4) 상대·절대 경로를 섞어 불러도 연결·해시 기록이 하나다
+os.chdir(repo)
+store.dispatch_rows(Path(".")); store.dispatch_rows(Path(repo).resolve())
+keys = [k for (k,) in store.conn(repo).execute("SELECT key FROM meta WHERE key LIKE 'sha:%dispatch.tsv'")]
+assert keys == ["sha:orchestration/state/dispatch.tsv"], keys
+assert store.conn(Path(".")) is store.conn(Path(repo).resolve())
+print("PATH-OK")
+# 5) 줄바꿈·탭이 든 칸이 줄을 찢지 않는다(다시 들여와도 category·did가 남는다) · 접두 검색의 _는 글자 그대로
+store.add_feedback(repo, "2026-11-30 13:00:00", "X-DB2", 0.0, "첫 줄\n둘째\t줄", "scope", did="ctx_nl1")
+store.add_event(repo, {"ts": "t", "kind": "advXreview", "task": "X-DB2"})
+store.rebuild(repo, cfg)
+f = [x for x in store.feedback_rows(repo) if x["did"] == "ctx_nl1"]
+assert len(f) == 1 and f[0]["category"] == "scope" and f[0]["note"] == "첫 줄 둘째 줄", f
+assert not [e for e in store.events(repo, "adv_") if e.get("kind") == "advXreview"]
+print("CELL-OK")
+# 6) 여러 줄 값은 줄 단위로 못 고쳐 통째 다시 쓴다(실제로 그 길을 탄다) · 날짜·숫자 키가 DB를 거쳐도 그대로다
+import datetime, yaml
+with open(tp, "a", encoding="utf-8") as fh:
+    fh.write('- {id: X-DB3, title: 값 보존, layer: L2, module: api, branch: req/X-DB3, base: int/api, deps: [], write_scope: [api/], acceptance: "d", guarantees: ["d"], out_of_scope: ["x"], status: todo, due: 2026-12-01, map: {1: a, "1": b}}\n')
+calls = []
+realw = store._write_tasks_file
+store._write_tasks_file = lambda *a: (calls.append(1), realw(*a))[1]
+ok, why = store.update_task(repo, cfg, "X-DB2", {"acceptance": "한 줄로 바꿈"})
+store._write_tasks_file = realw
+assert ok and calls == [1], (ok, why, calls)
+t = kitlib.all_tasks(repo, cfg)[1]
+f = {x["id"]: x for x in yaml.safe_load(open(tp, encoding="utf-8"))["tasks"]}
+assert f == {k: v for k, v in t.items() if k in f} and len(f) == n0 + 1 and f["X-DB2"]["acceptance"] == "한 줄로 바꿈"
+assert t["X-DB3"]["due"] == datetime.date(2026, 12, 1) and t["X-DB3"]["map"] == {1: "a", "1": "b"} and f["X-DB3"] == t["X-DB3"], t["X-DB3"]
+print("REGEN-OK")
+# 7) 같은 ID가 둘인 파일은 고치지 않는다(통째 다시 쓰면 한쪽 정의가 사라진다)
+good = tp.read_text(encoding="utf-8")
+with open(tp, "a", encoding="utf-8") as fh:
+    fh.write('- {id: X-DB3, title: 겹친 ID, layer: L2, module: api, branch: req/X-DB3b, base: int/api, deps: [], write_scope: [api/], acceptance: "d", guarantees: ["d"], out_of_scope: ["x"], status: todo}\n')
+dupt = tp.read_text(encoding="utf-8")
+try:
+    store.set_status(repo, cfg, "X-DB1", "merged"); raise AssertionError("겹친 ID인데 고쳤다")
+except SystemExit as e:
+    assert "X-DB3" in str(e), e
+assert tp.read_text(encoding="utf-8") == dupt
+tp.write_text(good, encoding="utf-8")
+# 8) 들여오는 사이에 파일이 또 바뀌면 그 내용은 '맞춤'으로 적히지 않는다(다음 읽기 때 들여온다)
+realp = store._parse_tasks
+def edit_during(raw):
+    out = realp(raw)
+    if raw is not None and b"X-LATE" not in raw and Path(tp).read_bytes() == raw:
+        with open(tp, "a", encoding="utf-8") as fh:
+            fh.write('- {id: X-LATE, title: 늦게 더함, layer: L2, module: api, branch: req/X-LATE, base: int/api, deps: [], write_scope: [api/], acceptance: "d", guarantees: ["d"], out_of_scope: ["x"], status: todo}\n')
+    return out
+with open(tp, "a", encoding="utf-8") as fh:
+    fh.write("# 한 줄 주석\n")
+store._parse_tasks = edit_during
+first = kitlib.all_tasks(repo, cfg)[1]
+store._parse_tasks = realp
+assert "X-LATE" not in first and "X-LATE" in kitlib.all_tasks(repo, cfg)[1]
+# 9) 다른 작업 파일 설정으로 읽고 돌아와도 제 파일의 작업을 본다
+other = Path(repo) / "orchestration" / "other-tasks.yaml"
+other.write_text("tasks:\n- {id: OTHER-1, title: o, status: todo}\n", encoding="utf-8")
+cfg2 = dict(cfg, paths=dict(cfg.get("paths") or {}, tasks="orchestration/other-tasks.yaml"))
+assert list(store.all_tasks(repo, cfg2)[1]) [:1] == ["OTHER-1"] or "OTHER-1" in store.all_tasks(repo, cfg2)[1]
+assert "X-DB1" in store.all_tasks(repo, cfg)[1] and "OTHER-1" not in store.all_tasks(repo, cfg)[1]
+other.unlink()
+print("GUARD-OK")
+PY
+)
+check "store: 여러 줄 값은 통째 다시 쓰는 길을 실제로 타고, 날짜·숫자 키가 DB를 거쳐도 그대로다" grep -q REGEN-OK <<<"$sr"
+check "store: 겹친 ID 파일은 고치지 않는다 · 들여오는 사이 바뀐 내용을 놓치지 않는다 · 작업 파일 설정이 바뀌면 다시 들여온다" grep -q GUARD-OK <<<"$sr"
+check "store: tasks.yaml이 사라지면 DB를 비우지 않고 멈추고 export가 DB에서 되살린다" grep -q LOST-OK <<<"$sr"
+check "store: 파일을 못 쓰면 DB 변경도 되돌린다(DB와 파일이 어긋난 채 '일치'로 남지 않는다)" grep -q ROLLBACK-OK <<<"$sr"
+check "잠금: 같은 프로세스의 다른 스레드도 기다린다(재진입은 같은 스레드만)" grep -q THREAD-OK <<<"$sr"
+check "store: 상대·절대 경로를 섞어 불러도 연결·해시 기록은 하나다" grep -q PATH-OK <<<"$sr"
+check "store: 줄바꿈·탭이 든 칸이 TSV 줄을 찢지 않는다 · 이력 접두 검색의 _는 글자 그대로" grep -q CELL-OK <<<"$sr"
+check "drive: 런타임 상태 목록에 kit.db·-wal·-shm이 있다(.gitignore가 옛 판이어도 DB를 커밋하지 않는다)" python3 -c "
+import sys; sys.path.insert(0, '$T'); import drive
+assert all(f'orchestration/state/kit.db{s}' in drive.RUNTIME_STATE for s in ('', '-wal', '-shm'))"
 
 # v0.16 시험 뒤 원상 복구 (뒤 대시보드 시험이 이전 상태를 그대로 쓰게)
 cp "$W/v16-bak/kit.yaml" orchestration/kit.yaml

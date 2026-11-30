@@ -26,7 +26,7 @@
 
 ## 규칙
 - 한 일마다 가장 작은 조치 하나. 워커를 기다리지 않는다(투입 요청했으면 끝 — 보고는 스크립트가 받는다). `orca orchestration ask`·`check`는 쓰지 않는다.
-- 모든 조치를 `requests.jsonl`로만 남겼다면 커밋할 필요가 없다(세션 종료 직후 `drive.py`가 반영하고 `[L0] drive:`로 커밋한다). `tasks.yaml` 등을 직접 고쳤을 때만 `state/drive*`를 빼고 커밋한다: `git add -- orchestration && git reset -q -- orchestration/state/drive.json orchestration/state/drive && git commit -m "[L0] 판단 {n}: <요약>"`.
+- 모든 조치를 `requests.jsonl`로만 남겼다면 커밋할 필요가 없다(세션 종료 직후 `drive.py`가 반영하고 `[L0] drive:`로 커밋한다). `tasks.yaml` 등을 직접 고쳤을 때만 `state/drive*`·`state/kit.db*`를 빼고 커밋한다: `git add -- orchestration && git reset -q -- orchestration/state/drive.json orchestration/state/drive orchestration/state/kit.db orchestration/state/kit.db-wal orchestration/state/kit.db-shm && git commit -m "[L0] 판단 {n}: <요약>"`.
 - 코드·증적·통합 브랜치는 직접 고치지 않는다.
 
 ## 종료

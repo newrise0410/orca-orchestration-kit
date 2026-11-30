@@ -208,13 +208,21 @@ def _run_advance(repo, cfg, wr, flow, max_age, lim, a):
         if rc not in (1, 3):   # 시험을 돌리지 못했다(브랜치 없음·hold 등) → 막지 않고 검토로
             note("참고", tid, f"사전 시험을 돌리지 못해 건너뛴다(rc {rc}): {first}")
             return False
-        run_tool([sys.executable, str(T / "models.py"), "feedback", tid, "fail", "--dispatch", did, "--note", f"advance: {r['title']} 실패/거절(사전 시험)"], False)
+        kind = "통합 브랜치와 충돌" if rc == 3 else "사전 시험 실패"
+        crc = re.search(r"실패\(rc (\d+)", first)
+        if rc == 1 and crc and crc.group(1) in ("126", "127"):
+            # 시험 명령 자체를 실행하지 못했다(명령 없음·실행 권한): 구현 탓이 아니라 환경 문제 → 실적에 실패로 적지 않고 보완도 내지 않는다
+            note("판단", tid, f"사전 시험 명령을 실행하지 못했다(환경 문제, 구현 실패로 적지 않음) → kit.yaml project.build_cmd·test_cmd와 실행 환경을 고친다. "
+                 f"그동안 검토는 내지 않는다: {first}", message=mid, did=did)
+            return True
+        if rc == 1:   # 충돌(rc 3)은 다른 작업이 먼저 합쳐져 생긴 것이라 모델 실적에 실패로 적지 않는다
+            run_tool([sys.executable, str(T / "models.py"), "feedback", tid, "fail", "--dispatch", did, "--note", f"advance: {r['title']} 실패/거절(사전 시험)"], False)
         ri = next(i for i, x in enumerate(rows) if x is r)
         since = [x for x in rows[:ri + 1] if x["kit_id"] == tid]
         last_rv = max((i for i, x in enumerate(since) if x["mode"] == "review"), default=-1)
-        tried = sum(1 for x in since[last_rv + 1:] if x["mode"] == "retry")   # 마지막 검토 뒤(없으면 처음부터) 낸 보완 수
+        # 마지막 검토 뒤(없으면 처음부터) 사전 시험 때문에 낸 보완 수. 검토 바로 뒤의 보완 하나는 그 검토의 지적 때문에 낸 것이라 세지 않는다
+        tried = max(0, sum(1 for x in since[last_rv + 1:] if x["mode"] == "retry") - (1 if last_rv >= 0 else 0))
         cap = int(flow("pretest_max_retries", 2) or 0)
-        kind = "통합 브랜치와 충돌" if rc == 3 else "사전 시험 실패"
         if not flow("auto_retry", True) or tried >= cap:
             note("판단", tid, f"구현 통과 보고인데 {kind}(보완 {tried}회 뒤에도) → 원인을 보고 보완·범위 조정·hold: {first}", message=mid, did=did)
             return True

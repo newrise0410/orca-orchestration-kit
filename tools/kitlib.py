@@ -48,7 +48,8 @@ class locked:
         self.f = None
         self.dry = dry   # 미리 보기(--dry-run)는 아무것도 쓰지 않는다: 잠금 파일도 만들지 않는다
 
-    _held = {}   # 이 프로세스가 쥔 잠금 {경로: [횟수, 파일]} — 같은 잠금을 안쪽에서 다시 잡아도 멈추지 않게(저장소 계층이 안에서 또 잡는다)
+    _held = {}    # 이 프로세스가 쥔 잠금 {경로: [횟수, 파일]} — 같은 잠금을 안쪽에서 다시 잡아도 멈추지 않게(저장소 계층이 안에서 또 잡는다)
+    _thread = {}  # {경로: RLock} — 같은 프로세스의 다른 스레드는 여기서 기다린다(재진입은 같은 스레드만)
 
     def __enter__(self):
         if self.dry:
@@ -57,30 +58,41 @@ class locked:
             import fcntl
         except ImportError:
             return self
-        key = str(self.path)
-        h = locked._held.get(key)
-        if h:
-            h[0] += 1
-            self.f = h[1]
-            return self
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.f = open(self.path, "a")
-        fcntl.flock(self.f, fcntl.LOCK_EX)
-        locked._held[key] = [1, self.f]
+        import threading
+        key = str(self.path.resolve() if self.path.parent.exists() else self.path.absolute())
+        rl = locked._thread.setdefault(key, threading.RLock())
+        rl.acquire()
+        try:
+            h = locked._held.get(key)
+            if h and h[2] == os.getpid():   # fork한 자식은 부모의 잠금을 물려받은 것으로 치지 않는다
+                h[0] += 1
+            else:
+                self.path.parent.mkdir(parents=True, exist_ok=True)
+                f = open(self.path, "a")
+                fcntl.flock(f, fcntl.LOCK_EX)
+                locked._held[key] = [1, f, os.getpid()]
+        except BaseException:
+            rl.release()
+            raise
+        self.key, self.rl = key, rl
         return self
 
     def __exit__(self, *exc):
-        if self.f:
-            import fcntl
-            h = locked._held.get(str(self.path))
-            if h and h[0] > 1:
+        key, rl = getattr(self, "key", None), getattr(self, "rl", None)
+        if not key:
+            return False
+        self.key = self.rl = None
+        try:
+            h = locked._held.get(key)
+            if h:
                 h[0] -= 1
-                self.f = None
-                return False
-            locked._held.pop(str(self.path), None)
-            fcntl.flock(self.f, fcntl.LOCK_UN)
-            self.f.close()
-            self.f = None
+                if h[0] <= 0:
+                    import fcntl
+                    locked._held.pop(key, None)
+                    fcntl.flock(h[1], fcntl.LOCK_UN)
+                    h[1].close()
+        finally:
+            rl.release()
         return False
 
 
