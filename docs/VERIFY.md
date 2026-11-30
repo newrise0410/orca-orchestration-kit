@@ -258,6 +258,13 @@ v0.4.1(10장)에서 snap 설치본은 작업 폴더 신뢰 확인 창에 막혔�
 - 시험 165/165(이전 157 + 8): 이메일 도메인(example.com·하위 도메인 통과, notexample.com 걸림), pre-push(설정 못 읽으면 막고 이유 출력, `KIT_HOOK_NO_CONFIG_OK=1`이면 통과), cleanup(둘째 쪽 워커 목록의 진행 중 디스패치로 보류, `--cursor` 호출), launch(JSON `result.task.id`로 Task ID — 출력 속 다른 `task_…` 문자열에 속지 않음, worker-start 실패면 `task-update --status failed --result cancelled`), 쓰기 잠금(두 스레드가 차례로, 잠금 파일은 .gitignore), quota_watch 안전장치(실행 기록에 completed가 있으면 `automations edit --disabled`와 매니저 알림, 사전 확인은 그래도 1).
 - 시험이 잡은 시험 결함: pre-push 시험이 상대 경로로 훅을 불러 `cd` 뒤 파일을 못 찾았고, '막는다' 시험은 그 오류(종료코드 2)로 잘못 통과하고 있었다. 절대 경로로 부르고 막은 이유 문구까지 확인한다.
 
+## 46. v0.18.4: v0.18.3 라우팅 검토 반영 (2026-11-30)
+- 계기: v0.18.3 검토에서 (1) 여유 가점 최대 0.9가 상위 후보 사이의 본점수 차(0.05~0.5)보다 커서 남은 한도가 순위를 정하고, (2) 한도를 읽지 못한 구독은 가점 0이라 통째로 밀리고, (3) 페이스 경계에서 가점이 한 번에 사라져 점수가 약 1점 뛰고, (4) 실적 보정이 ±1.0으로 묶여 4번 연속 실패(−0.8)가 여유 가점으로 뒤집히는 것을 확인했다.
+- 워커 없는 배분 평가(벤치 EventLedger 10작업을 `launch.py --dry-run`으로 웨이브 4·4·2씩, 한도는 그때 실제 값 — Claude 주간 4%·Codex 37%·Grok 0%·Antigravity 90%): v0.18.2는 Codex 8·Grok 1·Claude 1, v0.18.3은 Codex 4(전부 terra)·Grok 3·Claude 3(sonnet 2·opus 1). `headroom_bonus` 0과 0.4는 배분이 같고 0.9에서 T-04 한 건만 terra → grok. 분산은 가점이 아니라 점수 재조정(차등 cost·coding 가점 제외·부하 벌점)에서 나온다.
+- 변경: `headroom_bonus` 기본 0.4. 가점 = 0.4 × 남은 비율 × (1 − 앞선 정도/`pace_margin`). 한도 정보 없음·주간 창 없음은 0.2. 실적 보정은 `rate ≥ 0.6`이면 `min(1.0, 3(rate−0.6))`, 아니면 `max(−2.5, 5(rate−0.6))`.
+- 시험 306/306(이전 305 + 1): 가점 0.4·페이스 40% 지남에 사용 45%면 줄고 50%면 0·51%부터 벌점 / 정보 없는 구독 0.2·한도 기능을 끄면 0 / 0/4 실패는 무이력보다 1.2 넘게 낮음·6/6 성공은 +1.0 이하.
+- 확인하지 못한 것: 바꾼 가중치로 실제 워커를 돌린 품질·시간(아래 벤치로 확인 예정), 한도가 고르게 찬 상태의 배분, v0.18.3이 인용한 v0.18.2 벤치 수치(11.48분·50/50)는 `benchmarks/ab_prove/RESULTS.md`에 없어 대조하지 못했다. 페이스 경계의 기존 벌점 시작값(−0.5)은 그대로라 그 계단은 남는다.
+
 ## 45. v0.18.3: 적정 배치·주간 여유 가점 라우팅 + v0.18.2 경계 보강 (2026-11-30)
 - 계기: v0.18.2 EventLedger 10작업 실기동(Arm B `11.48분`, `50/50`, 비용 `2.1×~6.2×` 절감)에서 품질·속도·비용 모두 단독 Opus를 앞섰으나, `coding`/`test` 상시 가점·동일 `cost 2`·`pool.work` 누락 때문에 10건 전량이 Codex에 몰렸다(Claude 주간 3%, Grok 0% 미활용).
 - 변경: (1) 차등 `cost`(`grok 1.5`, `codex-sol 2.5`)·`pool.work` 확장(`claude-sonnet`·`agy-gemini-carbon` 추가), (2) `balanced`에서 안전 마진 상한 `0.5`·오버스펙 절제(`q − d > 1.5` 벌점)·보편 `coding` 태그 가점 제외·동시 부하 벌점 `−0.7`/워커·완만한 학습 사전 표본`(tot+3)/(n+5)`, (3) 페이스 여유 구독에 남은 주간 비율 비례 가점(`headroom_bonus: 0.9`, 다중 주간 창은 최소 잔여 1회만 적용), (4) `store.kv_get` 깨진 JSON 시 DB 상태 유지·`store.export` 쓴 바이트 해시 및 `tasks_dup`/`tasks_src` 갱신·`_parse_dispatch` 헤더 제외·`gate --plan`·`quota_switch --due` 무잠금·`kitlib.reset_dry()`.

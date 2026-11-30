@@ -372,7 +372,7 @@ PY
 printf '#!/bin/sh\nexec python3 %s "$@"\n' "$W/fake-orca-quota.py" > "$W/fake-orca-q"; chmod +x "$W/fake-orca-q"
 rm -f orchestration/state/quota_cache.json
 o=$(ORCA_CLI_COMMAND="$W/fake-orca-q" $M quota 2>&1)
-check "quota: 소진 제외(초기화 시각·다른 계정 힌트) · 묶음·Fable 주간 · 세션 벌점 · 곧 초기화+주간 여유 가점" bash -c 'grep -q "codex-sol .*제외: codex 세션 한도 100% 소진 (.* 초기화) · 다른 codex 계정은 여유" <<<"$0" && grep -q "claude-fable .*제외: claude Fable 주간" <<<"$0" && ! grep -q "claude-opus .*제외" <<<"$0" && grep -q "agy-gemini-neon .*-" <<<"$0" && ! grep -q "agy-claude-opus" <<<"$0" && grep -q "grok .*+1.31 (주간 90% 남고.*주간 여유 90%" <<<"$0"' "$o"
+check "quota: 소진 제외(초기화 시각·다른 계정 힌트) · 묶음·Fable 주간 · 세션 벌점 · 곧 초기화+주간 여유 가점" bash -c 'grep -q "codex-sol .*제외: codex 세션 한도 100% 소진 (.* 초기화) · 다른 codex 계정은 여유" <<<"$0" && grep -q "claude-fable .*제외: claude Fable 주간" <<<"$0" && ! grep -q "claude-opus .*제외" <<<"$0" && grep -q "agy-gemini-neon .*-" <<<"$0" && grep -q "agy-claude-opus .*+0.20 (주간 한도 정보 없음" <<<"$0" && grep -q "grok .*+0.86 (주간 90% 남고.*주간 여유 90%" <<<"$0"' "$o"
 check "quota 캐시: 숫자만(계정 이메일 없음)" bash -c 'test -f orchestration/state/quota_cache.json && ! grep -q "@" orchestration/state/quota_cache.json'
 python3 $T/dashboard/build.py --out $W/dash-q.html >/dev/null 2>&1
 check "대시보드: 구독 칩에 잔여 한도(캐시) · 소진 구독은 쿨다운 칩" bash -c 'grep -q "Grok <b>0/2</b> <span class=\"muted small\">주 10%" $0 && grep -q "Codex <span class=\"small\">한도 소진 · " $0' "$W/dash-q.html"
@@ -2382,6 +2382,36 @@ check "store: 줄바꿈·탭이 든 칸이 TSV 줄을 찢지 않는다 · 이력
 check "drive: 런타임 상태 목록에 kit.db·-wal·-shm이 있다(.gitignore가 옛 판이어도 DB를 커밋하지 않는다)" python3 -c "
 import sys; sys.path.insert(0, '$T'); import drive
 assert all(f'orchestration/state/kit.db{s}' in drive.RUNTIME_STATE for s in ('', '-wal', '-shm'))"
+
+# v0.18.4: 여유 가점은 동점 근처에서만(기본 0.4, 페이스에 다가가면 줄어 0) · 한도 정보 없는 구독은 중간값 · 연속 실패는 가점으로 뒤집히지 않는다
+r84=$(python3 - "$T" <<'PY'
+import sys, time
+sys.path.insert(0, sys.argv[1])
+import routing
+now = time.time()
+def q(used, elapsed=0.4):
+    quota = {"p": {"status": "ok", "windows": {"weekly": {"used": used, "minutes": 10080, "resets": now + (1 - elapsed) * 10080 * 60}}}}
+    return routing.quota_effect({"agent": "p"}, {"p": {}}, quota, {}, now)[1]
+assert routing.QUOTA_DEFAULT["headroom_bonus"] == 0.4
+assert abs(q(0) - 0.4) < 1e-6 and 0.2 < q(40) < 0.3            # 페이스 이하는 남은 비율만큼
+assert 0 < q(45) < q(40) and abs(q(50)) < 1e-6                  # 페이스를 앞설수록 줄어 pace_margin에서 0
+assert q(51) < -0.4                                             # 그 뒤는 기존 벌점
+ex, adj, why = routing.quota_effect({"agent": "x"}, {"x": {}}, {}, {}, now)
+assert ex is None and abs(adj - 0.2) < 1e-6 and "한도 정보 없음" in why[0], (adj, why)
+assert routing.quota_effect({"agent": "x"}, {"x": {}}, {}, {"routing": {"quota": {"enabled": False}}}, now)[1] == 0.0
+m = {"agent": "a", "quality": 4, "speed": 3, "cost": 2, "strengths": []}
+c = {"difficulty": 3.0, "tags": ["coding"], "critical": False, "reasons": []}
+def sc(learned):
+    ctx = {"objective": "balanced", "learned": learned, "running": {}, "usage": {}, "failed": set(), "avoid_agents": [], "avoid_keys": []}
+    return routing.score("k", m, c, {}, ctx)[0]
+b = routing.band(3.0)
+base, bad, good = sc({}), sc({("k", b): (0, 4)}), sc({("k", b): (6, 6)})
+assert base - bad > 1.2, (base, bad)       # 4번 연속 실패: 여유 가점 최대(0.4)·중간값(0.2)을 다 받아도 무이력 후보 아래
+assert 0 < good - base <= 1.0, (base, good)
+print("ROUTE84-OK")
+PY
+)
+check "routing: 여유 가점 기본 0.4·페이스에 다가가면 0·한도 정보 없으면 중간값 · 연속 실패 벌점이 가점보다 크다" grep -q ROUTE84-OK <<<"$r84"
 
 # v0.18.3: 적정 배치(right-sizing)·주간 여유 가점·저장소 경계 보강(kv_get 깨진 JSON 보호·export tasks_dup 초기화·dispatch 헤더 건너뜀·gate --plan 무잠금)
 r83=$(python3 - "$T" <<'PY'
