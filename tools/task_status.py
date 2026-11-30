@@ -83,7 +83,9 @@ def _flow_scan(lines, i, key):
                     found = (j, col, m.end())
                 at_start = False
             col += 1
-        if found:   # 값은 한 줄 안에 있다고 본다
+        if found:   # 값은 한 줄 안에 있어야 한다: 따옴표·괄호가 열린 채 줄이 끝나면 어디까지가 값인지 줄 단위로는 못 가린다
+            if q or depth > 1:
+                raise SystemExit(f"{key}: 값이 여러 줄에 걸쳐 있어 줄 단위로 고칠 수 없다(tasks.yaml에서 한 줄로 고친 뒤 다시)")
             return done(min(col, len(ln)))
         j, col = j + 1, 0
     return None
@@ -94,7 +96,7 @@ def _key_indent(ln, m):
     return len(m.group(1)) + len(ln[len(m.group(1)):]) - len(ln[len(m.group(1)) + 1:].lstrip())
 
 
-def set_field(text, tid, key, value):
+def _set_field(text, tid, key, value):
     """작업 tid의 key 값을 바꾸거나 넣는다(주석·서식 보존). status 말고 hold 같은 칸에도 쓴다(값은 YAML 그대로 들어간다)."""
     lines = text.split("\n")
     id_re = re.compile(r"^(\s*)-\s*(\{\s*)?id:\s*['\"]?" + re.escape(tid) + r"['\"]?\s*(,|$|\})")
@@ -119,7 +121,7 @@ def set_field(text, tid, key, value):
             l2 = lines[j]
             if (re.match(r"^\s*-\s", l2) and len(l2) - len(l2.lstrip()) <= indent) or (l2.strip() and len(l2) - len(l2.lstrip()) <= indent):
                 break
-            sm = re.match(r"^(\s*)" + re.escape(key) + r":\s*(\"(?:[^\"\\]|\\.)*\"|'(?:[^']|'')*'|[^#\n]*?)(\s*#.*)?$", l2)
+            sm = re.match(r"^(\s*)" + re.escape(key) + r":\s*(\"(?:[^\"\\]|\\.)*\"|'(?:[^']|'')*'|(?:[^#\n]|(?<=\S)#)*?)(\s+#.*)?$", l2)
             if sm and len(sm.group(1)) == kind:   # 그 항목의 키 줄만(블록 스칼라 본문 안의 'key: …' 줄은 아니다)
                 t = sm.group(3)
                 tail = (" " + t.lstrip() if not t.startswith(" ") else t) if t else ""
@@ -136,7 +138,7 @@ def set_field(text, tid, key, value):
     raise SystemExit(f"작업 ID {tid}를 찾지 못했다")
 
 
-def unset_field(text, tid, key):
+def _unset_field(text, tid, key):
     """작업 tid에서 key 칸을 지운다(없으면 그대로). hold 해제 등에 쓴다."""
     lines = text.split("\n")
     id_re = re.compile(r"^(\s*)-\s*(\{\s*)?id:\s*['\"]?" + re.escape(tid) + r"['\"]?\s*(,|$|\})")
@@ -171,13 +173,45 @@ def unset_field(text, tid, key):
     raise SystemExit(f"작업 ID {tid}를 찾지 못했다")
 
 
-def checked(text):
-    """수정 결과가 YAML로 읽히는지 저장 전에 확인한다(줄 단위 수정이 파일을 깨면 쓰지 않는다)."""
+def _ids(doc):
+    """문서 안의 모든 항목 id(순서대로)."""
+    out = []
+    if isinstance(doc, dict):
+        if "id" in doc:
+            out.append(str(doc["id"]))
+        for v in doc.values():
+            out += _ids(v)
+    elif isinstance(doc, list):
+        for v in doc:
+            out += _ids(v)
+    return out
+
+
+def checked(text, before=None):
+    """수정 결과를 쓰기 전에 확인한다: YAML로 읽히고, (before를 주면) 작업 ID 목록이 그대로여야 한다.
+    줄 단위 수정이 파일을 깨거나 다른 항목(ID)을 건드렸으면 SystemExit — 호출한 쪽은 파일을 쓰지 않는다."""
     try:
-        kitlib.yaml.safe_load(text)
+        new = kitlib.yaml.safe_load(text)
     except Exception as e:   # noqa: BLE001
         raise SystemExit(f"수정 결과가 YAML로 읽히지 않아 저장하지 않았다: {str(e)[:200]}")
+    if before is not None:
+        try:
+            old = kitlib.yaml.safe_load(before)
+        except Exception:   # noqa: BLE001  (원래부터 깨진 파일이면 ID 비교는 못 한다)
+            return text
+        if _ids(old) != _ids(new):
+            raise SystemExit("수정 결과에서 작업 ID 목록이 달라져 저장하지 않았다(줄 단위 수정이 다른 칸을 건드렸다 — tasks.yaml의 그 항목을 직접 본다)")
     return text
+
+
+def set_field(text, tid, key, value):
+    """작업 tid의 key 값을 바꾸거나 넣는다(주석·서식 보존). 결과가 YAML로 읽히고 ID 목록이 그대로일 때만 돌려준다(아니면 SystemExit)."""
+    return checked(_set_field(text, tid, key, value), text)
+
+
+def unset_field(text, tid, key):
+    """작업 tid에서 key 칸을 지운다(없으면 그대로). 결과 확인은 set_field와 같다."""
+    return checked(_unset_field(text, tid, key), text)
 
 
 def main(argv=None):
@@ -201,7 +235,7 @@ def main(argv=None):
             txt = set_field(txt, a.id, "hold", json.dumps(a.hold, ensure_ascii=False)) if a.hold else unset_field(txt, a.id, "hold")
         elif a.unhold:
             txt = unset_field(txt, a.id, "hold")
-        p.write_text(checked(txt), encoding="utf-8")
+        p.write_text(txt, encoding="utf-8")
     if a.status:
         kitlib.log_event(repo, "status", a.id, status=a.status)
     if a.hold is not None or a.unhold:

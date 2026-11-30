@@ -180,7 +180,13 @@ def _run_advance(repo, cfg, wr, flow, max_age, lim, a):
             note("판단", tid, f"{lead} → 병합 관문에서 멈춤(통합 브랜치는 그대로, rc {rc}) → 원인을 보고 보완·재실행(tools/gate.py {tid}): {first}", **ev)
 
     def gate(tid, lead, **ev):
-        """flow.auto_gate면 병합 관문(gate.py) 대상에 넣는다(여러 개면 루프 끝에 비겹침 순으로 실행)."""
+        """flow.auto_gate면 병합 관문(gate.py) 대상에 넣는다(여러 개면 루프 끝에 비겹침 순으로 실행).
+        관문 대상이 아닌 작업(L0 공통 등: gate.py가 받지 않는다)은 관문으로 보내지 않고 닫는 길을 안내한다."""
+        gt = tasks.get(tid) or {}
+        if not kitlib.is_gate_target(gt, cfg):
+            note("판단", tid, f"{lead} → 병합 관문 대상이 아니다(branch {gt.get('branch') or '?'} → base {gt.get('base') or '?'}): "
+                 f"결과를 확인하고 status merged로 닫는다(요청 파일: {{\"status\": {{\"task\": \"{tid}\", \"value\": \"merged\"}}}})", **ev)
+            return True
         if not flow("auto_gate", False):
             return False
         pending_gates.append((tid, lead, ev))
@@ -193,7 +199,11 @@ def _run_advance(repo, cfg, wr, flow, max_age, lim, a):
         pl = kitlib.msg_payload(m)
         did = pl.get("dispatchId")
         r = by_did.get(did)
-        ts = float(m.get("createdAt") or 0) / (1000 if float(m.get("createdAt") or 0) > 1e11 else 1)
+        try:   # 숫자가 아닌 시각(ISO 문자열 등)이면 나이 검사만 건너뛴다
+            ts = float(m.get("createdAt") or 0)
+        except (TypeError, ValueError):
+            ts = 0.0
+        ts = ts / 1000 if ts > 1e11 else ts
         mark = lambda: done.add(mid)  # noqa: E731
         if ts and now - ts > max_age:
             mark()
@@ -207,7 +217,8 @@ def _run_advance(repo, cfg, wr, flow, max_age, lim, a):
             continue
         tid, mode = r["kit_id"], r["mode"]
         t = tasks.get(tid) or {}
-        later = [x for x in rows if x["kit_id"] == tid and x["ts"] > r["ts"]]
+        ri = next(i for i, x in enumerate(rows) if x is r)   # 순서는 dispatch.tsv 줄 순서(시각은 초 단위라 같은 초의 투입을 못 가른다)
+        later = [x for x in rows[ri + 1:] if x["kit_id"] == tid]
         if later:
             note("건너뜀", tid, f"이 보고({did}) 뒤에 같은 작업 투입이 또 있다({later[-1]['did']})")
             mark()

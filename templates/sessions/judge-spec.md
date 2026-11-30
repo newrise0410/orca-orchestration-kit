@@ -17,7 +17,7 @@
   - 보완: `{"launch": ["--retry", "<지적.md 경로>", "--suffix", "r2", "<ID>"]}` · 모델을 바꿔 재투입: `{"launch": ["--agent", "claude", "--model", "opus", "--effort", "high", "<ID>"]}` · 검토: `{"launch": ["--review", "<ID>"]}`
   - 투입이 성공하면 커널이 status(`running`·`review`)를 저절로 맞춘다. `hold`가 있으면 먼저 `{"unhold": "<ID>"}` 줄을 앞에 둔다
 - 상태·보류·인계·이슈 기록(커널이 DAG 검증 뒤 반영):
-  - 상태 변경: `{"status": {"task": "<ID>", "value": "ready"}}`(req → 통합 브랜치 병합 대상 작업의 `merged`는 거부된다 — 병합은 `gate` 요청으로. L0 공통 작업처럼 관문 대상이 아닌 작업은 `merged`로 직접 닫는다) · 보류 설정: `{"hold": {"task": "<ID>", "reason": "<사유>"}}`(사유가 비면 거부된다) · 보류 해제: `{"unhold": "<ID>"}`
+  - 상태 변경: `{"status": {"task": "<ID>", "value": "ready"}}`(req → 통합 브랜치 병합 대상 작업의 `merged`는 거부된다 — 병합은 `gate` 요청으로. L0 공통 작업처럼 관문 대상이 아닌 작업은 `merged`로 직접 닫는다. 안건에 '앞 판단 세션이 적어 둔 요청은 실행하지 않았다'가 있으면 그 파일을 참고만 하고, 지금 상태를 보고 필요한 요청만 새로 적는다) · 보류 설정: `{"hold": {"task": "<ID>", "reason": "<사유>"}}`(사유가 비면 거부된다) · 보류 해제: `{"unhold": "<ID>"}`
   - 운영 결정 기록: `{"issue": "<결정한 조치와 이유 한 줄>"}` (`state/issues.md`에 시각과 함께 추가됨) · 인계 메모: `{"extra": {"task": "<ID>", "text": "<인계 사항>"}}`
 - 병합 관문·한도 전환: `{"gate": "<ID>"}`(여러 개면 `["<ID1>", "<ID2>"]`, 비겹침 순 정렬. 검토 통과를 확인한 작업만, 작업 ID만 적는다 — 옵션은 거부된다) · `{"quota_switch": []}`(대상을 좁히려면 작업 ID만) (여러 후보의 충돌 여부는 `python3 orchestration/tools/gate.py --plan`으로 미리 볼 수 있다)
 - 새 작업 추가처럼 `tasks.yaml` 본문 편집이 꼭 필요할 때만 직접 고치고 `python3 orchestration/tools/validate_dag.py` 오류 0을 확인한다. **이미 구현이 끝난 작업의 guarantees를 넓히지 않는다**(검토가 그 기준으로 차단한다) — 넓혀야 하면 새 작업으로 낸다
