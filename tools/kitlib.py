@@ -63,8 +63,8 @@ def reset_dry():
 class locked:
     """orchestration/state/.<name>.lock 파일 잠금(여러 세션이 dispatch.tsv·tasks.yaml을 동시에 고칠 때). fcntl이 없으면(Windows) 그냥 지나간다."""
 
-    def __init__(self, repo, name="state", dry=False):
-        self.path = Path(repo) / "orchestration" / "state" / f".{name}.lock"
+    def __init__(self, repo, name="state", dry=False, *, path=None):
+        self.path = path or Path(repo) / "orchestration" / "state" / f".{name}.lock"
         self.f = None
         self.dry = dry or DRY or os.environ.get("KIT_DRY") == "1"   # 미리 보기(--dry-run)는 아무것도 쓰지 않는다: 잠금 파일도 만들지 않는다
 

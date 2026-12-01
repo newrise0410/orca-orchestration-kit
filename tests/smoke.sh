@@ -2144,6 +2144,40 @@ bo2=$(python3 $T/gate.py --check X-PT 2>&1); brc2=$?; bn2=$(wc -l < "$KIT_BL_COU
 check "gate --check: 통합 브랜치 단독으로도 같은 단계가 떨어지면 rc 5(구현 탓 아님) · 통합 브랜치는 그대로 · 같은 커밋의 기준 확인은 다시 돌리지 않는다" bash -c '
 test "$1" = 5 && grep -q "사전 시험 중단(X-PT): 통합 브랜치 int/api(.*) 단독으로도 test 실패" <<<"$0" && test "$2" = 2 && test "$(git rev-parse int/api)" = "$6" &&
 test "$3" = 5 && test "$4" = 3 && grep -q "앞서 확인한 결과" <<<"$5"' "$bo1" "$brc1" "$bn1" "$brc2" "$bn2" "$bo2" "$pt_api"
+# Every caller, including a linked checkout, must contend on the same gate lock.
+check "gate: linked worktree shares the active gate lock" python3 - "$T" "$W/wt-pt" <<'PYLOCK'
+import fcntl, sys
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+sys.path.insert(0, sys.argv[1])
+import gate, kitlib
+repo = Path(sys.argv[2])
+shared = kitlib.slots_dir(Path.cwd()).parent / "gate/.lock"
+cfg = kitlib.load_config(Path.cwd())
+_, tasks = kitlib.all_tasks(Path.cwd(), cfg)
+original = kitlib.locked
+class Contended(Exception):
+    pass
+
+def probe(*args, **kwargs):
+    lock = original(*args, **kwargs)
+    with lock.path.open("a") as f:
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise Contended
+    raise AssertionError(f"independent gate lock: {lock.path}")
+
+with shared.open("r") as held, patch.object(kitlib, "locked", probe):
+    fcntl.flock(held, fcntl.LOCK_EX)
+    try:
+        gate.run_one(repo, cfg, tasks, "X-PT", SimpleNamespace(check=True, dry_run=False, force=False))
+    except Contended:
+        pass
+    else:
+        raise AssertionError("gate did not take the shared lock")
+PYLOCK
 ptmsg ctx_pte msg_pt5
 ao5=$($V161 FAKE_INBOX=v17-inbox.json FAKE_NEW_DID=ctx_ptb python3 $T/advance.py 2>&1)
 check "advance: 통합 브랜치가 원래 깨져 있으면(rc 5) 실적에 실패로 적지 않고 보완·검토도 내지 않고 판단으로 올린다" bash -c 'grep -q "^\[판단\] X-PT: 통합 브랜치(int/api)가 원래 깨져 있다.*advance.py --message msg_pt5" <<<"$0" && test "$(wc -l < orchestration/state/route_feedback.tsv)" = "$1" && test "$(wc -l < orchestration/state/dispatch.tsv)" = "$2"' "$ao5" "$fb0" "$dp0"

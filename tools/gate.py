@@ -400,7 +400,7 @@ def run_one(repo, cfg, tasks, tid, a):
     logdir.mkdir(parents=True, exist_ok=True)
     trailer = os.environ.get("KIT_TRAILER", "").strip()
     co = ("\n\n" + trailer) if trailer else ""
-    with kitlib.locked(repo, "gate"):
+    with kitlib.locked(repo, "gate", path=common / "gate" / ".lock"):
         # 잠금을 기다리는 동안 앞 관문이 통합 브랜치를 옮겼을 수 있다 — 잠금 안에서 다시 읽는다(벤치 C1: 두 관문이 겹쳐 rc 4)
         if rem:
             git(repo, "fetch", "-q", rem, check=False)
