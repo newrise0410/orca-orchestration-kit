@@ -2178,6 +2178,8 @@ with shared.open("r") as held, patch.object(kitlib, "locked", probe):
     else:
         raise AssertionError("gate did not take the shared lock")
 PYLOCK
+gate_wt="$(git rev-parse --absolute-git-dir)/orca-kit/gate/int-api"
+check "gate: cached baseline returns detached checkout to the integration tip" test "$(git -C "$gate_wt" rev-parse HEAD)" = "$pt_api"
 ptmsg ctx_pte msg_pt5
 ao5=$($V161 FAKE_INBOX=v17-inbox.json FAKE_NEW_DID=ctx_ptb python3 $T/advance.py 2>&1)
 check "advance: 통합 브랜치가 원래 깨져 있으면(rc 5) 실적에 실패로 적지 않고 보완·검토도 내지 않고 판단으로 올린다" bash -c 'grep -q "^\[판단\] X-PT: 통합 브랜치(int/api)가 원래 깨져 있다.*advance.py --message msg_pt5" <<<"$0" && test "$(wc -l < orchestration/state/route_feedback.tsv)" = "$1" && test "$(wc -l < orchestration/state/dispatch.tsv)" = "$2"' "$ao5" "$fb0" "$dp0"
@@ -2186,6 +2188,9 @@ bo3=$(python3 $T/gate.py --check X-PT 2>&1); brc3=$?
 setbl 'test -f api/pt/a.txt' 60
 bo4=$(python3 $T/gate.py --check X-PT 2>&1); brc4=$?
 check "gate --check: baseline_check를 끄면 전처럼 rc 1 · 합친 상태가 통과하면 기준 확인 없이 rc 0" bash -c 'test "$1" = 1 && grep -q "사전 시험 실패(X-PT): test 실패" <<<"$0" && test "$2" = 0 && grep -q "사전 시험 통과(X-PT)" <<<"$3"' "$bo3" "$brc3" "$brc4" "$bo4"
+setbl 'if test -f api/pt/a.txt; then touch poison.kit-new; fi; test ! -e poison.kit-new' 60
+python3 $T/gate.py --check X-PT >/dev/null 2>&1; poison_rc=$?
+check "gate: ignored candidate outputs cannot break a clean baseline" bash -c 'test "$1" = 1 && test ! -e "$0/poison.kit-new" && test -z "$(git -C "$0" status --porcelain)"' "$gate_wt" "$poison_rc"
 unset KIT_BL_COUNT; setbl 'sleep 20' 1
 : > "$W/v161.log"
 $V161 FAKE_START_PARTIAL=1 FAKE_NEW_DID=ctx_ptz python3 $T/launch.py --retry orchestration/state/advance/X-PT.manual.md --suffix r9 --force X-PT >/dev/null 2>&1; prc=$?

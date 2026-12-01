@@ -271,20 +271,24 @@ def baseline_fails(repo, wt, d, stages, limit, logdir, common):
         seen = json.loads(cache.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         seen = {}
+    # The merged run can leave ignored build products as well as tracked edits.
+    git(wt, "checkout", "-q", "-f", "--detach", d)
+    git(wt, "clean", "-fdxq")
     if key in seen:
         v = seen[key]
         return (v["stage"], v["rc"], v["log"] + " (앞서 확인한 결과)") if v else None
-    git(wt, "merge", "--abort", check=False)
-    git(wt, "checkout", "-q", "-f", "--detach", d)
-    git(wt, "clean", "-fdq")
     found = None
-    for name, cmd, slot in stages:
-        rc, _sec, log, _out = stage(repo, wt, f"base-{name}", cmd, limit, logdir, slot)
-        if rc in (124, 126, 127):
-            return None
-        if rc != 0:
-            found = {"stage": name, "rc": rc, "log": str(log)}
-            break
+    try:
+        for name, cmd, slot in stages:
+            rc, _sec, log, _out = stage(repo, wt, f"base-{name}", cmd, limit, logdir, slot)
+            if rc in (124, 126, 127):
+                return None
+            if rc != 0:
+                found = {"stage": name, "rc": rc, "log": str(log)}
+                break
+    finally:
+        git(wt, "checkout", "-q", "-f", "--detach", d)
+        git(wt, "clean", "-fdxq")
     seen[key] = found
     seen = dict(list(seen.items())[-30:])
     tmp = cache.with_suffix(".tmp")
@@ -351,6 +355,7 @@ def run_one(repo, cfg, tasks, tid, a):
     test = str(kitlib.cfg_get(cfg, "project.test_cmd", "") or "").strip()
     smoke = str(kitlib.cfg_get(cfg, "flow.gate.smoke_cmd", "") or "").strip()
     limit = int(kitlib.cfg_get(cfg, "flow.gate.timeout_s", 1500) or 1500)
+    baseline_check = check and kitlib.cfg_get(cfg, "flow.gate.baseline_check", True)
     scope_block = str(kitlib.cfg_get(cfg, "flow.gate.scope", "warn")) == "block"
     merged_already = git(repo, "merge-base", "--is-ancestor", s, d, check=False).returncode == 0
     # 범위 밖 변경(교훈 L-08): 쓰기 범위·자기 증적 폴더 밖 파일
@@ -422,7 +427,7 @@ def run_one(repo, cfg, tasks, tid, a):
         else:
             git(wt, "merge", "--abort", check=False)
             git(wt, "checkout", "-q", "-f", "--detach", d)
-            git(wt, "clean", "-fdq")                           # 추적 안 된 것만(무시되는 빌드 산출물은 남긴다)
+            git(wt, "clean", "-fdxq" if baseline_check else "-fdq")
         m = git(wt, "merge", "-q", "--no-ff", s, "-m", f"[G] Merge {src} → {dst}{co}", check=False)
         if m.returncode != 0:
             files = git(wt, "diff", "--name-only", "--diff-filter=U", check=False).stdout.split()
@@ -437,7 +442,7 @@ def run_one(repo, cfg, tasks, tid, a):
             res.append((name, rc, sec))
             if rc != 0:
                 tail = "\n".join(out.splitlines()[-12:])
-                if check and rc not in (124, 126, 127) and kitlib.cfg_get(cfg, "flow.gate.baseline_check", True):
+                if baseline_check and rc not in (124, 126, 127):
                     ran = [(n, c, sl) for n, c, sl in (("build", build, False), ("test", test, True)) if c]
                     ran = ran[:[n for n, _, _ in ran].index(name) + 1]
                     b = baseline_fails(repo, wt, d, ran, limit, logdir, common)
