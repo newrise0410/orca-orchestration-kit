@@ -286,14 +286,14 @@ def w0_tasks(ans, v):
          branch="int/common", base=main, deps=[], write_scope=list(plan_docs),
          acceptance="사용자 요구(인터뷰·요구 문서)를 요구사항 추적표(요구 ID·검증 단계)와 TBD 관리대장에 반영하고, 기능 정의와 구조 설계 "
                     "초안(모듈 책임·경계, 기술 스택 후보, 모듈 구성안 비교)을 문서화한다. 요구사항마다 W1 작업 초안(ID·모듈·완료 판정)을 제안한다.",
-         hold="사용자 요구 확인 대기 (마스터가 요구를 specs/F-00a.extra.md로 넘긴 뒤 푼다)", status="todo")
+         hold="사용자 요구 확인 대기 (마스터가 요구를 specs/F-00a.extra.md로 넘긴 뒤 푼다)", status="todo", phase="plan")
     task(id="F-00b", title="유사 오픈소스 조사·반영", layer="L0", module="common", reqs=[],
          branch="int/common", base=main, deps=["F-00a"], write_scope=list(plan_docs),
          acceptance="기획(F-00a)과 겹치는 공개 프로젝트를 범주가 한쪽에 몰리지 않게 조사한다. 프로젝트마다 저장소 주소, 라이선스, 최근 활동, "
                     "기술 스택, 겹치는 요구, 배울 점, 프로젝트 제약과 맞지 않는 점을 적고 확인하지 못한 것은 미확인으로 둔다. 요구별로 직접 구현·"
                     "가져다 쓰기·설계만 참고를 판단하고, 기존 프로젝트를 토대로 삼는 안을 직접 구현과 비교한다(가져다 쓸 때의 라이선스 의무 포함). "
                     "문서 보강은 반영하고, 사용자 결정이 필요한 변경(범위·모듈 구성·토대 프로젝트 채택·기술 스택의 큰 방향)은 제안 목록으로 낸다.",
-         status="todo")
+         status="todo", phase="plan")
     task(id="F-01", title="계약 정의 (모듈 간 인터페이스·스키마·공통 규약)", layer="L0", module="common", reqs=[],
          branch="int/common", base=main, deps=["F-00b"], write_scope=["contracts/", iface],
          acceptance="모듈 사이의 모든 인터페이스(요청·응답·이벤트·오류 형식)와 공통 규약(이름, 시각, 식별자, 로그 형식)을 "
@@ -542,6 +542,17 @@ def cmd_bootstrap(a):
     return 0
 
 
+# ─────────────────────────── setup ───────────────────────────
+
+def cmd_setup(a, rest):
+    """역할별 모델·effort 설정. 본체는 대상에 설치된 orchestration/tools/setup.py다(그 프로젝트의 라우팅 판과 맞아야 한다)."""
+    target = Path(a.target).resolve()
+    tool = target / "orchestration/tools/setup.py"
+    if not tool.is_file():
+        raise SystemExit(f"{tool}가 없다. 키트 v0.19.0부터 있는 도구다 → 'kit.py upgrade --target {target}' 뒤에 다시 한다")
+    return subprocess.run([sys.executable, str(tool), "--repo", str(target), *rest]).returncode
+
+
 # ─────────────────────────── status ───────────────────────────
 
 def cmd_status(a):
@@ -748,7 +759,14 @@ def main(argv=None):
     pu.add_argument("--apply", action="store_true"), pu.add_argument("--include-seed", action="store_true", help="seed 파일 diff도 본다(적용은 .kit-new로만)")
     pu.add_argument("--overwrite-conflicts", action="store_true"), pu.add_argument("--summary", action="store_true",
                                                                                    help="diff 없이 목록만")
-    a = ap.parse_args(argv)
+    pt = sub.add_parser("setup", help="역할별 모델·effort 설정(기획·구현·검토·판단). 인자 없이 부르면 지금 값을 보인다",
+                        epilog="나머지 인자는 대상의 orchestration/tools/setup.py로 넘긴다: --set 역할.항목=값 · --reset [역할] · -i · --json · --dry-run")
+    pt.add_argument("--target", default=".")
+    a, rest = ap.parse_known_args(argv)
+    if a.cmd == "setup":
+        return cmd_setup(a, rest)
+    if rest:
+        ap.error("알 수 없는 인자: " + " ".join(rest))
     return {"init": cmd_init, "bootstrap": cmd_bootstrap, "status": cmd_status, "upgrade": cmd_upgrade}[a.cmd](a)
 
 

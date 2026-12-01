@@ -1155,6 +1155,32 @@ def score(key, m, c, pol, ctx):
     return s, why
 
 
+PLAN_WORDS = ["기획", "설계", "조사", "아키텍처", "plan", "design", "research", "survey", "architecture"]
+BUILD_WORDS = ["구현", "implement"]
+
+
+def task_kind(t, c, mode):
+    """이 투입의 역할: review | plan | work. 기획은 작업 항목에 phase: plan을 줬거나, 제목에 기획·설계·조사 말이 있고 '구현'이 없는 작업이다
+    (phase: work를 주면 제목과 상관없이 구현). 보완·이어받기도 그 작업의 역할을 따른다."""
+    if mode == "review":
+        return "review"
+    ph = str(t.get("phase") or "").strip().lower()
+    if ph in ("plan", "work"):
+        return ph
+    title = str(t.get("title") or "").lower()
+    return "plan" if _hits(title, PLAN_WORDS) and not _hits(title, BUILD_WORDS) else "work"
+
+
+def kind_cfg(pol, name, kind, default=None):
+    """routing.<name>.<역할>. 기획(plan)에 값이 없으면 구현(work) 값을 쓴다."""
+    d = rcfg(pol, name, default)
+    d = d if isinstance(d, dict) else {}
+    for k in ((kind, "work") if kind == "plan" else (kind,)):
+        if d.get(k) not in (None, "", []):
+            return d[k]
+    return None
+
+
 def route(repo, cfg, tid, tasks, mode="new", live_dids=None, refresh=False, catalog=None, pol=None, disc=None,
           extra_running=None, jev_net=True, quota=None, need_minutes=None, exclude_agents=None, exclude_keys=None):
     """작업 하나의 결정. 반환: {key, agent, model, effort, difficulty, tags, reasons, why, alts, excluded}.
@@ -1200,11 +1226,14 @@ def route(repo, cfg, tid, tasks, mode="new", live_dids=None, refresh=False, cata
         quota = read_quota(repo, net=jev_net) if quota_cfg(pol)["enabled"] else {}
     caps = rcfg(pol, "max_concurrent") or {}
     minq = (rcfg(pol, "min_quality") or {}).get(str(t.get("layer")))
-    pin = (rcfg(pol, "pin") or {}).get(mode) or (rcfg(pol, "pin") or {}).get(str(t.get("layer")))
+    # 역할: 검토 · 기획(작업 항목 phase: plan, 또는 설계·조사 태그만 있는 작업) · 구현(보완·이어받기 포함). 후보 묶음·effort 범위·고정을 역할별로 정한다
+    kind = task_kind(t, c, mode)
+    pins = rcfg(pol, "pin") or {}
+    pin_src = next((k for k in (mode, kind, "work" if kind == "plan" else None, str(t.get("layer"))) if k and pins.get(k)), None)
+    pin = pins.get(pin_src) if pin_src else None
     cands, excluded, quota_out = [], {}, set()
-    kind = "review" if mode == "review" else "work"   # 후보 묶음·effort 하한은 구현(보완·이어받기 포함)과 검토를 따로 정한다
-    allow = [str(x) for x in ((rcfg(pol, "pool") or {}).get(kind) or [])]
-    floor = (rcfg(pol, "min_effort") or {}).get(kind)
+    allow = [str(x) for x in (kind_cfg(pol, "pool", kind) or [])]
+    floor = kind_cfg(pol, "min_effort", kind)
     fblock = read_filter_blocks(repo).get(tid, set())
     xkeys = set(exclude_keys or ()) - fblock
     for key, m in catalog["models"].items():
@@ -1213,7 +1242,7 @@ def route(repo, cfg, tid, tasks, mode="new", live_dids=None, refresh=False, cata
             excluded[key] = why
             continue
         ag = m.get("agent")
-        if allow and key not in allow:
+        if allow and key not in allow and key != pin:   # 사람이 고정한 모델은 묶음 밖이어도 후보로 둔다
             excluded[key] = f"routing.pool.{kind} 밖"
             continue
         if key in cools or ag in cools:
@@ -1247,7 +1276,7 @@ def route(repo, cfg, tid, tasks, mode="new", live_dids=None, refresh=False, cata
             why.extend(qwhy)
         if pin == key:
             s += 100
-            why.append(f"pin.{mode if (rcfg(pol, 'pin') or {}).get(mode) else t.get('layer')}")
+            why.append(f"pin.{pin_src}")
         cands.append((s, key, why, full))
     if not cands:
         # 쓸 수 있는 구독이 모두 한도 소진이면 기본 에이전트로 띄우지 말고 기다리게 한다
@@ -1272,9 +1301,9 @@ def route(repo, cfg, tid, tasks, mode="new", live_dids=None, refresh=False, cata
     eff_d = c["difficulty"] + (0.5 if c["critical"] else 0)   # 임계 경로는 effort도 여유 있게
     # 첫 시도는 effort 상한을 둔다(기본 high): 가장 어려운 작업에 xhigh를 바로 주면 그 작업 혼자 오래 돌아 직렬 구간이 길어진다
     # (v0.16.3 벤치: 마지막 합류 작업 xhigh 6.3분 vs 단독 opus high 1.45분). 보완(retry)이거나 앞선 시도가 실패했거나 목표가 quality면 상한을 두지 않는다
-    cap = None if (prior or mode == "retry" or ctx["objective"] == "quality") else (rcfg(pol, "max_first_effort", {"work": "high"}) or {}).get(kind)
+    cap = None if (prior or mode == "retry" or ctx["objective"] == "quality") else kind_cfg(pol, "max_first_effort", kind, {"work": "high"})
     effort, model, _want = pick_effort(m, eff_d, ctx["objective"], float(m.get("quality", 3)), floor, cap)
-    return {"key": key, "agent": m.get("agent"), "model": model, "effort": effort, "score": round(s, 2),
+    return {"key": key, "agent": m.get("agent"), "model": model, "effort": effort, "score": round(s, 2), "kind": kind,
             "difficulty": c["difficulty"], "tags": c["tags"], "critical": c["critical"], "reasons": c["reasons"],
             "why": why, "alts": [(k, round(sc, 2)) for sc, k, _, _ in open_c[1:5]], "excluded": excluded,
             "objective": ctx["objective"], "jev": jv, "rule_difficulty": c.get("rule_difficulty"),
@@ -1286,6 +1315,6 @@ def describe(dec):
         return "후보 없음 (" + "; ".join(f"{k}: {v}" for k, v in list(dec.get("excluded", {}).items())[:6]) + ")"
     eff = f" · {dec['effort']}" if dec.get("effort") else ""
     return (f"{dec['key']} → {dec['agent']} {dec['model']}{eff} · 난이도 {dec['difficulty']:.1f}"
-            + (f" · 태그 {','.join(dec['tags'])}" if dec["tags"] else "") + (" · 임계 경로" if dec.get("critical") else "")
+            + (" · 역할 기획" if dec.get("kind") == "plan" else "") + (f" · 태그 {','.join(dec['tags'])}" if dec["tags"] else "") + (" · 임계 경로" if dec.get("critical") else "")
             + (f" · JEV {dec['jev']['difficulty']:.1f}{'(적용)' if dec['jev'].get('applied') else '(기록)'}"
                if (dec.get("jev") or {}).get("difficulty") is not None else ""))
