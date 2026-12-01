@@ -2127,6 +2127,32 @@ PY
 ptmsg ctx_pte msg_pt4
 ao4=$($V161 FAKE_INBOX=v17-inbox.json FAKE_NEW_DID=ctx_pty python3 $T/advance.py 2>&1)
 check "advance: 사전 시험이 시간 제한에 걸린 것(rc 124)은 실적에 실패로 적지 않고 보완 없이 판단으로 올린다" bash -c 'grep -q "^\[판단\] X-PT: 사전 시험이 시간 제한에 걸렸다" <<<"$0" && test "$(wc -l < orchestration/state/route_feedback.tsv)" = "$1" && test "$(wc -l < orchestration/state/dispatch.tsv)" = "$2"' "$ao4" "$fb0" "$dp0"
+# v0.20.0: 사전 시험이 떨어졌을 때 통합 브랜치 단독으로도 떨어지면 구현 탓이 아니다(rc 5) — 실적·보완 없이 판단으로, 같은 커밋은 다시 돌리지 않는다
+setbl() { python3 - "$@" <<'PY'
+import sys, yaml
+p = "orchestration/kit.yaml"; d = yaml.safe_load(open(p))
+d["project"]["test_cmd"] = sys.argv[1]; d["flow"]["gate"]["timeout_s"] = int(sys.argv[2])
+d["flow"]["gate"].pop("baseline_check", None)
+if len(sys.argv) > 3: d["flow"]["gate"]["baseline_check"] = sys.argv[3] == "true"
+yaml.safe_dump(d, open(p, "w"), allow_unicode=True, sort_keys=False)
+PY
+}
+setbl 'echo ran >> "$KIT_BL_COUNT"; test -f api/pt/never.txt' 60
+export KIT_BL_COUNT="$W/bl-count.txt"; : > "$KIT_BL_COUNT"
+bo1=$(python3 $T/gate.py --check X-PT 2>&1); brc1=$?; bn1=$(wc -l < "$KIT_BL_COUNT")
+bo2=$(python3 $T/gate.py --check X-PT 2>&1); brc2=$?; bn2=$(wc -l < "$KIT_BL_COUNT")
+check "gate --check: 통합 브랜치 단독으로도 같은 단계가 떨어지면 rc 5(구현 탓 아님) · 통합 브랜치는 그대로 · 같은 커밋의 기준 확인은 다시 돌리지 않는다" bash -c '
+test "$1" = 5 && grep -q "사전 시험 중단(X-PT): 통합 브랜치 int/api(.*) 단독으로도 test 실패" <<<"$0" && test "$2" = 2 && test "$(git rev-parse int/api)" = "$6" &&
+test "$3" = 5 && test "$4" = 3 && grep -q "앞서 확인한 결과" <<<"$5"' "$bo1" "$brc1" "$bn1" "$brc2" "$bn2" "$bo2" "$pt_api"
+ptmsg ctx_pte msg_pt5
+ao5=$($V161 FAKE_INBOX=v17-inbox.json FAKE_NEW_DID=ctx_ptb python3 $T/advance.py 2>&1)
+check "advance: 통합 브랜치가 원래 깨져 있으면(rc 5) 실적에 실패로 적지 않고 보완·검토도 내지 않고 판단으로 올린다" bash -c 'grep -q "^\[판단\] X-PT: 통합 브랜치(int/api)가 원래 깨져 있다.*advance.py --message msg_pt5" <<<"$0" && test "$(wc -l < orchestration/state/route_feedback.tsv)" = "$1" && test "$(wc -l < orchestration/state/dispatch.tsv)" = "$2"' "$ao5" "$fb0" "$dp0"
+setbl 'test -f api/pt/never.txt' 60 false
+bo3=$(python3 $T/gate.py --check X-PT 2>&1); brc3=$?
+setbl 'test -f api/pt/a.txt' 60
+bo4=$(python3 $T/gate.py --check X-PT 2>&1); brc4=$?
+check "gate --check: baseline_check를 끄면 전처럼 rc 1 · 합친 상태가 통과하면 기준 확인 없이 rc 0" bash -c 'test "$1" = 1 && grep -q "사전 시험 실패(X-PT): test 실패" <<<"$0" && test "$2" = 0 && grep -q "사전 시험 통과(X-PT)" <<<"$3"' "$bo3" "$brc3" "$brc4" "$bo4"
+unset KIT_BL_COUNT; setbl 'sleep 20' 1
 : > "$W/v161.log"
 $V161 FAKE_START_PARTIAL=1 FAKE_NEW_DID=ctx_ptz python3 $T/launch.py --retry orchestration/state/advance/X-PT.manual.md --suffix r9 --force X-PT >/dev/null 2>&1; prc=$?
 check "launch --retry: 이어 붙이다 dispatch가 만들어진 채 실패하면 새 워커를 또 띄우지 않고 실패로 둔다" bash -c 'test "$1" != 0 && test "$(grep -c "worker-start" "$0")" = 1 && grep -q "worker-start.*--terminal term_pt2" "$0" && test "$(wc -l < orchestration/state/dispatch.tsv)" = "$2"' "$W/v161.log" "$prc" "$dp0"

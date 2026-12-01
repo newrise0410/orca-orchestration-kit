@@ -213,6 +213,11 @@ def _run_advance(repo, cfg, wr, flow, max_age, lim, a):
         if rc == 0:
             return False
         first = next((ln for ln in o.splitlines() if ln.startswith("사전 시험 ")), o.splitlines()[-1] if o else "?")
+        if rc == 5:
+            # 통합 브랜치 단독으로도 같은 단계가 떨어진다: 구현 탓이 아니다 → 실적에 적지 않고 보완도 내지 않는다. 깨진 기준 위에서는 검토도 내지 않는다
+            note("판단", tid, f"통합 브랜치({t_.get('base')})가 원래 깨져 있다(구현 실패로 적지 않음) → 통합 브랜치를 먼저 고친 뒤 "
+                 f"tools/advance.py --message {mid}로 다시 처리한다. 그동안 검토는 내지 않는다: {first}", message=mid, did=did)
+            return True
         if rc not in (1, 3):   # 시험을 돌리지 못했다(브랜치 없음·hold 등) → 막지 않고 검토로
             note("참고", tid, f"사전 시험을 돌리지 못해 건너뛴다(rc {rc}): {first}")
             return False

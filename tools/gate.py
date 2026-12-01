@@ -16,8 +16,10 @@
   시험·스모크는 slot.sh test 안에서 돈다. 빈 명령은 건너뛴다.
 - 통과하면 관문 기록(<증적 폴더>/<L1 ID>/merge_<ID>.md)을 같이 커밋하고, 통합 브랜치가 그 사이 움직이지 않았을 때만 반영한다.
 - 종료 코드: 0 통과 · 1 관문 실패(build·test·smoke·범위) · 2 전제 불충족 · 3 충돌 · 4 통합 브랜치가 그 사이 움직임
+  · 5 (사전 시험만) 통합 브랜치 단독으로도 같은 단계가 떨어진다 — 구현 탓이 아니다(flow.gate.baseline_check)
 """
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -259,6 +261,38 @@ def stage(repo, wt, name, cmd, limit, logdir, slot):
     return p.returncode, time.time() - t0, log, (p.stdout + p.stderr).strip()
 
 
+def baseline_fails(repo, wt, d, stages, limit, logdir, common):
+    """사전 시험이 떨어졌을 때: 통합 브랜치(d) 단독으로 같은 단계까지 돌려 본다. 거기서도 떨어지면 (단계, rc, 로그), 아니면 None.
+    결과는 (커밋, 명령)별로 <공용 git>/orca-kit/gate/baseline.json에 남겨, 깨진 통합 브랜치 위의 워커마다 전체 시험을 다시 돌리지 않는다.
+    시간 제한(124)·명령 실행 불가(126·127)는 '원래 깨져 있다'의 근거로 쓰지 않는다(모름 → None, 저장하지 않음)."""
+    key = d + ":" + hashlib.sha1("\n".join(c for _, c, _ in stages).encode()).hexdigest()[:12]
+    cache = common / "gate" / "baseline.json"
+    try:
+        seen = json.loads(cache.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        seen = {}
+    if key in seen:
+        v = seen[key]
+        return (v["stage"], v["rc"], v["log"] + " (앞서 확인한 결과)") if v else None
+    git(wt, "merge", "--abort", check=False)
+    git(wt, "checkout", "-q", "-f", "--detach", d)
+    git(wt, "clean", "-fdq")
+    found = None
+    for name, cmd, slot in stages:
+        rc, _sec, log, _out = stage(repo, wt, f"base-{name}", cmd, limit, logdir, slot)
+        if rc in (124, 126, 127):
+            return None
+        if rc != 0:
+            found = {"stage": name, "rc": rc, "log": str(log)}
+            break
+    seen[key] = found
+    seen = dict(list(seen.items())[-30:])
+    tmp = cache.with_suffix(".tmp")
+    tmp.write_text(json.dumps(seen, ensure_ascii=False), encoding="utf-8")
+    os.replace(tmp, cache)
+    return (found["stage"], found["rc"], found["log"]) if found else None
+
+
 def print_plan(pl, as_json=False):
     if as_json:
         print(json.dumps(pl, ensure_ascii=False, indent=2))
@@ -403,6 +437,13 @@ def run_one(repo, cfg, tasks, tid, a):
             res.append((name, rc, sec))
             if rc != 0:
                 tail = "\n".join(out.splitlines()[-12:])
+                if check and rc not in (124, 126, 127) and kitlib.cfg_get(cfg, "flow.gate.baseline_check", True):
+                    ran = [(n, c, sl) for n, c, sl in (("build", build, False), ("test", test, True)) if c]
+                    ran = ran[:[n for n, _, _ in ran].index(name) + 1]
+                    b = baseline_fails(repo, wt, d, ran, limit, logdir, common)
+                    if b and b[0] == name:
+                        return stop(5, f"통합 브랜치 {dst}({d[:9]}) 단독으로도 {b[0]} 실패(rc {b[1]}) — 구현 탓이 아니다 · 로그 {b[2]}\n"
+                                       f"(합친 상태: {name} 실패(rc {rc}, {sec:.0f}초) · 로그 {log})\n{tail}")
                 return stop(1, f"{name} 실패(rc {rc}{', 시간 제한' if rc == 124 else ''}, {sec:.0f}초) · HEAD {head[:9]} · 로그 {log}\n{tail}")
         if git(wt, "rev-parse", "HEAD") != head or git(wt, "status", "--porcelain", "--untracked-files=no"):
             return stop(1, f"관문이 도는 동안 워크트리가 바뀌었다(HEAD {head[:9]}) — 이 회차는 버린다")
