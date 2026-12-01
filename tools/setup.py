@@ -19,7 +19,7 @@
 model은 카탈로그 키(models.py discover)다. 고정한 모델을 쓸 수 없으면(미설치·한도·쿨다운) 그 투입만 자동으로 고른다.
 우선순위는 그대로다: launch --agent/--model > 작업 항목 agent·model·route > kit.yaml review.* > 여기 설정 > 자동.
 """
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, redirect_stdout
 import argparse
 import json
 import os
@@ -331,6 +331,10 @@ def apply(repo, cfg, pol, catalog, sets, dry, config=None):
                 path = Path(repo) / name
                 new = edited_text(path, changes)
                 if new is not None:
+                    if changes is mch:
+                        pol = yaml.safe_load(new)
+                    else:
+                        cfg = yaml.safe_load(new)
                     changed.append(name)
                     if not dry:
                         staged.append(stack.enter_context(staged_file(path, new)))
@@ -346,7 +350,7 @@ def apply(repo, cfg, pol, catalog, sets, dry, config=None):
         print(f"고친 파일: {', '.join(map(str, changed))} — 다음 투입부터 적용된다. 커밋은 매니저(또는 drive.py)가 한다")
     else:
         print("바뀐 것이 없다(이미 그 값이다)")
-    return changed
+    return current(repo, cfg, pol)
 
 
 def ask(cur):
@@ -394,18 +398,18 @@ def main(argv=None):
         sets = [(f"{r}.{f}", "auto") for r in roles for f in FIELDS[r] if r == "judge" or have] \
             + ([("objective", "auto")] if a.reset == "all" and have else []) + sets
     if a.interactive:
-        sets += ask(cur)
+        with redirect_stdout(sys.stderr if a.json else sys.stdout):
+            sets += ask(cur)
     if sets:
         with kitlib.locked(repo, "setup", dry=a.dry_run):
             cfg = kitlib.load_config(repo, a.config)
             catalog, pol = routing.load(repo)
-            apply(repo, cfg, pol, catalog, sets, a.dry_run, a.config)
-        if a.dry_run:
-            return 0
-        cfg = kitlib.load_config(repo, a.config)
-        catalog, pol = routing.load(repo)
-        cur = current(repo, cfg, pol)
-        print()
+            with redirect_stdout(sys.stderr if a.json else sys.stdout):
+                cur = apply(repo, cfg, pol, catalog, sets, a.dry_run, a.config)
+        if not a.json:
+            if a.dry_run:
+                return 0
+            print()
     if a.json:
         print(json.dumps(cur, ensure_ascii=False, indent=2))
     else:

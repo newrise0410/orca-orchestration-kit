@@ -2740,6 +2740,17 @@ cp orchestration/kit.yaml "$W/setup-preview/orchestration/kit.yaml"
 check "setup --dry-run discovers judge models without creating project state" bash -c 'python3 "$0/setup.py" --repo "$1" --set judge.model=claude-opus --dry-run && test ! -e "$1/orchestration/state"' "$T" "$W/setup-preview"
 missing_policy=$(python3 $T/setup.py --repo "$W/setup-preview" --set objective=speed 2>&1); missing_rc=$?
 check "setup: objective on a routing-free install gives the missing-policy diagnostic" bash -c 'test "$1" != 0 && grep -q "models.yaml이 없다" <<<"$2" && ! grep -q Traceback <<<"$2"' _ "$missing_rc" "$missing_policy"
+check "setup --json: committed and previewed edits both emit one JSON document" python3 - "$T" "$W/setup-race" <<'PYJSON'
+import json, subprocess, sys
+from pathlib import Path
+cmd = [sys.executable, sys.argv[1] + "/setup.py", "--repo", sys.argv[2], "--set", "objective=economy", "--json"]
+policy = Path(sys.argv[2], "orchestration/models.yaml")
+before = policy.read_bytes()
+assert json.loads(subprocess.check_output(cmd + ["--dry-run"]))["objective"] == "economy"
+assert policy.read_bytes() == before
+assert json.loads(subprocess.check_output(cmd))["objective"] == "economy"
+assert policy.read_bytes() != before
+PYJSON
 cp orchestration/models.yaml "$W/models.s19.orig"; cp orchestration/kit.yaml "$W/kit.s19.orig"
 python3 $T/setup.py --reset >/dev/null 2>&1   # 앞 시험들이 지운 키(min_effort.work 등)를 키트 기본값으로 채운 상태에서 시작한다
 cp orchestration/models.yaml "$W/models.s19.yaml"; cp orchestration/kit.yaml "$W/kit.s19.yaml"
