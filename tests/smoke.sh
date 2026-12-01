@@ -2144,14 +2144,95 @@ bo2=$(python3 $T/gate.py --check X-PT 2>&1); brc2=$?; bn2=$(wc -l < "$KIT_BL_COU
 check "gate --check: 통합 브랜치 단독으로도 같은 단계가 떨어지면 rc 5(구현 탓 아님) · 통합 브랜치는 그대로 · 같은 커밋의 기준 확인은 다시 돌리지 않는다" bash -c '
 test "$1" = 5 && grep -q "사전 시험 중단(X-PT): 통합 브랜치 int/api(.*) 단독으로도 test 실패" <<<"$0" && test "$2" = 2 && test "$(git rev-parse int/api)" = "$6" &&
 test "$3" = 5 && test "$4" = 3 && grep -q "앞서 확인한 결과" <<<"$5"' "$bo1" "$brc1" "$bn1" "$brc2" "$bn2" "$bo2" "$pt_api"
+# v0.20.1(Astra 검토): 연결된 워크트리에서 불러도 같은 관문 잠금을 잡는다
+check "gate: 연결된 워크트리에서 불러도 공용 관문 잠금 하나를 잡는다" python3 - "$T" "$W/wt-pt" <<'PYLOCK'
+import fcntl, sys
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+sys.path.insert(0, sys.argv[1])
+import gate, kitlib
+repo = Path(sys.argv[2])
+shared = kitlib.slots_dir(Path.cwd()).parent / "gate/.lock"
+cfg = kitlib.load_config(Path.cwd())
+_, tasks = kitlib.all_tasks(Path.cwd(), cfg)
+original = kitlib.locked
+class Contended(Exception):
+    pass
+
+def probe(*args, **kwargs):
+    lock = original(*args, **kwargs)
+    with lock.path.open("a") as f:
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise Contended
+    raise AssertionError(f"independent gate lock: {lock.path}")
+
+with shared.open("r") as held, patch.object(kitlib, "locked", probe):
+    fcntl.flock(held, fcntl.LOCK_EX)
+    try:
+        gate.run_one(repo, cfg, tasks, "X-PT", SimpleNamespace(check=True, dry_run=False, force=False))
+    except Contended:
+        pass
+    else:
+        raise AssertionError("gate did not take the shared lock")
+PYLOCK
+gate_wt="$(git rev-parse --absolute-git-dir)/orca-kit/gate/int-api"
+check "gate: 저장된 기준 결과를 쓸 때도 관문 워크트리를 통합 브랜치 끝으로 되돌린다" test "$(git -C "$gate_wt" rev-parse HEAD)" = "$pt_api"
 ptmsg ctx_pte msg_pt5
 ao5=$($V161 FAKE_INBOX=v17-inbox.json FAKE_NEW_DID=ctx_ptb python3 $T/advance.py 2>&1)
 check "advance: 통합 브랜치가 원래 깨져 있으면(rc 5) 실적에 실패로 적지 않고 보완·검토도 내지 않고 판단으로 올린다" bash -c 'grep -q "^\[판단\] X-PT: 통합 브랜치(int/api)가 원래 깨져 있다.*advance.py --message msg_pt5" <<<"$0" && test "$(wc -l < orchestration/state/route_feedback.tsv)" = "$1" && test "$(wc -l < orchestration/state/dispatch.tsv)" = "$2"' "$ao5" "$fb0" "$dp0"
+python3 - <<'PYOLD'
+import json
+from pathlib import Path
+p = Path("v17-inbox.json")
+msgs = json.loads(p.read_text())
+msgs[0]["createdAt"] -= 7 * 86400 * 1000
+p.write_text(json.dumps(msgs))
+PYOLD
+old_replay=$($V161 FAKE_INBOX=v17-inbox.json python3 $T/advance.py --message msg_pt5 2>&1)
+$V161 FAKE_INBOX=v17-inbox.json python3 $T/advance.py --message missing >/dev/null 2>&1; missing_rc=$?
+check "advance --message: 오래된 메일도 지정하면 다시 처리하고, 없는 메일 ID는 rc 1로 알린다" bash -c 'grep -q "^\[판단\] X-PT: 통합 브랜치(int/api)가 원래 깨져 있다" <<<"$1" && test "$2" = 1' _ "$old_replay" "$missing_rc"
 setbl 'test -f api/pt/never.txt' 60 false
 bo3=$(python3 $T/gate.py --check X-PT 2>&1); brc3=$?
 setbl 'test -f api/pt/a.txt' 60
 bo4=$(python3 $T/gate.py --check X-PT 2>&1); brc4=$?
 check "gate --check: baseline_check를 끄면 전처럼 rc 1 · 합친 상태가 통과하면 기준 확인 없이 rc 0" bash -c 'test "$1" = 1 && grep -q "사전 시험 실패(X-PT): test 실패" <<<"$0" && test "$2" = 0 && grep -q "사전 시험 통과(X-PT)" <<<"$3"' "$bo3" "$brc3" "$brc4" "$bo4"
+setbl 'if test -f api/pt/a.txt; then touch poison.kit-new; fi; test ! -e poison.kit-new' 60
+python3 $T/gate.py --check X-PT >/dev/null 2>&1; poison_rc=$?
+check "gate: 합친 상태의 시험이 남긴 산출물이 기준 확인을 떨어뜨리지 않는다(기준은 따로 둔 워크트리에서) · 관문 워크트리의 산출물은 지우지 않는다" bash -c 'test "$1" = 1 && test -e "$0/poison.kit-new" && test ! -e "$0.base/poison.kit-new" && test "$(git -C "$0.base" rev-parse HEAD)" = "$2"' "$gate_wt" "$poison_rc" "$pt_api"
+# 같은 명령 문자열이라도 build 자리와 test 자리는 따로 잰다
+setbl 'false' 60
+python3 - <<'PYSTAGES'
+import yaml
+from pathlib import Path
+p = Path("orchestration/kit.yaml")
+cfg = yaml.safe_load(p.read_text())
+def write(build, test):
+    cfg["project"].update(build_cmd=build, test_cmd=test)
+    p.write_text(yaml.safe_dump(cfg, allow_unicode=True))
+write("false", "")
+PYSTAGES
+python3 $T/gate.py --check X-PT >/dev/null 2>&1; stage_build=$?
+python3 - <<'PYSTAGES'
+import yaml
+from pathlib import Path
+p = Path("orchestration/kit.yaml")
+cfg = yaml.safe_load(p.read_text())
+cfg["project"].update(build_cmd="", test_cmd="false")
+p.write_text(yaml.safe_dump(cfg, allow_unicode=True))
+PYSTAGES
+python3 $T/gate.py --check X-PT >/dev/null 2>&1; stage_test=$?
+check "gate: 같은 명령이라도 단계가 다르면 기준 결과를 따로 둔다" bash -c 'test "$1" = 5 && test "$2" = 5' _ "$stage_build" "$stage_test"
+setbl 'echo FIRST; false' 60
+python3 $T/gate.py --check X-PT >/dev/null 2>&1
+setbl 'echo SECOND; false' 60
+python3 $T/gate.py --check X-PT >/dev/null 2>&1
+setbl 'echo FIRST; false' 60
+cached=$(python3 $T/gate.py --check X-PT 2>&1); cached_rc=$?
+cached_log=$(sed -n '1s/.* · 로그 \(.*\) (앞서 확인한 결과).*/\1/p' <<<"$cached")
+check "gate: 저장된 기준 실패는 그때의 로그를 가리킨다(다음 실행이 덮어쓰지 않는다)" bash -c 'test "$1" = 5 && grep -qx FIRST "$2"' _ "$cached_rc" "$cached_log"
 unset KIT_BL_COUNT; setbl 'sleep 20' 1
 : > "$W/v161.log"
 $V161 FAKE_START_PARTIAL=1 FAKE_NEW_DID=ctx_ptz python3 $T/launch.py --retry orchestration/state/advance/X-PT.manual.md --suffix r9 --force X-PT >/dev/null 2>&1; prc=$?
@@ -2587,6 +2668,128 @@ check "v0.18.3 저장소: 깨진 drive.json이 DB 상태를 지우지 않음 · 
 check "v0.18.3 gate --plan: 들여올 것이 있어도 잠금 파일을 만들지 않는다" grep -q PLANLOCK-OK <<<"$r83"
 
 # v0.19.0: 역할별 모델·effort 설정(setup.py) — 기본 auto · 주석 보존 · 되돌리기 · 라우팅이 역할별 고정·effort 범위를 따른다
+check "setup: 날짜처럼 생긴 모델 키도 문자열로 적고, 따옴표가 든 옆 항목은 그대로 둔다" python3 - "$T" <<'PYQUOTE'
+import sys, yaml
+sys.path.insert(0, sys.argv[1])
+import setup
+path = ["routing", "pin", "work"]
+for value in ("2026-12-01", "-2", "0x10", "-", "null"):
+    new = setup._edit("routing:\n  pin:\n    review: abc", path, value)
+    assert yaml.safe_load(new)["routing"]["pin"]["work"] == value
+new = setup._edit("routing: {pin: {note: 'don''t: change'}}", path, "new")
+assert yaml.safe_load(new)["routing"]["pin"] == {"note": "don't: change", "work": "new"}
+PYQUOTE
+check "setup: 따옴표 붙은 키·값 안의 #·null 부모·빈 맵에서도 그 항목만 고친다" python3 - "$T" <<'PYMAP'
+import sys, yaml
+sys.path.insert(0, sys.argv[1])
+import setup
+path = ["routing", "pin", "work"]
+text = """  routing:
+     pin:backup: untouched
+     'pin': {work: old}
+"""
+new = setup._edit(text, path, "new")
+assert new == text.replace("work: old", "work: new")
+text = 'routing:\n  pin:\n    work: "a\\" # b"  # keep'
+assert setup._edit(text, path, "new") == "routing:\n  pin:\n    work: new  # keep"
+for text in ("{}", "routing: {}", "routing: {pin: null}", "routing:\n   pin: null"):
+    assert yaml.safe_load(setup._edit(text, path, "new")) == {"routing": {"pin": {"work": "new"}}}
+    assert setup._edit(text, path, None, True) == text
+text = "routing:\n  pin:\n    work: old  # keep"
+new = setup._edit(text, path, None, True)
+assert yaml.safe_load(new) == {"routing": {"pin": {}}} and "# keep" in new
+PYMAP
+check "setup: CRLF 줄 끝과 파일 끝(개행 유무)을 그대로 둔다" python3 - "$T" "$W/setup-crlf.yaml" <<'PYEOL'
+import sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import setup
+p = Path(sys.argv[2])
+for end in (b"", b"\r\n"):
+    old = b"routing:\r\n   pin:\r\n      work: old" + end
+    p.write_bytes(old)
+    setup.edit_file(p, [(["routing", "pin", "work"], "new"), (["routing", "pin", "review"], "m")], False)
+    assert p.read_bytes() == old.replace(b"work: old", b"work: new\r\n      review: m")
+    setup.edit_file(p, [(["routing", "pin", "review"], None)], False)
+    assert p.read_bytes() == old.replace(b"old", b"new")
+PYEOL
+check "setup: 동시에 여러 번 고쳐도 서로의 값을 잃지 않고, 파일 권한과 옆의 .tmp 파일을 건드리지 않는다" python3 - "$T" "$W/setup-race" <<'PYRACE'
+import subprocess, sys, yaml
+from pathlib import Path
+root = Path(sys.argv[2])
+o = root / "orchestration"
+o.mkdir(parents=True)
+p = o / "models.yaml"
+p.write_text("routing: {}")
+p.chmod(0o600)
+(o / "models.yaml.tmp").write_text("existing")
+(o / "kit.yaml").write_text("drive: {}")
+procs = [subprocess.Popen([sys.executable, sys.argv[1] + "/setup.py", "--repo", str(root), "--set", arg])
+         for arg in ("work.model=claude-opus", "review.min_effort=high", "objective=speed")]
+assert [p.wait() for p in procs] == [0, 0, 0]
+assert yaml.safe_load(p.read_text())["routing"] == {"pin": {"work": "claude-opus"}, "min_effort": {"review": "high"}, "objective": "speed"}
+assert p.stat().st_mode & 0o777 == 0o600 and (o / "models.yaml.tmp").read_text() == "existing"
+PYRACE
+check "setup: 두 번째 파일이 거절되면 첫 번째 파일도 고치지 않는다" python3 - "$T" "$W/setup-refusal" <<'PYBATCH'
+import subprocess, sys
+from pathlib import Path
+root = Path(sys.argv[2])
+o = root / "orchestration"
+o.mkdir(parents=True)
+(o / "kit.yaml").write_text("drive: {judge: \n  {}}")
+p = o / "models.yaml"
+p.write_text("routing: {}")
+cmd = [sys.executable, sys.argv[1] + "/setup.py", "--repo", str(root), "--set", "objective=speed", "--set", "judge.effort=high"]
+assert subprocess.run(cmd).returncode and p.read_text() == "routing: {}"
+PYBATCH
+cp orchestration/kit.yaml "$W/setup-original.yaml"
+cp orchestration/kit.yaml "$W/setup-custom.yaml"
+python3 $T/setup.py --config "$W/setup-custom.yaml" --set judge.effort=low >/dev/null
+check "setup --config: 지정한 파일만 고친다" bash -c 'cmp -s orchestration/kit.yaml "$1" && python3 -c "import sys,yaml; assert yaml.safe_load(open(sys.argv[1]))[\"drive\"][\"judge\"][\"effort\"] == \"low\"" "$2"' _ "$W/setup-original.yaml" "$W/setup-custom.yaml"
+mkdir -p "$W/setup-preview/orchestration"
+cp orchestration/kit.yaml "$W/setup-preview/orchestration/kit.yaml"
+check "setup --dry-run: 판단 모델을 풀어도 프로젝트에 상태 파일을 만들지 않는다" bash -c 'python3 "$0/setup.py" --repo "$1" --set judge.model=claude-opus --dry-run && test ! -e "$1/orchestration/state"' "$T" "$W/setup-preview"
+missing_policy=$(python3 $T/setup.py --repo "$W/setup-preview" --set objective=speed 2>&1); missing_rc=$?
+check "setup: models.yaml이 없는 프로젝트에서 objective를 정하면 안내하고 끝난다(Traceback 없음)" bash -c 'test "$1" != 0 && grep -q "models.yaml이 없다" <<<"$2" && ! grep -q Traceback <<<"$2"' _ "$missing_rc" "$missing_policy"
+check "setup --json: 고칠 때도 미리 볼 때도 JSON 문서 하나만 낸다" python3 - "$T" "$W/setup-race" <<'PYJSON'
+import json, subprocess, sys
+from pathlib import Path
+cmd = [sys.executable, sys.argv[1] + "/setup.py", "--repo", sys.argv[2], "--set", "objective=economy", "--json"]
+policy = Path(sys.argv[2], "orchestration/models.yaml")
+before = policy.read_bytes()
+assert json.loads(subprocess.check_output(cmd + ["--dry-run"]))["objective"] == "economy"
+assert policy.read_bytes() == before
+assert json.loads(subprocess.check_output(cmd))["objective"] == "economy"
+assert policy.read_bytes() != before
+PYJSON
+check "setup: 같은 명령 안에서는 마지막 judge 지정이 이긴다(옛 설정 파일)" python3 - "$T" <<'PYLAST'
+import sys
+sys.path.insert(0, sys.argv[1])
+import setup
+_, edits, _, _ = setup.plan_changes(".", {}, {}, {}, [("judge.effort", "high"), ("judge.effort", "auto")])
+assert dict((tuple(k), v) for k, v in edits)["drive", "judge", "effort"] == ""
+PYLAST
+check "setup: effort가 모델 ID에 들어가는 모델은 고칠 때마다 그 effort의 모델 ID로 맞춘다" python3 - "$T" "$W/setup-race" <<'PYJUDGE'
+import json, subprocess, sys
+cmd = [sys.executable, sys.argv[1] + "/setup.py", "--repo", sys.argv[2], "--json"]
+for args, effort in [(["--set", "judge.effort=low", "--set", "judge.model=agy-gemini-neon"], "low"),
+                     (["--set", "judge.effort=high"], "high")]:
+    judge = json.loads(subprocess.check_output(cmd + args))["judge"]
+    assert judge == {"model": "antigravity gemini-4-neon-" + effort, "effort": effort}
+PYJUDGE
+check "routing: 영어 역할 낱말은 낱말 단위로만 본다(airplane·planet은 기획이 아니다)" python3 - "$T" <<'PYROLE'
+import sys
+sys.path.insert(0, sys.argv[1])
+import routing
+for title, kind in [("Fix airplane wheel", "work"), ("Fix planet rendering", "work"),
+                    ("Planning API migration", "plan"), ("Redesign API", "plan"),
+                    ("Design and implement API", "work")]:
+    assert routing.task_kind({"title": title}, {}, "new") == kind
+PYROLE
+wrong_target=$($KIT setup --target "$R" --repo "$W/setup-race" --set objective=economy 2>&1); wrong_rc=$?
+check "kit setup: --target과 --repo를 함께 주면 도구를 부르기 전에 rc 2" test "$wrong_rc" = 2
+$KIT status --target "$R" --unknown-option >/dev/null 2>&1; typo_rc=$?
+check "kit status: 모르는 인자는 전처럼 rc 2" test "$typo_rc" = 2
 cp orchestration/models.yaml "$W/models.s19.orig"; cp orchestration/kit.yaml "$W/kit.s19.orig"
 python3 $T/setup.py --reset >/dev/null 2>&1   # 앞 시험들이 지운 키(min_effort.work 등)를 키트 기본값으로 채운 상태에서 시작한다
 cp orchestration/models.yaml "$W/models.s19.yaml"; cp orchestration/kit.yaml "$W/kit.s19.yaml"

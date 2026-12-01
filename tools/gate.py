@@ -263,33 +263,48 @@ def stage(repo, wt, name, cmd, limit, logdir, slot):
 
 def baseline_fails(repo, wt, d, stages, limit, logdir, common):
     """사전 시험이 떨어졌을 때: 통합 브랜치(d) 단독으로 같은 단계까지 돌려 본다. 거기서도 떨어지면 (단계, rc, 로그), 아니면 None.
-    결과는 (커밋, 명령)별로 <공용 git>/orca-kit/gate/baseline.json에 남겨, 깨진 통합 브랜치 위의 워커마다 전체 시험을 다시 돌리지 않는다.
+    기준 확인은 따로 둔 워크트리(<관문 워크트리>.base)에서 돈다 — 합친 상태의 빌드가 남긴 무시되는 산출물이 기준 결과를 바꾸지 않게,
+    그리고 관문 워크트리의 증분 빌드 산출물을 지우지 않게.
+    결과는 (커밋, 단계 이름·명령, 시간 제한)별로 <공용 git>/orca-kit/gate/baseline.json에 남겨, 깨진 통합 브랜치 위의 워커마다 전체 시험을
+    다시 돌리지 않는다. 실패 로그는 그 결과와 함께 baseline-<키>.log로 남긴다(작업별 로그는 다음 실행이 덮어쓴다).
     시간 제한(124)·명령 실행 불가(126·127)는 '원래 깨져 있다'의 근거로 쓰지 않는다(모름 → None, 저장하지 않음)."""
-    key = d + ":" + hashlib.sha1("\n".join(c for _, c, _ in stages).encode()).hexdigest()[:12]
+    key = hashlib.sha256(json.dumps([d, [(n, c) for n, c, _ in stages], limit]).encode()).hexdigest()
     cache = common / "gate" / "baseline.json"
     try:
         seen = json.loads(cache.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         seen = {}
+    git(wt, "checkout", "-q", "-f", "--detach", d)   # 시험용 병합은 버린다(통과했을 때와 같게)
     if key in seen:
         v = seen[key]
         return (v["stage"], v["rc"], v["log"] + " (앞서 확인한 결과)") if v else None
-    git(wt, "merge", "--abort", check=False)
-    git(wt, "checkout", "-q", "-f", "--detach", d)
-    git(wt, "clean", "-fdq")
+    bwt = wt.with_name(wt.name + ".base")
+    if not (bwt / ".git").exists():
+        git(repo, "worktree", "prune")
+        git(repo, "worktree", "add", "-q", "--detach", str(bwt), d)
+    else:
+        git(bwt, "checkout", "-q", "-f", "--detach", d)
+        git(bwt, "clean", "-fdq")
     found = None
     for name, cmd, slot in stages:
-        rc, _sec, log, _out = stage(repo, wt, f"base-{name}", cmd, limit, logdir, slot)
+        rc, _sec, log, _out = stage(repo, bwt, f"base-{name}", cmd, limit, logdir, slot)
         if rc in (124, 126, 127):
             return None
         if rc != 0:
-            found = {"stage": name, "rc": rc, "log": str(log)}
+            evidence = cache.with_name(f"baseline-{key}.log")
+            os.replace(log, evidence)
+            found = {"stage": name, "rc": rc, "log": str(evidence)}
             break
     seen[key] = found
-    seen = dict(list(seen.items())[-30:])
+    evicted = list(seen)[:-30]
+    for old in evicted:
+        del seen[old]
     tmp = cache.with_suffix(".tmp")
     tmp.write_text(json.dumps(seen, ensure_ascii=False), encoding="utf-8")
     os.replace(tmp, cache)
+    for old in evicted:
+        if re.fullmatch(r"[0-9a-f]{64}", old):
+            cache.with_name(f"baseline-{old}.log").unlink(missing_ok=True)
     return (found["stage"], found["rc"], found["log"]) if found else None
 
 
@@ -351,6 +366,7 @@ def run_one(repo, cfg, tasks, tid, a):
     test = str(kitlib.cfg_get(cfg, "project.test_cmd", "") or "").strip()
     smoke = str(kitlib.cfg_get(cfg, "flow.gate.smoke_cmd", "") or "").strip()
     limit = int(kitlib.cfg_get(cfg, "flow.gate.timeout_s", 1500) or 1500)
+    baseline_check = check and kitlib.cfg_get(cfg, "flow.gate.baseline_check", True)
     scope_block = str(kitlib.cfg_get(cfg, "flow.gate.scope", "warn")) == "block"
     merged_already = git(repo, "merge-base", "--is-ancestor", s, d, check=False).returncode == 0
     # 범위 밖 변경(교훈 L-08): 쓰기 범위·자기 증적 폴더 밖 파일
@@ -400,7 +416,7 @@ def run_one(repo, cfg, tasks, tid, a):
     logdir.mkdir(parents=True, exist_ok=True)
     trailer = os.environ.get("KIT_TRAILER", "").strip()
     co = ("\n\n" + trailer) if trailer else ""
-    with kitlib.locked(repo, "gate"):
+    with kitlib.locked(repo, "gate", path=common / "gate" / ".lock"):
         # 잠금을 기다리는 동안 앞 관문이 통합 브랜치를 옮겼을 수 있다 — 잠금 안에서 다시 읽는다(벤치 C1: 두 관문이 겹쳐 rc 4)
         if rem:
             git(repo, "fetch", "-q", rem, check=False)
@@ -437,7 +453,7 @@ def run_one(repo, cfg, tasks, tid, a):
             res.append((name, rc, sec))
             if rc != 0:
                 tail = "\n".join(out.splitlines()[-12:])
-                if check and rc not in (124, 126, 127) and kitlib.cfg_get(cfg, "flow.gate.baseline_check", True):
+                if baseline_check and rc not in (124, 126, 127):
                     ran = [(n, c, sl) for n, c, sl in (("build", build, False), ("test", test, True)) if c]
                     ran = ran[:[n for n, _, _ in ran].index(name) + 1]
                     b = baseline_fails(repo, wt, d, ran, limit, logdir, common)

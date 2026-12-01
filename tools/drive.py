@@ -766,11 +766,18 @@ def tick(repo, cfg, dry=False, log=print):
             sp = routing.state_dir(repo) / "drive" / f"judge-{n}.md"
             sp.parent.mkdir(parents=True, exist_ok=True)
             sp.write_text(spec, encoding="utf-8")
+            agent = str(dc("judge.agent", "") or kitlib.cfg_get(cfg, "orca.agent", "claude"))
             args = ["orchestration", "worker-start", "--run", wr, "--spec-file", str(sp), "--task-title", f"판단 {n}",
-                    "--worktree", f"path:{repo}", "--agent", str(dc("judge.agent", "") or kitlib.cfg_get(cfg, "orca.agent", "claude"))]
+                    "--worktree", f"path:{repo}", "--agent", agent]
             jm, je = str(dc("judge.model", "") or ""), str(dc("judge.effort", "") or "")
             if jm:
-                args += ["--model", jm] + (["--effort", je] if je else [])
+                args += ["--model", jm]
+                if je:
+                    entry = routing.effort_model(routing.load(repo)[0], agent, jm)
+                    variant = routing.family_regex(entry["family"]).fullmatch(jm) if entry and entry.get("family") else None
+                    encoded = entry and (entry["model_by_effort"].get(je) == jm or (variant and variant.groupdict().get("e") == je))
+                    if not encoded:
+                        args += ["--effort", je]
             r = orca(args, timeout=180)
             did = (r.get("result") or {}).get("dispatchId")
             if r.get("ok") and did:

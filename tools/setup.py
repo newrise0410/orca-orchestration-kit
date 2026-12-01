@@ -19,11 +19,13 @@
 model은 카탈로그 키(models.py discover)다. 고정한 모델을 쓸 수 없으면(미설치·한도·쿨다운) 그 투입만 자동으로 고른다.
 우선순위는 그대로다: launch --agent/--model > 작업 항목 agent·model·route > kit.yaml review.* > 여기 설정 > 자동.
 """
+from contextlib import ExitStack, contextmanager, redirect_stdout
 import argparse
 import json
 import os
 import re
 import sys
+import tempfile
 from pathlib import Path
 
 import yaml
@@ -42,96 +44,103 @@ AUTO = ("auto", "", "default", "기본", "자동")
 
 
 # ───────────────────────── YAML 한 값만 고치기(주석·순서 보존)
-def _split_comment(rest):
-    """'값  # 주석' → (값, '  # 주석'). 따옴표·괄호 안의 #은 주석이 아니다."""
-    q, depth = None, 0
-    for i, ch in enumerate(rest):
-        if q:
-            q = None if ch == q else q
-        elif ch in "\"'":
-            q = ch
-        elif ch in "{[":
-            depth += 1
-        elif ch in "}]":
-            depth -= 1
-        elif ch == "#" and depth <= 0 and (i == 0 or rest[i - 1] in " \t"):
-            j = i
-            while j > 0 and rest[j - 1] in " \t":
-                j -= 1
-            return rest[:j], rest[j:]
-    return rest.rstrip(), ""
-
-
 def _scalar(v):
-    if v is None:
-        return '""'
-    s = str(v)
-    return s if re.fullmatch(r"[A-Za-z0-9_.\-]+", s) and s.lower() not in ("true", "false", "null", "yes", "no", "on", "off", "~") \
-        and not re.fullmatch(r"[\d.]+", s) else json.dumps(s, ensure_ascii=False)
+    s = "" if v is None else str(v)
+    if re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]*", s) and yaml.compose(s).tag == "tag:yaml.org,2002:str":
+        return s
+    return json.dumps(s, ensure_ascii=False)
 
 
 def _flow(obj):
-    return yaml.safe_dump(obj, default_flow_style=True, allow_unicode=True, sort_keys=False, width=10 ** 6).strip().replace("''", '""')
-
-
-def _content(line):
-    s = line.strip()
-    return bool(s) and not s.startswith("#")
-
-
-def _indent(line):
-    return len(line) - len(line.lstrip(" "))
+    return yaml.safe_dump(obj, default_flow_style=True, allow_unicode=True, sort_keys=False, width=10 ** 6).strip()
 
 
 def _edit(text, path, value, delete=False):
-    """path(키 목록)의 값을 바꾸거나(delete면 지우거나) 한 새 본문. 블록 꼴과 한 줄 맵({…}) 꼴을 모두 다룬다."""
-    lines = text.split("\n")
-    lo, hi, ind = 0, len(lines), 0
-    for d, key in enumerate(path):
-        last = d == len(path) - 1
-        rx = re.compile(rf"^ {{{ind}}}{re.escape(key)}:(.*)$")
-        at = next((i for i in range(lo, hi) if _content(lines[i]) and _indent(lines[i]) == ind and rx.match(lines[i])), None)
-        if at is None:
+    """YAML 원본 위치(mark)로 블록 항목 하나 또는 한 줄 맵 하나만 고친다."""
+    node = yaml.compose(text)
+    newline = "\r\n" if "\r\n" in text else "\n"
+
+    def suffix(keys):
+        obj = value
+        for key in reversed(keys):
+            obj = {key: obj}
+        return obj
+
+    def append_block(offset, indent, keys):
+        lines = [" " * (indent + 2 * i) + key + ":" for i, key in enumerate(keys)]
+        lines[-1] += " " + _scalar(value)
+        before, after = text[:offset], text[offset:]
+        left = newline if before and not before.endswith("\n") else ""
+        right = newline if after or text.endswith("\n") else ""
+        return before + left + newline.join(lines) + right + after
+
+    def splice(n, replacement):
+        a, b = n.start_mark, n.end_mark
+        if a.line != b.line or text[a.index:b.index].startswith(("&", "*", "!")):
+            raise SystemExit(f"{'.'.join(path)}: 여러 줄 값·앵커·태그는 직접 고친다")
+        return text[:a.index] + replacement + text[b.index:]
+
+    if node is None:
+        return text if delete else append_block(len(text), 0, path)
+    for depth, key in enumerate(path):
+        rest = path[depth:]
+        if not isinstance(node, yaml.MappingNode):
+            raise SystemExit(f"{'.'.join(path[:depth])}: 맵이 아니다")
+        if node.flow_style:
+            if node.start_mark.line != node.end_mark.line:
+                raise SystemExit(f"{'.'.join(path)}: 여러 줄 맵은 직접 고친다")
+            obj = yaml.safe_load(text[node.start_mark.index:node.end_mark.index])
+            if delete and not _contains(obj, rest):
+                return text
+            return splice(node, _flow(_expect(obj, rest, value, delete)))
+        entries = [(k, v) for k, v in node.value if k.tag == "tag:yaml.org,2002:str" and k.value == key]
+        if len(entries) > 1:
+            raise SystemExit(f"{'.'.join(path[:depth + 1])}: 중복 키")
+        if not entries:
             if delete:
                 return text
-            new = [" " * (ind + 2 * k) + f"{p}:" for k, p in enumerate(path[d:-1])]
-            new.append(" " * (ind + 2 * (len(path) - 1 - d)) + f"{path[-1]}: {_scalar(value)}")
-            end = max([i for i in range(lo, hi) if _content(lines[i])] or [lo - 1]) + 1   # 이 블록의 마지막 내용 줄 뒤
-            return "\n".join(lines[:end] + new + lines[end:])
-        val, cmt = _split_comment(rx.match(lines[at]).group(1))
-        val = val.strip()
-        head = lines[at][:ind] + f"{key}:"
-        if val.startswith("{"):                       # 한 줄 맵: 통째로 읽어 고쳐 다시 쓴다
-            obj = yaml.safe_load(val) or {}
-            cur = obj
-            for p in path[d + 1:-1]:
-                cur = cur.setdefault(p, {})
-            if last:
-                raise SystemExit(f"{'.'.join(path)}: 맵 자리에 값을 쓸 수 없다")
+            end = node.end_mark.index
+            line = text.rfind("\n", 0, end) + 1
+            if not text[line:end].strip():
+                end = line
+            return append_block(end, node.start_mark.column, rest)
+        k, child = entries[0]
+        if child.start_mark.index < k.end_mark.index:
+            raise SystemExit(f"{'.'.join(path)}: 별칭은 직접 고친다")
+        if len(rest) == 1:
+            if not isinstance(child, yaml.ScalarNode) or child.start_mark.line != k.start_mark.line:
+                raise SystemExit(f"{'.'.join(path)}: 하위 값이 있는 자리는 직접 고친다")
+            if not delete:
+                space = " " if child.start_mark.index == child.end_mark.index else ""
+                return splice(child, space + _scalar(value))
+            # 뒤 주석은 남긴다. 마지막 키를 지운 블록은 빈 맵({})으로 둔다
+            if child.end_mark.line != k.start_mark.line:
+                raise SystemExit(f"{'.'.join(path)}: 여러 줄 값은 직접 고친다")
+            start = k.start_mark.index - k.start_mark.column
+            end = text.find("\n", child.end_mark.index)
+            end = len(text) if end < 0 else end + 1
+            tail = text[child.end_mark.index:end]
+            if len(node.value) == 1 or tail.strip():
+                empty = "{}" if len(node.value) == 1 else ""
+                return text[:k.start_mark.index] + empty + tail + text[end:]
+            if end == len(text) and not text.endswith("\n"):
+                start -= 2 if text[:start].endswith("\r\n") else int(text[:start].endswith("\n"))
+            return text[:start] + text[end:]
+        if child.tag == "tag:yaml.org,2002:null":
             if delete:
-                cur.pop(path[-1], None)
-            else:
-                cur[path[-1]] = value
-            lines[at] = f"{head} {_flow(obj)}{cmt}"
-            return "\n".join(lines)
-        end = at + 1                                   # 이 키의 블록 범위
-        while end < hi and (not _content(lines[end]) or _indent(lines[end]) > ind):
-            end += 1
-        while end > at + 1 and not _content(lines[end - 1]):
-            end -= 1
-        kids = [i for i in range(at + 1, end) if _content(lines[i])]
-        if last:
-            if kids:
-                raise SystemExit(f"{'.'.join(path)}: 하위 값이 있는 자리에 값을 쓸 수 없다")
-            if delete:
-                del lines[at]
-            else:
-                lines[at] = f"{head} {_scalar(value)}{cmt}"
-            return "\n".join(lines)
-        if val not in ("", "~", "null"):
-            raise SystemExit(f"{'.'.join(path[:d + 1])}: 맵이 아니다({val})")
-        lo, hi, ind = at + 1, end, (_indent(lines[kids[0]]) if kids else ind + 2)
-    return "\n".join(lines)
+                return text
+            space = " " if child.start_mark.index == child.end_mark.index else ""
+            return splice(child, space + _flow(suffix(rest[1:])))
+        node = child
+    raise AssertionError("empty edit path")
+
+
+def _contains(obj, path):
+    for key in path:
+        if not isinstance(obj, dict) or key not in obj:
+            return False
+        obj = obj[key]
+    return True
 
 
 def _get(obj, path):
@@ -143,13 +152,17 @@ def _get(obj, path):
 
 
 def _expect(obj, path, value, delete):
-    obj = json.loads(json.dumps(obj if isinstance(obj, dict) else {}, default=str))
+    obj = dict(obj or {})
     cur = obj
     for k in path[:-1]:
-        if not isinstance(cur.get(k), dict):
+        child = cur.get(k)
+        if child is not None and not isinstance(child, dict):
             if delete:
                 return obj
-            cur[k] = {}
+            raise SystemExit(f"{'.'.join(path)}: {k}가 맵이 아니다")
+        if delete and child is None:
+            return obj
+        cur[k] = dict(child or {})
         cur = cur[k]
     if delete:
         cur.pop(path[-1], None)
@@ -158,23 +171,40 @@ def _expect(obj, path, value, delete):
     return obj
 
 
-def edit_file(p, changes, dry):
+def edited_text(p, changes):
     """changes: [(path, value | None=지움)]. 고친 본문을 다시 읽어 의도한 값만 바뀌었는지 확인한 뒤에만 쓴다."""
-    text = p.read_text(encoding="utf-8")
+    text = p.read_bytes().decode("utf-8")
     want = yaml.safe_load(text) or {}
     new = text
     for path, value in changes:
         new = _edit(new, path, value, delete=value is None)
         want = _expect(want, path, value, value is None)
-    got = json.loads(json.dumps(yaml.safe_load(new) or {}, default=str))
+    got = yaml.safe_load(new) or {}
     if got != want:
         bad = [".".join(path) for path, value in changes if _get(got, path) != (None if value is None else value)]
         raise SystemExit(f"{p.name}을 안전하게 고치지 못했다({', '.join(bad) or '다른 값이 함께 바뀜'}). 파일을 직접 고친다")
-    if new != text and not dry:
-        tmp = p.with_name(p.name + ".tmp")
-        tmp.write_text(new, encoding="utf-8")
-        os.replace(tmp, p)
-    return new != text
+    return new if new != text else None
+
+
+@contextmanager
+def staged_file(path, new):
+    target = path.resolve()
+    with tempfile.NamedTemporaryFile(dir=target.parent, delete=False) as f:
+        tmp = Path(f.name)
+    try:
+        tmp.write_bytes(new.encode("utf-8"))
+        tmp.chmod(target.stat().st_mode & 0o7777)
+        yield tmp, target
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def edit_file(p, changes, dry):
+    new = edited_text(p, changes)
+    if new is not None and not dry:
+        with staged_file(p, new) as (tmp, target):
+            os.replace(tmp, target)
+    return new is not None
 
 
 # ───────────────────────── 읽기
@@ -222,12 +252,16 @@ def show(repo, cfg, pol, cur):
 
 
 # ───────────────────────── 쓰기
-def plan_changes(repo, cfg, pol, catalog, sets):
+def plan_changes(repo, cfg, pol, catalog, sets, dry=False):
     """[(역할.항목, 값)] → (models.yaml 변경, kit.yaml 변경, 설명 줄, 경고). 값이 틀리면 SystemExit."""
     mch, kch, said, warn = [], [], [], []
+    judge = dict(_get(cfg, ["drive", "judge"]) or {})
+    resolved = None
     for name, raw in sets:
         val = str(raw).strip()
         auto = val.lower() in AUTO
+        if (name == "objective" or name.partition(".")[0] in ("plan", "work", "review")) and not pol.get("_present"):
+            raise SystemExit("orchestration/models.yaml이 없다(자동 라우팅을 쓰지 않는 프로젝트). 기획·구현·검토 설정은 라우팅이 있어야 한다")
         if name == "objective":
             if auto:
                 val = "balanced"
@@ -254,30 +288,44 @@ def plan_changes(repo, cfg, pol, catalog, sets):
         if role == "judge":
             if field == "model":
                 if not auto:   # 판단 세션은 라우팅을 거치지 않으므로 지금 CLI가 받는 모델 ID로 풀어 적는다
-                    catalog = routing.resolve_catalog(catalog, routing.discover(repo, catalog))
-                m = {} if auto else catalog["models"][val]
+                    resolved = routing.resolve_catalog(catalog, routing.discover(repo, catalog, write_cache=not dry))
+                m = {} if auto else resolved["models"][val]
                 mid = "" if auto else str(m.get("model") or "")
                 if not auto and not mid:
-                    je = str(_get(cfg, ["drive", "judge", "effort"]) or "high")
+                    je = str(judge.get("effort") or "high")
                     mid = routing.pick_effort(m, 3, "balanced", float(m.get("quality", 3)), je, je)[1]
                 if not auto and (not mid or mid == "None"):
                     raise SystemExit(f"{name}: {val}의 모델 ID를 정하지 못했다(models.py discover로 확인)")
                 for k, v in (("agent", "" if auto else str(m.get("agent"))), ("model", mid)):
-                    if not auto or _get(cfg, ["drive", "judge", k]) is not None:   # 없는 키를 빈 값으로 새로 적지는 않는다
+                    if not auto or k in judge:   # 없는 키를 빈 값으로 새로 적지는 않는다
+                        judge[k] = v
                         kch.append((["drive", "judge", k], v))
                 said.append("판단 모델 = " + ("auto" if auto else f"{m.get('agent')} {mid}"))
             else:
-                if not auto or _get(cfg, ["drive", "judge", "effort"]) is not None:
-                    kch.append((["drive", "judge", "effort"], "" if auto else val))
+                if not auto or "effort" in judge:
+                    judge["effort"] = "" if auto else val
+                    kch.append((["drive", "judge", "effort"], judge["effort"]))
                 said.append(f"판단 effort = {'auto' if auto else val}")
-                if not auto and not (_get(cfg, ["drive", "judge", "model"]) or any(n == "judge.model" and str(v).lower() not in AUTO for n, v in sets)):
+                if not auto and not (judge.get("model") or any(n == "judge.model" and str(v).lower() not in AUTO for n, v in sets)):
                     warn.append("판단 effort는 judge.model을 정했을 때만 전달된다")
             continue
-        if not pol.get("_present"):
-            raise SystemExit("orchestration/models.yaml이 없다(자동 라우팅을 쓰지 않는 프로젝트). 기획·구현·검토 설정은 라우팅이 있어야 한다")
         keep = KIT_DEFAULT.get((role, field)) if auto else val
         mch.append((["routing", ROUTE_KEY[field], role], keep))
         said.append(f"{ROLES[role]} {field} = " + (f"auto({keep})" if auto and keep else ("auto" if auto else val)))
+    if kch and judge.get("model"):
+        entry = routing.effort_model(resolved or catalog, judge.get("agent"), judge["model"])
+        if entry:
+            if resolved is None:
+                resolved = routing.resolve_catalog(catalog, routing.discover(repo, catalog, write_cache=not dry))
+                entry = routing.effort_model(resolved, judge["agent"], judge["model"]) or entry
+            effort = judge.get("effort")
+            variants = entry["model_by_effort"]
+            if effort and effort not in variants:
+                raise SystemExit(f"judge.effort: {judge['model']}은 {', '.join(variants)} 중 하나다")
+            model = variants[effort] if effort else entry.get("model") or next(iter(variants.values()))
+            if model != judge["model"]:
+                kch.append((["drive", "judge", "model"], model))
+                said.append(f"판단 모델 ID = {model}")
     # effort 범위가 뒤집히지 않았는지(변경을 반영한 값으로)
     after = {(r, f): _get(pol, ["routing", ROUTE_KEY[f], r]) for r in ("plan", "work", "review") for f in ("min_effort", "max_effort")}
     for path, v in mch:
@@ -291,13 +339,25 @@ def plan_changes(repo, cfg, pol, catalog, sets):
     return mch, kch, said, warn
 
 
-def apply(repo, cfg, pol, catalog, sets, dry):
-    mch, kch, said, warn = plan_changes(repo, cfg, pol, catalog, sets)
+def apply(repo, cfg, pol, catalog, sets, dry, config=None):
+    mch, kch, said, warn = plan_changes(repo, cfg, pol, catalog, sets, dry)
     changed = []
-    if mch and edit_file(Path(repo) / routing.POLICY_REL, mch, dry):
-        changed.append(routing.POLICY_REL)
-    if kch and edit_file(Path(repo) / kitlib.CONFIG_REL, kch, dry):
-        changed.append(kitlib.CONFIG_REL)
+    with ExitStack() as stack:
+        staged = []
+        for name, changes in ((routing.POLICY_REL, mch), (Path(config).resolve() if config else kitlib.CONFIG_REL, kch)):
+            if changes:
+                path = Path(repo) / name
+                new = edited_text(path, changes)
+                if new is not None:
+                    if changes is mch:
+                        pol = yaml.safe_load(new)
+                    else:
+                        cfg = yaml.safe_load(new)
+                    changed.append(name)
+                    if not dry:
+                        staged.append(stack.enter_context(staged_file(path, new)))
+        for tmp, target in staged:
+            os.replace(tmp, target)
     for s in said:
         print(f"  {s}")
     for w in warn:
@@ -308,7 +368,7 @@ def apply(repo, cfg, pol, catalog, sets, dry):
         print(f"고친 파일: {', '.join(map(str, changed))} — 다음 투입부터 적용된다. 커밋은 매니저(또는 drive.py)가 한다")
     else:
         print("바뀐 것이 없다(이미 그 값이다)")
-    return changed
+    return current(repo, cfg, pol)
 
 
 def ask(cur):
@@ -356,15 +416,18 @@ def main(argv=None):
         sets = [(f"{r}.{f}", "auto") for r in roles for f in FIELDS[r] if r == "judge" or have] \
             + ([("objective", "auto")] if a.reset == "all" and have else []) + sets
     if a.interactive:
-        sets += ask(cur)
+        with redirect_stdout(sys.stderr if a.json else sys.stdout):
+            sets += ask(cur)
     if sets:
-        apply(repo, cfg, pol, catalog, sets, a.dry_run)
-        if a.dry_run:
-            return 0
-        cfg = kitlib.load_config(repo, a.config)
-        catalog, pol = routing.load(repo)
-        cur = current(repo, cfg, pol)
-        print()
+        with kitlib.locked(repo, "setup", dry=a.dry_run):
+            cfg = kitlib.load_config(repo, a.config)
+            catalog, pol = routing.load(repo)
+            with redirect_stdout(sys.stderr if a.json else sys.stdout):
+                cur = apply(repo, cfg, pol, catalog, sets, a.dry_run, a.config)
+        if not a.json:
+            if a.dry_run:
+                return 0
+            print()
     if a.json:
         print(json.dumps(cur, ensure_ascii=False, indent=2))
     else:

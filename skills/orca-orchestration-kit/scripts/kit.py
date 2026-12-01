@@ -551,7 +551,7 @@ def cmd_setup(a, rest):
     tool = target / "orchestration/tools/setup.py"
     if not tool.is_file():
         raise SystemExit(f"{tool}가 없다. 키트 v0.19.0부터 있는 도구다 → 'kit.py upgrade --target {target}' 뒤에 다시 한다")
-    return subprocess.run([sys.executable, str(tool), "--repo", str(target), *rest]).returncode
+    return subprocess.run([sys.executable, str(tool), *rest, "--repo", str(target)]).returncode
 
 
 # ─────────────────────────── status ───────────────────────────
@@ -762,7 +762,9 @@ def main(argv=None):
                                                                                    help="diff 없이 목록만")
     pt = sub.add_parser("setup", help="역할별 모델·effort 설정(기획·구현·검토·판단). 인자 없이 부르면 지금 값을 보인다",
                         epilog="나머지 인자는 대상의 orchestration/tools/setup.py로 넘긴다: --set 역할.항목=값 · --reset [역할] · -i · --json · --dry-run")
-    pt.add_argument("--target", default=".")
+    targets = pt.add_mutually_exclusive_group()
+    targets.add_argument("--target", default=".")
+    targets.add_argument("--repo", dest="target", help=argparse.SUPPRESS)
     a, rest = ap.parse_known_args(argv)
     if a.cmd == "setup":
         return cmd_setup(a, rest)
