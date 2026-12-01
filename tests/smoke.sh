@@ -2758,6 +2758,14 @@ import setup
 _, edits, _, _ = setup.plan_changes(".", {}, {}, {}, [("judge.effort", "high"), ("judge.effort", "auto")])
 assert dict((tuple(k), v) for k, v in edits)["drive", "judge", "effort"] == ""
 PYLAST
+check "setup: effort-encoded judge uses the requested concrete model ID on each edit" python3 - "$T" "$W/setup-race" <<'PYJUDGE'
+import json, subprocess, sys
+cmd = [sys.executable, sys.argv[1] + "/setup.py", "--repo", sys.argv[2], "--json"]
+for args, effort in [(["--set", "judge.effort=low", "--set", "judge.model=agy-gemini-neon"], "low"),
+                     (["--set", "judge.effort=high"], "high")]:
+    judge = json.loads(subprocess.check_output(cmd + args))["judge"]
+    assert judge == {"model": "antigravity gemini-4-neon-" + effort, "effort": effort}
+PYJUDGE
 cp orchestration/models.yaml "$W/models.s19.orig"; cp orchestration/kit.yaml "$W/kit.s19.orig"
 python3 $T/setup.py --reset >/dev/null 2>&1   # 앞 시험들이 지운 키(min_effort.work 등)를 키트 기본값으로 채운 상태에서 시작한다
 cp orchestration/models.yaml "$W/models.s19.yaml"; cp orchestration/kit.yaml "$W/kit.s19.yaml"

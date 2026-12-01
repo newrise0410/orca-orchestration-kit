@@ -232,6 +232,17 @@ def resolve_model(m, known):
     return out
 
 
+def effort_model(catalog, agent, model):
+    """Catalog entry whose concrete model ID selects its effort."""
+    for m in catalog["models"].values():
+        variants = m.get("model_by_effort")
+        if m.get("agent") != agent or not variants:
+            continue
+        if model in variants.values() or (m.get("family") and family_regex(m["family"]).fullmatch(model)):
+            return m
+    return None
+
+
 def resolve_catalog(catalog, disc):
     """discover 결과로 모든 family 항목을 최신 판으로 맞추고, 벤치 점수가 있으면 품질을 그것으로 바꾼 카탈로그 사본."""
     models = {k: resolve_model(m, (disc.get(m.get("agent")) or {}).get("models")) for k, m in catalog["models"].items()}

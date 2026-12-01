@@ -256,6 +256,7 @@ def plan_changes(repo, cfg, pol, catalog, sets, dry=False):
     """[(역할.항목, 값)] → (models.yaml 변경, kit.yaml 변경, 설명 줄, 경고). 값이 틀리면 SystemExit."""
     mch, kch, said, warn = [], [], [], []
     judge = dict(_get(cfg, ["drive", "judge"]) or {})
+    resolved = None
     for name, raw in sets:
         val = str(raw).strip()
         auto = val.lower() in AUTO
@@ -287,8 +288,8 @@ def plan_changes(repo, cfg, pol, catalog, sets, dry=False):
         if role == "judge":
             if field == "model":
                 if not auto:   # 판단 세션은 라우팅을 거치지 않으므로 지금 CLI가 받는 모델 ID로 풀어 적는다
-                    catalog = routing.resolve_catalog(catalog, routing.discover(repo, catalog, write_cache=not dry))
-                m = {} if auto else catalog["models"][val]
+                    resolved = routing.resolve_catalog(catalog, routing.discover(repo, catalog, write_cache=not dry))
+                m = {} if auto else resolved["models"][val]
                 mid = "" if auto else str(m.get("model") or "")
                 if not auto and not mid:
                     je = str(judge.get("effort") or "high")
@@ -311,6 +312,20 @@ def plan_changes(repo, cfg, pol, catalog, sets, dry=False):
         keep = KIT_DEFAULT.get((role, field)) if auto else val
         mch.append((["routing", ROUTE_KEY[field], role], keep))
         said.append(f"{ROLES[role]} {field} = " + (f"auto({keep})" if auto and keep else ("auto" if auto else val)))
+    if kch and judge.get("model"):
+        entry = routing.effort_model(resolved or catalog, judge.get("agent"), judge["model"])
+        if entry:
+            if resolved is None:
+                resolved = routing.resolve_catalog(catalog, routing.discover(repo, catalog, write_cache=not dry))
+                entry = routing.effort_model(resolved, judge["agent"], judge["model"]) or entry
+            effort = judge.get("effort")
+            variants = entry["model_by_effort"]
+            if effort and effort not in variants:
+                raise SystemExit(f"judge.effort: {judge['model']}은 {', '.join(variants)} 중 하나다")
+            model = variants[effort] if effort else entry.get("model") or next(iter(variants.values()))
+            if model != judge["model"]:
+                kch.append((["drive", "judge", "model"], model))
+                said.append(f"판단 모델 ID = {model}")
     # effort 범위가 뒤집히지 않았는지(변경을 반영한 값으로)
     after = {(r, f): _get(pol, ["routing", ROUTE_KEY[f], r]) for r in ("plan", "work", "review") for f in ("min_effort", "max_effort")}
     for path, v in mch:
