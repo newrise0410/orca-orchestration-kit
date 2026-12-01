@@ -2668,6 +2668,26 @@ for value in ("2026-12-01", "-2", "0x10", "-", "null"):
 new = setup._edit("routing: {pin: {note: 'don''t: change'}}", path, "new")
 assert yaml.safe_load(new)["routing"]["pin"] == {"note": "don't: change", "work": "new"}
 PYQUOTE
+check "setup: exact YAML keys, quoted hashes, null and empty maps" python3 - "$T" <<'PYMAP'
+import sys, yaml
+sys.path.insert(0, sys.argv[1])
+import setup
+path = ["routing", "pin", "work"]
+text = """  routing:
+     pin:backup: untouched
+     'pin': {work: old}
+"""
+new = setup._edit(text, path, "new")
+assert new == text.replace("work: old", "work: new")
+text = 'routing:\n  pin:\n    work: "a\\" # b"  # keep'
+assert setup._edit(text, path, "new") == "routing:\n  pin:\n    work: new  # keep"
+for text in ("{}", "routing: {}", "routing: {pin: null}", "routing:\n   pin: null"):
+    assert yaml.safe_load(setup._edit(text, path, "new")) == {"routing": {"pin": {"work": "new"}}}
+    assert setup._edit(text, path, None, True) == text
+text = "routing:\n  pin:\n    work: old  # keep"
+new = setup._edit(text, path, None, True)
+assert yaml.safe_load(new) == {"routing": {"pin": {}}} and "# keep" in new
+PYMAP
 cp orchestration/models.yaml "$W/models.s19.orig"; cp orchestration/kit.yaml "$W/kit.s19.orig"
 python3 $T/setup.py --reset >/dev/null 2>&1   # 앞 시험들이 지운 키(min_effort.work 등)를 키트 기본값으로 채운 상태에서 시작한다
 cp orchestration/models.yaml "$W/models.s19.yaml"; cp orchestration/kit.yaml "$W/kit.s19.yaml"

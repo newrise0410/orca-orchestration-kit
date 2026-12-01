@@ -42,26 +42,6 @@ AUTO = ("auto", "", "default", "기본", "자동")
 
 
 # ───────────────────────── YAML 한 값만 고치기(주석·순서 보존)
-def _split_comment(rest):
-    """'값  # 주석' → (값, '  # 주석'). 따옴표·괄호 안의 #은 주석이 아니다."""
-    q, depth = None, 0
-    for i, ch in enumerate(rest):
-        if q:
-            q = None if ch == q else q
-        elif ch in "\"'":
-            q = ch
-        elif ch in "{[":
-            depth += 1
-        elif ch in "}]":
-            depth -= 1
-        elif ch == "#" and depth <= 0 and (i == 0 or rest[i - 1] in " \t"):
-            j = i
-            while j > 0 and rest[j - 1] in " \t":
-                j -= 1
-            return rest[:j], rest[j:]
-    return rest.rstrip(), ""
-
-
 def _scalar(v):
     s = "" if v is None else str(v)
     if re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]*", s) and yaml.compose(s).tag == "tag:yaml.org,2002:str":
@@ -73,64 +53,90 @@ def _flow(obj):
     return yaml.safe_dump(obj, default_flow_style=True, allow_unicode=True, sort_keys=False, width=10 ** 6).strip()
 
 
-def _content(line):
-    s = line.strip()
-    return bool(s) and not s.startswith("#")
-
-
-def _indent(line):
-    return len(line) - len(line.lstrip(" "))
-
-
 def _edit(text, path, value, delete=False):
-    """path(키 목록)의 값을 바꾸거나(delete면 지우거나) 한 새 본문. 블록 꼴과 한 줄 맵({…}) 꼴을 모두 다룬다."""
-    lines = text.split("\n")
-    lo, hi, ind = 0, len(lines), 0
-    for d, key in enumerate(path):
-        last = d == len(path) - 1
-        rx = re.compile(rf"^ {{{ind}}}{re.escape(key)}:(.*)$")
-        at = next((i for i in range(lo, hi) if _content(lines[i]) and _indent(lines[i]) == ind and rx.match(lines[i])), None)
-        if at is None:
+    """Change one block entry or single-line flow map, using YAML's source marks."""
+    node = yaml.compose(text)
+    newline = "\r\n" if "\r\n" in text else "\n"
+
+    def suffix(keys):
+        obj = value
+        for key in reversed(keys):
+            obj = {key: obj}
+        return obj
+
+    def append_block(offset, indent, keys):
+        lines = [" " * (indent + 2 * i) + key + ":" for i, key in enumerate(keys)]
+        lines[-1] += " " + _scalar(value)
+        before, after = text[:offset], text[offset:]
+        left = newline if before and not before.endswith("\n") else ""
+        right = newline if after or text.endswith("\n") else ""
+        return before + left + newline.join(lines) + right + after
+
+    def splice(n, replacement):
+        a, b = n.start_mark, n.end_mark
+        if a.line != b.line or text[a.index:b.index].startswith(("&", "*", "!")):
+            raise SystemExit(f"{'.'.join(path)}: 여러 줄 값·앵커·태그는 직접 고친다")
+        return text[:a.index] + replacement + text[b.index:]
+
+    if node is None:
+        return text if delete else append_block(len(text), 0, path)
+    for depth, key in enumerate(path):
+        rest = path[depth:]
+        if not isinstance(node, yaml.MappingNode):
+            raise SystemExit(f"{'.'.join(path[:depth])}: 맵이 아니다")
+        if node.flow_style:
+            if node.start_mark.line != node.end_mark.line:
+                raise SystemExit(f"{'.'.join(path)}: 여러 줄 맵은 직접 고친다")
+            obj = yaml.safe_load(text[node.start_mark.index:node.end_mark.index])
+            if delete and not _contains(obj, rest):
+                return text
+            return splice(node, _flow(_expect(obj, rest, value, delete)))
+        entries = [(k, v) for k, v in node.value if k.tag == "tag:yaml.org,2002:str" and k.value == key]
+        if len(entries) > 1:
+            raise SystemExit(f"{'.'.join(path[:depth + 1])}: 중복 키")
+        if not entries:
             if delete:
                 return text
-            new = [" " * (ind + 2 * k) + f"{p}:" for k, p in enumerate(path[d:-1])]
-            new.append(" " * (ind + 2 * (len(path) - 1 - d)) + f"{path[-1]}: {_scalar(value)}")
-            end = max([i for i in range(lo, hi) if _content(lines[i])] or [lo - 1]) + 1   # 이 블록의 마지막 내용 줄 뒤
-            return "\n".join(lines[:end] + new + lines[end:])
-        val, cmt = _split_comment(rx.match(lines[at]).group(1))
-        val = val.strip()
-        head = lines[at][:ind] + f"{key}:"
-        if val.startswith("{"):                       # 한 줄 맵: 통째로 읽어 고쳐 다시 쓴다
-            obj = yaml.safe_load(val) or {}
-            cur = obj
-            for p in path[d + 1:-1]:
-                cur = cur.setdefault(p, {})
-            if last:
-                raise SystemExit(f"{'.'.join(path)}: 맵 자리에 값을 쓸 수 없다")
+            end = node.end_mark.index
+            line = text.rfind("\n", 0, end) + 1
+            if not text[line:end].strip():
+                end = line
+            return append_block(end, node.start_mark.column, rest)
+        k, child = entries[0]
+        if child.start_mark.index < k.end_mark.index:
+            raise SystemExit(f"{'.'.join(path)}: 별칭은 직접 고친다")
+        if len(rest) == 1:
+            if not isinstance(child, yaml.ScalarNode) or child.start_mark.line != k.start_mark.line:
+                raise SystemExit(f"{'.'.join(path)}: 하위 값이 있는 자리는 직접 고친다")
+            if not delete:
+                space = " " if child.start_mark.index == child.end_mark.index else ""
+                return splice(child, space + _scalar(value))
+            # Preserve trailing comments. A block with its last key removed is still a map.
+            if child.end_mark.line != k.start_mark.line:
+                raise SystemExit(f"{'.'.join(path)}: 여러 줄 값은 직접 고친다")
+            start = k.start_mark.index - k.start_mark.column
+            end = text.find("\n", child.end_mark.index)
+            end = len(text) if end < 0 else end + 1
+            tail = text[child.end_mark.index:end]
+            if len(node.value) == 1 or tail.strip():
+                empty = "{}" if len(node.value) == 1 else ""
+                return text[:k.start_mark.index] + empty + tail + text[end:]
+            return text[:start] + text[end:]
+        if child.tag == "tag:yaml.org,2002:null":
             if delete:
-                cur.pop(path[-1], None)
-            else:
-                cur[path[-1]] = value
-            lines[at] = f"{head} {_flow(obj)}{cmt}"
-            return "\n".join(lines)
-        end = at + 1                                   # 이 키의 블록 범위
-        while end < hi and (not _content(lines[end]) or _indent(lines[end]) > ind):
-            end += 1
-        while end > at + 1 and not _content(lines[end - 1]):
-            end -= 1
-        kids = [i for i in range(at + 1, end) if _content(lines[i])]
-        if last:
-            if kids:
-                raise SystemExit(f"{'.'.join(path)}: 하위 값이 있는 자리에 값을 쓸 수 없다")
-            if delete:
-                del lines[at]
-            else:
-                lines[at] = f"{head} {_scalar(value)}{cmt}"
-            return "\n".join(lines)
-        if val not in ("", "~", "null"):
-            raise SystemExit(f"{'.'.join(path[:d + 1])}: 맵이 아니다({val})")
-        lo, hi, ind = at + 1, end, (_indent(lines[kids[0]]) if kids else ind + 2)
-    return "\n".join(lines)
+                return text
+            space = " " if child.start_mark.index == child.end_mark.index else ""
+            return splice(child, space + _flow(suffix(rest[1:])))
+        node = child
+    raise AssertionError("empty edit path")
+
+
+def _contains(obj, path):
+    for key in path:
+        if not isinstance(obj, dict) or key not in obj:
+            return False
+        obj = obj[key]
+    return True
 
 
 def _get(obj, path):
@@ -142,13 +148,17 @@ def _get(obj, path):
 
 
 def _expect(obj, path, value, delete):
-    obj = json.loads(json.dumps(obj if isinstance(obj, dict) else {}, default=str))
+    obj = dict(obj or {})
     cur = obj
     for k in path[:-1]:
-        if not isinstance(cur.get(k), dict):
+        child = cur.get(k)
+        if child is not None and not isinstance(child, dict):
             if delete:
                 return obj
-            cur[k] = {}
+            raise SystemExit(f"{'.'.join(path)}: {k}가 맵이 아니다")
+        if delete and child is None:
+            return obj
+        cur[k] = dict(child or {})
         cur = cur[k]
     if delete:
         cur.pop(path[-1], None)
@@ -165,7 +175,7 @@ def edit_file(p, changes, dry):
     for path, value in changes:
         new = _edit(new, path, value, delete=value is None)
         want = _expect(want, path, value, value is None)
-    got = json.loads(json.dumps(yaml.safe_load(new) or {}, default=str))
+    got = yaml.safe_load(new) or {}
     if got != want:
         bad = [".".join(path) for path, value in changes if _get(got, path) != (None if value is None else value)]
         raise SystemExit(f"{p.name}을 안전하게 고치지 못했다({', '.join(bad) or '다른 값이 함께 바뀜'}). 파일을 직접 고친다")
