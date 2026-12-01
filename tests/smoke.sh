@@ -2657,6 +2657,17 @@ check "v0.18.3 저장소: 깨진 drive.json이 DB 상태를 지우지 않음 · 
 check "v0.18.3 gate --plan: 들여올 것이 있어도 잠금 파일을 만들지 않는다" grep -q PLANLOCK-OK <<<"$r83"
 
 # v0.19.0: 역할별 모델·effort 설정(setup.py) — 기본 auto · 주석 보존 · 되돌리기 · 라우팅이 역할별 고정·effort 범위를 따른다
+check "setup: date-like model keys stay strings and quoted flow siblings survive" python3 - "$T" <<'PYQUOTE'
+import sys, yaml
+sys.path.insert(0, sys.argv[1])
+import setup
+path = ["routing", "pin", "work"]
+for value in ("2026-12-01", "-2", "0x10", "-", "null"):
+    new = setup._edit("routing:\n  pin:\n    review: abc", path, value)
+    assert yaml.safe_load(new)["routing"]["pin"]["work"] == value
+new = setup._edit("routing: {pin: {note: 'don''t: change'}}", path, "new")
+assert yaml.safe_load(new)["routing"]["pin"] == {"note": "don't: change", "work": "new"}
+PYQUOTE
 cp orchestration/models.yaml "$W/models.s19.orig"; cp orchestration/kit.yaml "$W/kit.s19.orig"
 python3 $T/setup.py --reset >/dev/null 2>&1   # 앞 시험들이 지운 키(min_effort.work 등)를 키트 기본값으로 채운 상태에서 시작한다
 cp orchestration/models.yaml "$W/models.s19.yaml"; cp orchestration/kit.yaml "$W/kit.s19.yaml"

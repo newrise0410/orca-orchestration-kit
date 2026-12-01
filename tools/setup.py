@@ -63,15 +63,14 @@ def _split_comment(rest):
 
 
 def _scalar(v):
-    if v is None:
-        return '""'
-    s = str(v)
-    return s if re.fullmatch(r"[A-Za-z0-9_.\-]+", s) and s.lower() not in ("true", "false", "null", "yes", "no", "on", "off", "~") \
-        and not re.fullmatch(r"[\d.]+", s) else json.dumps(s, ensure_ascii=False)
+    s = "" if v is None else str(v)
+    if re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]*", s) and yaml.compose(s).tag == "tag:yaml.org,2002:str":
+        return s
+    return json.dumps(s, ensure_ascii=False)
 
 
 def _flow(obj):
-    return yaml.safe_dump(obj, default_flow_style=True, allow_unicode=True, sort_keys=False, width=10 ** 6).strip().replace("''", '""')
+    return yaml.safe_dump(obj, default_flow_style=True, allow_unicode=True, sort_keys=False, width=10 ** 6).strip()
 
 
 def _content(line):
