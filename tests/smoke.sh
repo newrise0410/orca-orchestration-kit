@@ -2719,6 +2719,18 @@ assert [p.wait() for p in procs] == [0, 0, 0]
 assert yaml.safe_load(p.read_text())["routing"] == {"pin": {"work": "claude-opus"}, "min_effort": {"review": "high"}, "objective": "speed"}
 assert p.stat().st_mode & 0o777 == 0o600 and (o / "models.yaml.tmp").read_text() == "existing"
 PYRACE
+check "setup: refusing the second file leaves the first untouched" python3 - "$T" "$W/setup-refusal" <<'PYBATCH'
+import subprocess, sys
+from pathlib import Path
+root = Path(sys.argv[2])
+o = root / "orchestration"
+o.mkdir(parents=True)
+(o / "kit.yaml").write_text("drive: {judge: \n  {}}")
+p = o / "models.yaml"
+p.write_text("routing: {}")
+cmd = [sys.executable, sys.argv[1] + "/setup.py", "--repo", str(root), "--set", "objective=speed", "--set", "judge.effort=high"]
+assert subprocess.run(cmd).returncode and p.read_text() == "routing: {}"
+PYBATCH
 cp orchestration/models.yaml "$W/models.s19.orig"; cp orchestration/kit.yaml "$W/kit.s19.orig"
 python3 $T/setup.py --reset >/dev/null 2>&1   # 앞 시험들이 지운 키(min_effort.work 등)를 키트 기본값으로 채운 상태에서 시작한다
 cp orchestration/models.yaml "$W/models.s19.yaml"; cp orchestration/kit.yaml "$W/kit.s19.yaml"

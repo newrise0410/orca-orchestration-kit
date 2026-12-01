@@ -19,6 +19,7 @@
 model은 카탈로그 키(models.py discover)다. 고정한 모델을 쓸 수 없으면(미설치·한도·쿨다운) 그 투입만 자동으로 고른다.
 우선순위는 그대로다: launch --agent/--model > 작업 항목 agent·model·route > kit.yaml review.* > 여기 설정 > 자동.
 """
+from contextlib import ExitStack, contextmanager
 import argparse
 import json
 import os
@@ -170,7 +171,7 @@ def _expect(obj, path, value, delete):
     return obj
 
 
-def edit_file(p, changes, dry):
+def edited_text(p, changes):
     """changes: [(path, value | None=지움)]. 고친 본문을 다시 읽어 의도한 값만 바뀌었는지 확인한 뒤에만 쓴다."""
     text = p.read_bytes().decode("utf-8")
     want = yaml.safe_load(text) or {}
@@ -182,18 +183,28 @@ def edit_file(p, changes, dry):
     if got != want:
         bad = [".".join(path) for path, value in changes if _get(got, path) != (None if value is None else value)]
         raise SystemExit(f"{p.name}을 안전하게 고치지 못했다({', '.join(bad) or '다른 값이 함께 바뀜'}). 파일을 직접 고친다")
-    if new != text and not dry:
-        target = p.resolve()
-        with tempfile.NamedTemporaryFile(dir=target.parent, delete=False) as f:
-            tmp = Path(f.name)
-            try:
-                os.fchmod(f.fileno(), target.stat().st_mode & 0o7777)
-                f.write(new.encode("utf-8"))
-                f.flush()
-                os.replace(tmp, target)
-            finally:
-                tmp.unlink(missing_ok=True)
-    return new != text
+    return new if new != text else None
+
+
+@contextmanager
+def staged_file(path, new):
+    target = path.resolve()
+    with tempfile.NamedTemporaryFile(dir=target.parent, delete=False) as f:
+        tmp = Path(f.name)
+    try:
+        tmp.write_bytes(new.encode("utf-8"))
+        tmp.chmod(target.stat().st_mode & 0o7777)
+        yield tmp, target
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def edit_file(p, changes, dry):
+    new = edited_text(p, changes)
+    if new is not None and not dry:
+        with staged_file(p, new) as (tmp, target):
+            os.replace(tmp, target)
+    return new is not None
 
 
 # ───────────────────────── 읽기
@@ -313,10 +324,18 @@ def plan_changes(repo, cfg, pol, catalog, sets):
 def apply(repo, cfg, pol, catalog, sets, dry):
     mch, kch, said, warn = plan_changes(repo, cfg, pol, catalog, sets)
     changed = []
-    if mch and edit_file(Path(repo) / routing.POLICY_REL, mch, dry):
-        changed.append(routing.POLICY_REL)
-    if kch and edit_file(Path(repo) / kitlib.CONFIG_REL, kch, dry):
-        changed.append(kitlib.CONFIG_REL)
+    with ExitStack() as stack:
+        staged = []
+        for name, changes in ((routing.POLICY_REL, mch), (kitlib.CONFIG_REL, kch)):
+            if changes:
+                path = Path(repo) / name
+                new = edited_text(path, changes)
+                if new is not None:
+                    changed.append(name)
+                    if not dry:
+                        staged.append(stack.enter_context(staged_file(path, new)))
+        for tmp, target in staged:
+            os.replace(tmp, target)
     for s in said:
         print(f"  {s}")
     for w in warn:
