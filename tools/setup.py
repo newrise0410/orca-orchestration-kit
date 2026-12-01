@@ -258,6 +258,8 @@ def plan_changes(repo, cfg, pol, catalog, sets, dry=False):
     for name, raw in sets:
         val = str(raw).strip()
         auto = val.lower() in AUTO
+        if (name == "objective" or name.partition(".")[0] in ("plan", "work", "review")) and not pol.get("_present"):
+            raise SystemExit("orchestration/models.yaml이 없다(자동 라우팅을 쓰지 않는 프로젝트). 기획·구현·검토 설정은 라우팅이 있어야 한다")
         if name == "objective":
             if auto:
                 val = "balanced"
@@ -303,8 +305,6 @@ def plan_changes(repo, cfg, pol, catalog, sets, dry=False):
                 if not auto and not (_get(cfg, ["drive", "judge", "model"]) or any(n == "judge.model" and str(v).lower() not in AUTO for n, v in sets)):
                     warn.append("판단 effort는 judge.model을 정했을 때만 전달된다")
             continue
-        if not pol.get("_present"):
-            raise SystemExit("orchestration/models.yaml이 없다(자동 라우팅을 쓰지 않는 프로젝트). 기획·구현·검토 설정은 라우팅이 있어야 한다")
         keep = KIT_DEFAULT.get((role, field)) if auto else val
         mch.append((["routing", ROUTE_KEY[field], role], keep))
         said.append(f"{ROLES[role]} {field} = " + (f"auto({keep})" if auto and keep else ("auto" if auto else val)))
