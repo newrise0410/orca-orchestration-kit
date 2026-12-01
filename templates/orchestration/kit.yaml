@@ -72,6 +72,7 @@ flow:
     smoke_cmd: ""              # 있으면 전체 시험 뒤에 돈다
     scope: warn                # 쓰기 범위 밖 변경: warn(기록에 적고 진행) | block(멈춤)
     evidence: true             # 관문 기록(<증적 폴더>/<L1 ID>/merge_<ID>.md)을 통합 브랜치에 커밋
+    baseline_check: true       # 사전 시험이 떨어지면 통합 브랜치 단독으로 같은 단계를 한 번 더 돌린다. 거기서도 떨어지면 구현 실패로 적지 않고 [판단](rc 5)
 
 # 메일함 대기 루프(tools/drive.py): 상주 매니저 세션 없이 정해진 전이를 돌리고 판단만 짧은 새 세션에 넘긴다(DESIGN-NOTES 13.4)
 drive:
