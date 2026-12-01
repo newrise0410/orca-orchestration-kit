@@ -263,37 +263,38 @@ def stage(repo, wt, name, cmd, limit, logdir, slot):
 
 def baseline_fails(repo, wt, d, stages, limit, logdir, common):
     """사전 시험이 떨어졌을 때: 통합 브랜치(d) 단독으로 같은 단계까지 돌려 본다. 거기서도 떨어지면 (단계, rc, 로그), 아니면 None.
-    결과는 (커밋, 명령)별로 <공용 git>/orca-kit/gate/baseline.json에 남겨, 깨진 통합 브랜치 위의 워커마다 전체 시험을 다시 돌리지 않는다.
+    기준 확인은 따로 둔 워크트리(<관문 워크트리>.base)에서 돈다 — 합친 상태의 빌드가 남긴 무시되는 산출물이 기준 결과를 바꾸지 않게,
+    그리고 관문 워크트리의 증분 빌드 산출물을 지우지 않게.
+    결과는 (커밋, 단계 이름·명령, 시간 제한)별로 <공용 git>/orca-kit/gate/baseline.json에 남겨, 깨진 통합 브랜치 위의 워커마다 전체 시험을
+    다시 돌리지 않는다. 실패 로그는 그 결과와 함께 baseline-<키>.log로 남긴다(작업별 로그는 다음 실행이 덮어쓴다).
     시간 제한(124)·명령 실행 불가(126·127)는 '원래 깨져 있다'의 근거로 쓰지 않는다(모름 → None, 저장하지 않음)."""
-    inputs = [d, str(wt), stages, limit, sorted(os.environ.items())]
-    key = hashlib.sha256(json.dumps(inputs).encode()).hexdigest()
+    key = hashlib.sha256(json.dumps([d, [(n, c) for n, c, _ in stages], limit]).encode()).hexdigest()
     cache = common / "gate" / "baseline.json"
     try:
         seen = json.loads(cache.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         seen = {}
-    # The merged run can leave ignored build products as well as tracked edits.
-    git(wt, "checkout", "-q", "-f", "--detach", d)
-    git(wt, "clean", "-fdxq")
+    git(wt, "checkout", "-q", "-f", "--detach", d)   # 시험용 병합은 버린다(통과했을 때와 같게)
     if key in seen:
         v = seen[key]
         return (v["stage"], v["rc"], v["log"] + " (앞서 확인한 결과)") if v else None
+    bwt = wt.with_name(wt.name + ".base")
+    if not (bwt / ".git").exists():
+        git(repo, "worktree", "prune")
+        git(repo, "worktree", "add", "-q", "--detach", str(bwt), d)
+    else:
+        git(bwt, "checkout", "-q", "-f", "--detach", d)
+        git(bwt, "clean", "-fdq")
     found = None
-    try:
-        for name, cmd, slot in stages:
-            rc, _sec, log, _out = stage(repo, wt, f"base-{name}", cmd, limit, logdir, slot)
-            if rc in (124, 126, 127):
-                return None
-            if rc != 0:
-                # Per-task stage logs are reused on the next run. Keep this evidence
-                # for exactly as long as the corresponding cached verdict.
-                evidence = cache.with_name(f"baseline-{key}.log")
-                os.replace(log, evidence)
-                found = {"stage": name, "rc": rc, "log": str(evidence)}
-                break
-    finally:
-        git(wt, "checkout", "-q", "-f", "--detach", d)
-        git(wt, "clean", "-fdxq")
+    for name, cmd, slot in stages:
+        rc, _sec, log, _out = stage(repo, bwt, f"base-{name}", cmd, limit, logdir, slot)
+        if rc in (124, 126, 127):
+            return None
+        if rc != 0:
+            evidence = cache.with_name(f"baseline-{key}.log")
+            os.replace(log, evidence)
+            found = {"stage": name, "rc": rc, "log": str(evidence)}
+            break
     seen[key] = found
     evicted = list(seen)[:-30]
     for old in evicted:
@@ -437,7 +438,7 @@ def run_one(repo, cfg, tasks, tid, a):
         else:
             git(wt, "merge", "--abort", check=False)
             git(wt, "checkout", "-q", "-f", "--detach", d)
-            git(wt, "clean", "-fdxq" if baseline_check else "-fdq")
+            git(wt, "clean", "-fdq")                           # 추적 안 된 것만(무시되는 빌드 산출물은 남긴다)
         m = git(wt, "merge", "-q", "--no-ff", s, "-m", f"[G] Merge {src} → {dst}{co}", check=False)
         if m.returncode != 0:
             files = git(wt, "diff", "--name-only", "--diff-filter=U", check=False).stdout.split()

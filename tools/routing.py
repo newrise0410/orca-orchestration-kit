@@ -233,7 +233,7 @@ def resolve_model(m, known):
 
 
 def effort_model(catalog, agent, model):
-    """Catalog entry whose concrete model ID selects its effort."""
+    """모델 ID가 effort를 정하는 카탈로그 항목(model_by_effort). 없으면 None."""
     for m in catalog["models"].values():
         variants = m.get("model_by_effort")
         if m.get("agent") != agent or not variants:

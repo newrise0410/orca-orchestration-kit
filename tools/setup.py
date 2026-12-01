@@ -56,7 +56,7 @@ def _flow(obj):
 
 
 def _edit(text, path, value, delete=False):
-    """Change one block entry or single-line flow map, using YAML's source marks."""
+    """YAML 원본 위치(mark)로 블록 항목 하나 또는 한 줄 맵 하나만 고친다."""
     node = yaml.compose(text)
     newline = "\r\n" if "\r\n" in text else "\n"
 
@@ -113,7 +113,7 @@ def _edit(text, path, value, delete=False):
             if not delete:
                 space = " " if child.start_mark.index == child.end_mark.index else ""
                 return splice(child, space + _scalar(value))
-            # Preserve trailing comments. A block with its last key removed is still a map.
+            # 뒤 주석은 남긴다. 마지막 키를 지운 블록은 빈 맵({})으로 둔다
             if child.end_mark.line != k.start_mark.line:
                 raise SystemExit(f"{'.'.join(path)}: 여러 줄 값은 직접 고친다")
             start = k.start_mark.index - k.start_mark.column
