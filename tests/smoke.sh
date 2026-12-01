@@ -2766,6 +2766,15 @@ for args, effort in [(["--set", "judge.effort=low", "--set", "judge.model=agy-ge
     judge = json.loads(subprocess.check_output(cmd + args))["judge"]
     assert judge == {"model": "antigravity gemini-4-neon-" + effort, "effort": effort}
 PYJUDGE
+check "routing: English role words match task terms and their inflections" python3 - "$T" <<'PYROLE'
+import sys
+sys.path.insert(0, sys.argv[1])
+import routing
+for title, kind in [("Fix airplane wheel", "work"), ("Fix planet rendering", "work"),
+                    ("Planning API migration", "plan"), ("Redesign API", "plan"),
+                    ("Design and implement API", "work")]:
+    assert routing.task_kind({"title": title}, {}, "new") == kind
+PYROLE
 cp orchestration/models.yaml "$W/models.s19.orig"; cp orchestration/kit.yaml "$W/kit.s19.orig"
 python3 $T/setup.py --reset >/dev/null 2>&1   # 앞 시험들이 지운 키(min_effort.work 등)를 키트 기본값으로 채운 상태에서 시작한다
 cp orchestration/models.yaml "$W/models.s19.yaml"; cp orchestration/kit.yaml "$W/kit.s19.yaml"

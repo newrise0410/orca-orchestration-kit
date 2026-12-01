@@ -1168,8 +1168,9 @@ def score(key, m, c, pol, ctx):
     return s, why
 
 
-PLAN_WORDS = ["기획", "설계", "조사", "아키텍처", "plan", "design", "research", "survey", "architecture"]
-BUILD_WORDS = ["구현", "implement"]
+PLAN_WORDS = re.compile(r"기획|설계|조사|아키텍처|(?<![a-z])(?:plan(?:s|ned|ning)?|(?:re)?design(?:s|ed|ing)?|"
+                        r"research(?:es|ed|ing)?|survey(?:s|ed|ing)?|architectur(?:e|es|al))(?![a-z])")
+BUILD_WORDS = re.compile(r"구현|(?<![a-z])implement(?:s|ed|ing|ations?)?(?![a-z])")
 
 
 def task_kind(t, c, mode):
@@ -1181,7 +1182,7 @@ def task_kind(t, c, mode):
     if ph in ("plan", "work"):
         return ph
     title = str(t.get("title") or "").lower()
-    return "plan" if _hits(title, PLAN_WORDS) and not _hits(title, BUILD_WORDS) else "work"
+    return "plan" if PLAN_WORDS.search(title) and not BUILD_WORDS.search(title) else "work"
 
 
 def kind_cfg(pol, name, kind, default=None):
