@@ -1017,6 +1017,11 @@ printf '# 점검표\n설명 줄\n- 이 줄은 항목 절 밖이라 안 붙는다
 python3 $T/render_spec.py X-GU >/dev/null; python3 $T/render_spec.py --review X-GU >/dev/null
 check "명세: 보장/범위 밖 절과 점검표(항목 절만, 예시 제외)" bash -c 'f=orchestration/specs/X-GU.md; grep -q "## 보장하는 것 / 범위 밖 (닫힌 목록)" $f && grep -q "주민번호 꼴(6-7자리)" $f && grep -q "### 범위 밖" $f && grep -q "## 핵심 약속 점검표 (완료 보고 전에 스스로 확인)" $f && grep -q "영역 분리: 다른 영역" $f && ! grep -q "예시는 안 붙는다\|항목 절 밖" $f && grep -n "## 보장하는 것" $f | cut -d: -f1 | xargs -I{} test {} -lt $(grep -n "^## 종료" $f | cut -d: -f1)'
 check "검토 명세: 보장 목록 안의 반례만 차단 · 점검표를 먼저 본다" bash -c 'f=orchestration/specs/X-GU.review.md; grep -q "머지를 막는 H는 \*\*아래 .보장하는 것. 항목을 깨는 실행 반례\*\*만" $f && grep -q "## 핵심 약속 점검표 (먼저 본다)" $f'
+# v0.19.1: 명세·증적 양식 보강 — 완료 판정 대조 · 명세 대조(추가 구현) · 하위 에이전트 금지 (superpowers 대조에서 빠져 있던 규칙)
+check "v0.19.1: 구현 명세에 완료 판정 대조·하위 에이전트 금지·추가 구현 금지, 검토 명세에 명세 대조·해명 불인정, 증적 양식에 대조 표" bash -c '
+grep -q "완료 판정 대조" orchestration/specs/X-GU.md && grep -q "하위 에이전트에게 구현을 나눠" orchestration/specs/X-GU.md && grep -q "명세에 없는 기능·옵션을 덧붙이지" orchestration/specs/X-GU.md &&
+grep -q "명세 대조:" orchestration/specs/X-GU.review.md && grep -q "해명은 근거가 아니다" orchestration/specs/X-GU.review.md && grep -q "하위 에이전트에게 검토를" orchestration/specs/X-GU.review.md &&
+grep -q "^| 완료 판정 항목 | 입증 시험·로그 | 판정 |" orchestration/templates/evidence.md && ! grep -q "{[a-z_]*}" <(grep "하위 에이전트\|명세 대조" orchestration/specs/X-GU.md orchestration/specs/X-GU.review.md)'
 $M feedback X-GU major --category 영역분리 --note 'a' >/dev/null; $M feedback X-GU fail --category 영역분리 --note 'b' >/dev/null
 o=$(python3 $T/status.py --stall --no-orca 2>&1)
 check "같은 계열 차단 2회 연속 → 범위 결정 필요" has "$o" "범위 결정 필요 X-GU: '영역분리' 차단 2회 연속"

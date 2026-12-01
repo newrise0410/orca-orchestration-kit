@@ -285,7 +285,8 @@ def w0_tasks(ans, v):
     task(id="F-00a", title="기획 (요구 정리·기능 정의·구조 설계 초안)", layer="L0", module="common", reqs=[],
          branch="int/common", base=main, deps=[], write_scope=list(plan_docs),
          acceptance="사용자 요구(인터뷰·요구 문서)를 요구사항 추적표(요구 ID·검증 단계)와 TBD 관리대장에 반영하고, 기능 정의와 구조 설계 "
-                    "초안(모듈 책임·경계, 기술 스택 후보, 모듈 구성안 비교)을 문서화한다. 요구사항마다 W1 작업 초안(ID·모듈·완료 판정)을 제안한다.",
+                    "초안(모듈 책임·경계, 기술 스택 후보, 모듈 구성안 비교)을 문서화한다. 요구사항마다 W1 작업 초안(ID·모듈·완료 판정)을 제안한다. "
+                    "작업 초안마다 고칠 경로, 다른 작업에서 받아 쓰는 것과 다른 작업에 내주는 것(이름·형식 그대로), 완료를 확인할 명령을 적는다.",
          hold="사용자 요구 확인 대기 (마스터가 요구를 specs/F-00a.extra.md로 넘긴 뒤 푼다)", status="todo", phase="plan")
     task(id="F-00b", title="유사 오픈소스 조사·반영", layer="L0", module="common", reqs=[],
          branch="int/common", base=main, deps=["F-00a"], write_scope=list(plan_docs),
