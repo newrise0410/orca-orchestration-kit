@@ -2775,6 +2775,10 @@ for title, kind in [("Fix airplane wheel", "work"), ("Fix planet rendering", "wo
                     ("Design and implement API", "work")]:
     assert routing.task_kind({"title": title}, {}, "new") == kind
 PYROLE
+wrong_target=$($KIT setup --target "$R" --repo "$W/setup-race" --set objective=economy 2>&1); wrong_rc=$?
+check "kit setup: conflicting targets fail before invoking the installed editor" test "$wrong_rc" = 2
+$KIT status --target "$R" --unknown-option >/dev/null 2>&1; typo_rc=$?
+check "kit status: unknown arguments still fail parsing" test "$typo_rc" = 2
 cp orchestration/models.yaml "$W/models.s19.orig"; cp orchestration/kit.yaml "$W/kit.s19.orig"
 python3 $T/setup.py --reset >/dev/null 2>&1   # 앞 시험들이 지운 키(min_effort.work 등)를 키트 기본값으로 채운 상태에서 시작한다
 cp orchestration/models.yaml "$W/models.s19.yaml"; cp orchestration/kit.yaml "$W/kit.s19.yaml"
