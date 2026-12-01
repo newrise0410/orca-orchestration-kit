@@ -265,7 +265,8 @@ def baseline_fails(repo, wt, d, stages, limit, logdir, common):
     """사전 시험이 떨어졌을 때: 통합 브랜치(d) 단독으로 같은 단계까지 돌려 본다. 거기서도 떨어지면 (단계, rc, 로그), 아니면 None.
     결과는 (커밋, 명령)별로 <공용 git>/orca-kit/gate/baseline.json에 남겨, 깨진 통합 브랜치 위의 워커마다 전체 시험을 다시 돌리지 않는다.
     시간 제한(124)·명령 실행 불가(126·127)는 '원래 깨져 있다'의 근거로 쓰지 않는다(모름 → None, 저장하지 않음)."""
-    key = d + ":" + hashlib.sha1("\n".join(c for _, c, _ in stages).encode()).hexdigest()[:12]
+    inputs = [d, str(wt), stages, limit, sorted(os.environ.items())]
+    key = hashlib.sha256(json.dumps(inputs).encode()).hexdigest()
     cache = common / "gate" / "baseline.json"
     try:
         seen = json.loads(cache.read_text(encoding="utf-8"))

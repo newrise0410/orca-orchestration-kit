@@ -2191,6 +2191,29 @@ check "gate --check: baseline_check를 끄면 전처럼 rc 1 · 합친 상태가
 setbl 'if test -f api/pt/a.txt; then touch poison.kit-new; fi; test ! -e poison.kit-new' 60
 python3 $T/gate.py --check X-PT >/dev/null 2>&1; poison_rc=$?
 check "gate: ignored candidate outputs cannot break a clean baseline" bash -c 'test "$1" = 1 && test ! -e "$0/poison.kit-new" && test -z "$(git -C "$0" status --porcelain)"' "$gate_wt" "$poison_rc"
+# Identical shell text moved between a build slot and a test slot must be remeasured.
+setbl 'false' 60
+python3 - <<'PYSTAGES'
+import yaml
+from pathlib import Path
+p = Path("orchestration/kit.yaml")
+cfg = yaml.safe_load(p.read_text())
+def write(build, test):
+    cfg["project"].update(build_cmd=build, test_cmd=test)
+    p.write_text(yaml.safe_dump(cfg, allow_unicode=True))
+write("false", "")
+PYSTAGES
+python3 $T/gate.py --check X-PT >/dev/null 2>&1; stage_build=$?
+python3 - <<'PYSTAGES'
+import yaml
+from pathlib import Path
+p = Path("orchestration/kit.yaml")
+cfg = yaml.safe_load(p.read_text())
+cfg["project"].update(build_cmd="", test_cmd="false")
+p.write_text(yaml.safe_dump(cfg, allow_unicode=True))
+PYSTAGES
+python3 $T/gate.py --check X-PT >/dev/null 2>&1; stage_test=$?
+check "gate: same command in a different stage has its own baseline verdict" bash -c 'test "$1" = 5 && test "$2" = 5' _ "$stage_build" "$stage_test"
 unset KIT_BL_COUNT; setbl 'sleep 20' 1
 : > "$W/v161.log"
 $V161 FAKE_START_PARTIAL=1 FAKE_NEW_DID=ctx_ptz python3 $T/launch.py --retry orchestration/state/advance/X-PT.manual.md --suffix r9 --force X-PT >/dev/null 2>&1; prc=$?
