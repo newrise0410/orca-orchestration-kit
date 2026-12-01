@@ -11,7 +11,7 @@ AI 에이전트 다중 세션으로 소프트웨어를 개발하는 **오케스�
 - 단일 HTML 대시보드(오프라인, 작업 보드), 실행 격리 모듈(선택), 검토 단계 모듈(선택), 10작업 대칭 A/B 실증 스위트(`benchmarks/ab_prove/`)
 - 배포: Claude Code 플러그인 마켓플레이스(자동 업데이트) 또는 심볼릭 링크
 
-버전: **v0.18.5** (2026-11-30) · 라이선스: [Apache-2.0](LICENSE) · 회귀 시험: `tests/smoke.sh` (309건)
+버전: **v0.19.0** (2026-12-01) · 라이선스: [Apache-2.0](LICENSE) · 회귀 시험: `tests/smoke.sh` (317건)
 
 ---
 
@@ -264,6 +264,7 @@ docs/                            VERIFY.md  DESIGN-NOTES.md  LESSONS.md  UPGRADE
 
 | 버전 | 일자 | 내용 |
 |---|---|---|
+| v0.19.0 | 2026-12-01 | **역할별 모델·effort 설정(`setup`).** 기획·구현·검토·판단 세션에 쓸 모델과 effort 범위를 설치 때든 진행 중이든 한 명령으로 보고 바꾼다. 기본은 모두 auto(라우팅이 작업마다 고른다). `orchestration/tools/setup.py`(스킬에서는 `kit.py setup --target <경로>`): 인자 없이 부르면 지금 값의 표, `--set work.model=claude-opus --set review.min_effort=high`로 바꾸고, 값에 `auto`·`--reset`으로 되돌리고, `-i`는 하나씩 묻는다. 값은 새 저장 형식 없이 기존 자리(`models.yaml` `routing.pin`·`min_effort`·`max_first_effort`·`objective`, `kit.yaml` `drive.judge`)에 주석을 지키며 그 줄만 고쳐 적고, 다시 읽어 의도한 값만 바뀌었는지 확인한 뒤에 쓴다. 라우팅에 **기획 역할(`plan`)**이 생겼다: 작업 항목 `phase: plan`(init의 F-00a·F-00b에 붙는다) 또는 제목에 기획·설계·조사가 있고 '구현'이 없는 작업. `plan`에 값이 없으면 구현(`work`) 값을 따르므로 설정하지 않은 프로젝트의 배분은 그대로다. `routing.pin`이 역할 키(`work`·`plan`)도 받고(보완·이어받기 포함), 고정한 모델은 `pool` 밖이어도 후보가 된다. 쓸 수 없으면(미설치·한도·쿨다운) 전처럼 그 투입만 자동. 회귀 시험 317건 |
 | v0.18.5 | 2026-11-30 | **작업 폴더 신뢰 확인 창 대응.** 새 저장소에서 Grok 워커가 신뢰 확인 창에 멈춰 10분 뒤에야 시작 실패로 처리되고 그동안 뒤 작업이 묶이던 문제(v0.18.4 벤치). `launch.py`가 투입 전에 Grok 신뢰 목록(`~/.grok/trusted_folders.toml`, 저장소 루트 기준)을 본다: 신뢰가 없으면 자동 라우팅에서 그 에이전트를 빼고(이 저장소에서 24시간 쿨다운) 다른 구독을 고른다. `kit.yaml` `flow.auto_trust: [grok]`이면 대신 등록한다(기본 꺼짐 — 폴더 신뢰는 저장소의 훅·MCP 설정 실행을 허용한다. 사용자가 거절로 적어 둔 폴더는 덮지 않는다). 신뢰가 등록되면 다음 투입 때 쿨다운이 풀린다. `drive.py`는 Orca의 '신뢰 확인 창에서 시작 못 함' 알림이 오면 판단 세션 없이 그 워커를 세우고 에이전트를 쿨다운에 넣은 뒤 같은 작업을 다시 투입한다(다른 에이전트의 신뢰 창에도 적용). |
 | v0.18.4 | 2026-11-30 | **v0.18.3 라우팅 검토 반영.** 주간 여유 가점 기본값을 0.9 → 0.4로 낮춰 능력·비용 점수가 비슷한 후보 사이에서만 순서를 가르게 했다(벤치 10작업 미리 보기 배분은 0.4와 0이 같고 0.9에서 1건만 달랐다). 가점은 기간보다 앞서 쓸수록 줄어 `pace_margin`에서 0이 된다(경계에서 통째로 사라지지 않는다). 한도를 읽지 못한 구독은 가점을 중간값으로 친다. 실적 보정은 성공 쪽 최대 +1.0, 실패 쪽은 가파르게 최대 −2.5 — 연속 실패한 모델이 여유 가점으로 다시 1위가 되지 않는다. |
 | v0.18.3 | 2026-11-30 | **적정 배치(Right-sizing)·주간 여유 가점 라우팅 + 저장소 경계 보강.** (1) `routing.py`·`model_catalog.yaml`·`models.yaml`: 능력 대비 차등 `cost`(`grok 1.5` · `codex-terra`/`agy-gemini-neon 2` · `codex-sol`/`agy-gemini-carbon 2.5`)와 과잉 스펙 절제(`q − d > 1.5` 벌점, 안전 마진 상한 `0.5`)로 쉬운 작업(`d ≤ 2.9`)은 할 수 있는 하위·여유 모델에 넘기고 상위 구독을 아낀다. `pool.work`에 `claude-sonnet`·`agy-gemini-carbon`을 넣고, 보편 태그 `coding`은 특화 가점에서 빼며, 페이스 여유가 있는 구독에 남은 주간 비율 비례 가점(`headroom_bonus: 0.9`, 다중 창 단일 적용)을 주고 동시 부하 벌점을 `−0.7`/워커로 높였다. (2) `store.py`·`gate.py`·`quota_switch.py`·`kitlib.py`: 깨진 `drive.json`·`advance.json`이 DB 상태를 지우지 않게 보호, `store.export`가 쓴 바이트로 해시를 기록하고 `tasks_dup`·`tasks_src`를 갱신, `_parse_dispatch`가 헤더 줄을 행으로 세지 않게 제외, `gate.py --plan`·`quota_switch.py --due` 무잠금, `kitlib.reset_dry()` 추가. |

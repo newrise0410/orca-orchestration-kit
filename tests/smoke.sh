@@ -2555,6 +2555,97 @@ check "v0.18.3 라우팅: 쉬운 일은 여유 하위 모델(grok)·최상 난�
 check "v0.18.3 저장소: 깨진 drive.json이 DB 상태를 지우지 않음 · export가 tasks_dup을 초기화 · dispatch 헤더 행 제외" grep -q STORE83-OK <<<"$r83"
 check "v0.18.3 gate --plan: 들여올 것이 있어도 잠금 파일을 만들지 않는다" grep -q PLANLOCK-OK <<<"$r83"
 
+# v0.19.0: 역할별 모델·effort 설정(setup.py) — 기본 auto · 주석 보존 · 되돌리기 · 라우팅이 역할별 고정·effort 범위를 따른다
+cp orchestration/models.yaml "$W/models.s19.orig"; cp orchestration/kit.yaml "$W/kit.s19.orig"
+python3 $T/setup.py --reset >/dev/null 2>&1   # 앞 시험들이 지운 키(min_effort.work 등)를 키트 기본값으로 채운 상태에서 시작한다
+cp orchestration/models.yaml "$W/models.s19.yaml"; cp orchestration/kit.yaml "$W/kit.s19.yaml"
+o=$(python3 $T/setup.py 2>&1)
+check "setup: 기본은 auto로 보이고 아무것도 바꾸지 않는다" bash -c 'grep -q "기획 plan *auto" <<<"$0" && grep -q "구현 work *auto" <<<"$0" && cmp -s orchestration/models.yaml "$1"' "$o" "$W/models.s19.yaml"
+o=$(python3 $T/setup.py --set work.model=claude-opus --set review.min_effort=high --set plan.min_effort=xhigh --dry-run 2>&1)
+check "setup --dry-run: 바뀔 값을 알리고 파일은 그대로" bash -c 'grep -q "구현 model = claude-opus" <<<"$0" && cmp -s orchestration/models.yaml "$1"' "$o" "$W/models.s19.yaml"
+o=$(python3 $T/setup.py --set work.model=nope 2>&1); rc=$?
+check "setup: 카탈로그에 없는 모델 키·틀린 effort는 거절한다" bash -c '[ "$1" -ne 0 ] && grep -q "카탈로그에 없는" <<<"$0" && ! python3 '"$T"'/setup.py --set work.min_effort=ultra >/dev/null 2>&1' "$o" "$rc"
+python3 $T/setup.py --set work.model=claude-opus --set review.model=codex-sol --set review.min_effort=high --set plan.model=claude-sonnet --set plan.min_effort=xhigh --set judge.model=claude-sonnet --set judge.effort=medium --set objective=economy >/dev/null 2>&1
+r19=$(python3 - "$T" "$W/models.s19.yaml" "$W/kit.s19.yaml" <<'PY'
+import sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import kitlib, routing, yaml
+repo = kitlib.repo_root(None); cfg = kitlib.load_config(repo)
+old = Path(sys.argv[2]).read_text(encoding="utf-8"); new = (Path(repo) / routing.POLICY_REL).read_text(encoding="utf-8")
+pol = yaml.safe_load(new)["routing"]
+assert pol["pin"]["work"] == "claude-opus" and pol["pin"]["review"] == "codex-sol" and pol["pin"]["plan"] == "claude-sonnet", pol["pin"]
+assert pol["min_effort"]["review"] == "high" and pol["min_effort"]["plan"] == "xhigh" and pol["objective"] == "economy", pol
+# 주석 보존: 주석 줄은 하나도 사라지지 않고, 바뀐 줄의 뒤 주석도 남는다
+oc = [l for l in old.splitlines() if l.strip().startswith("#")]; nc = [l for l in new.splitlines() if l.strip().startswith("#")]
+assert oc == nc, "주석 줄이 바뀜"
+assert any(l.strip().startswith("objective: economy") and "#" in l for l in new.splitlines())
+assert any(l.strip().startswith("pin: {") and "#" in l for l in new.splitlines())
+jd = cfg["drive"]["judge"]
+jd0 = (yaml.safe_load(Path(sys.argv[3]).read_text(encoding="utf-8")).get("drive") or {}).get("judge") or {}
+assert jd["agent"] == "claude" and jd["model"] and jd["effort"] == "medium" and jd.get("max_s") == jd0.get("max_s"), jd
+print("SETUP-WRITE-OK")
+# 라우팅: 구현은 pin.work, 기획(phase: plan·제목)은 pin.plan과 그 effort 하한, 검토는 pin.review
+tasks = {"S-W": {"id": "S-W", "title": "주문 API 구현", "layer": "L2", "write_scope": ["src/a/"], "acceptance": "동작한다"},
+         "S-P": {"id": "S-P", "title": "기획 (요구 정리)", "layer": "L0", "write_scope": ["docs/"], "acceptance": "문서화한다"},
+         "S-P2": {"id": "S-P2", "title": "주문 API", "layer": "L2", "phase": "plan", "write_scope": ["docs/"], "acceptance": "문서화한다"},
+         "S-D": {"id": "S-D", "title": "인증 설계와 구현", "layer": "L2", "write_scope": ["src/b/"], "acceptance": "동작한다"}}
+cat, p2 = routing.load(repo)
+real_cd = routing.read_cooldowns
+routing.read_cooldowns = lambda r: {}          # 앞 시험이 남긴 쿨다운과 무관하게 본다
+def rt(tid, mode="new"):
+    return routing.route(repo, cfg, tid, tasks, mode, catalog=cat, pol=p2, quota={}, jev_net=False)
+w, pl, pl2, d, rv, rw = rt("S-W"), rt("S-P"), rt("S-P2"), rt("S-D"), rt("S-W", "review"), rt("S-W", "retry")
+assert w["key"] == "claude-opus" and w["kind"] == "work" and "pin.work" in w["why"], (w["key"], w["why"])
+assert rw["key"] == "claude-opus" and rw["kind"] == "work", rw["key"]                      # 보완도 구현 역할
+assert pl["kind"] == "plan" and pl["key"] == "claude-sonnet" and "pin.plan" in pl["why"], (pl["kind"], pl["key"])
+assert pl2["kind"] == "plan" and pl2["key"] == "claude-sonnet"                              # phase: plan 명시
+assert routing.EFFORTS.index(pl["effort"]) >= routing.EFFORTS.index("xhigh") or pl["effort"] is None, pl["effort"]
+assert d["kind"] == "work" and d["key"] == "claude-opus"                                    # 제목에 '구현'이 있으면 구현
+assert rv["kind"] == "review" and rv["key"] == "codex-sol" and routing.EFFORTS.index(rv["effort"]) >= 2, (rv["key"], rv["effort"])
+# 기획에 값이 없으면 구현 값을 따른다 · 고정한 모델은 pool 밖이어도 후보다
+p3 = {**p2, "routing": {**p2["routing"], "pin": {"work": "claude-haiku"}, "min_effort": {"work": "high"}, "pool": {"work": ["claude-opus"]}}}
+x = routing.route(repo, cfg, "S-P", tasks, "new", catalog=cat, pol=p3, quota={}, jev_net=False)
+assert x["kind"] == "plan" and x["key"] == "claude-haiku" and "pin.work" in x["why"], (x["key"], x["why"])
+y = routing.route(repo, cfg, "S-W", tasks, "new", catalog=cat, pol={**p3, "routing": {**p3["routing"], "pin": {}}}, quota={}, jev_net=False)
+assert y["key"] == "claude-opus", y["key"]
+# 고정한 모델을 쓸 수 없으면(쿨다운) 그 투입만 자동으로 고른다
+import time
+routing.read_cooldowns = lambda r: {"claude": {"until": time.time() + 600, "reason": "시험"}}
+z = rt("S-W")
+assert z["key"] and z["agent"] != "claude" and "쿨다운" in z["excluded"]["claude-opus"], (z["key"], z["excluded"].get("claude-opus"))
+routing.read_cooldowns = real_cd
+print("SETUP-ROUTE-OK")
+PY
+)
+check "setup --set: models.yaml·kit.yaml의 그 값만 바뀌고 주석은 그대로" grep -q SETUP-WRITE-OK <<<"$r19"
+check "라우팅: 역할별 고정(pin.work·plan·review)과 effort 하한 · 기획은 값이 없으면 구현 값 · 고정 모델은 pool 밖이어도 후보 · 쿨다운이면 자동" grep -q SETUP-ROUTE-OK <<<"$r19"
+python3 $T/setup.py --reset >/dev/null 2>&1
+check "setup --reset: 처음 값으로 돌아간다(models.yaml은 바이트까지 같음, 판단 세션은 빈 값)" bash -c 'cmp -s orchestration/models.yaml "$0" && python3 -c "
+import yaml,sys
+a=yaml.safe_load(open(\"orchestration/kit.yaml\")); b=yaml.safe_load(open(sys.argv[1]))
+ja={k:v for k,v in a[\"drive\"].pop(\"judge\").items() if v != \"\"}; jb={k:v for k,v in (b[\"drive\"].pop(\"judge\", None) or {}).items() if v != \"\"}
+assert a==b and ja==jb, (ja, jb)" "$1"' "$W/models.s19.yaml" "$W/kit.s19.yaml"
+# 옛 설치본 꼴(min_effort·max_first_effort·pin·drive.judge 없음)에도 값을 넣는다
+python3 - <<'PY'
+import re
+m = open("orchestration/models.yaml", encoding="utf-8").read()
+m = re.sub(r"  min_effort:\n    work: \w+\n", "", m); m = re.sub(r"  max_first_effort:.*\n    work: \w+\n", "", m); m = re.sub(r"  pin: \{\}.*\n", "", m)
+open("orchestration/models.yaml", "w", encoding="utf-8").write(m)
+k = open("orchestration/kit.yaml", encoding="utf-8").read()
+open("orchestration/kit.yaml", "w", encoding="utf-8").write(re.sub(r"  judge: .*\n", "", k))
+PY
+python3 $T/setup.py --set review.model=codex-sol --set work.min_effort=high --set judge.model=claude-opus --set judge.effort=low >/dev/null 2>&1
+check "setup: 키가 없는 옛 설정 파일에도 블록을 더해 넣는다" python3 -c "
+import yaml
+r=yaml.safe_load(open('orchestration/models.yaml'))['routing']; j=yaml.safe_load(open('orchestration/kit.yaml'))['drive']['judge']
+assert r['pin']=={'review':'codex-sol'} and r['min_effort']=={'work':'high'} and j['agent']=='claude' and j['effort']=='low' and j['model'], (r.get('pin'), j)"
+o=$($KIT setup --target . --json 2>&1)
+check "kit.py setup: 대상의 setup.py로 넘긴다(--json)" python3 -c "
+import json,sys
+d=json.loads(sys.argv[1]); assert d['review']['model']=='codex-sol' and d['work']['min_effort']=='high', d" "$o"
+cp "$W/models.s19.orig" orchestration/models.yaml; cp "$W/kit.s19.orig" orchestration/kit.yaml
+
 # v0.16 시험 뒤 원상 복구 (뒤 대시보드 시험이 이전 상태를 그대로 쓰게)
 cp "$W/v16-bak/kit.yaml" orchestration/kit.yaml
 cp "$W/v16-bak/tasks.yaml" orchestration/tasks.yaml

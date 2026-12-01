@@ -1,0 +1,376 @@
+#!/usr/bin/env python3
+"""역할별 모델·effort 설정: 기획·구현·검토·판단 세션에 쓸 모델과 effort 범위를 한곳에서 보고 바꾼다. 기본은 모두 auto(라우팅이 작업마다 고른다).
+
+  orchestration/tools/setup.py                       # 지금 설정을 보인다
+  orchestration/tools/setup.py --set work.model=claude-opus --set review.min_effort=high
+  orchestration/tools/setup.py --set work.model=auto # 그 값만 기본으로
+  orchestration/tools/setup.py --reset               # 전부 기본으로 (--reset review: 그 역할만)
+  orchestration/tools/setup.py -i                    # 하나씩 묻는다(Enter는 그대로)
+  orchestration/tools/setup.py --json | --dry-run
+
+역할과 값이 적히는 곳(주석을 지키며 그 줄만 고친다. 이 도구 없이 파일을 직접 고쳐도 같다):
+  plan   기획: 작업 항목에 phase: plan, 또는 제목에 기획·설계·조사가 있고 '구현'이 없는 작업. 값이 없으면 구현(work) 값을 따른다
+  work   구현: 그 밖의 작업(보완·이어받기 포함)
+  review 검토: launch --review
+         → models.yaml routing.pin.<역할>(model) · routing.min_effort.<역할> · routing.max_first_effort.<역할>(max_effort: 첫 시도 상한)
+  judge  판단 세션(drive.py) → kit.yaml drive.judge.{agent, model, effort}. 라우팅을 거치지 않아 effort는 범위가 아니라 그 값 그대로다
+  objective  quality | balanced | economy | speed → models.yaml routing.objective
+
+model은 카탈로그 키(models.py discover)다. 고정한 모델을 쓸 수 없으면(미설치·한도·쿨다운) 그 투입만 자동으로 고른다.
+우선순위는 그대로다: launch --agent/--model > 작업 항목 agent·model·route > kit.yaml review.* > 여기 설정 > 자동.
+"""
+import argparse
+import json
+import os
+import re
+import sys
+from pathlib import Path
+
+import yaml
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import kitlib  # noqa: E402
+import routing  # noqa: E402
+
+ROLES = {"plan": "기획", "work": "구현", "review": "검토", "judge": "판단"}
+FIELDS = {"plan": ("model", "min_effort", "max_effort"), "work": ("model", "min_effort", "max_effort"),
+          "review": ("model", "min_effort", "max_effort"), "judge": ("model", "effort")}
+ROUTE_KEY = {"model": "pin", "min_effort": "min_effort", "max_effort": "max_first_effort"}
+KIT_DEFAULT = {("work", "min_effort"): "medium", ("work", "max_effort"): "high"}   # auto일 때 적는 키트 기본값(벤치 근거: models.yaml 주석)
+OBJECTIVES = ("quality", "balanced", "economy", "speed")
+AUTO = ("auto", "", "default", "기본", "자동")
+
+
+# ───────────────────────── YAML 한 값만 고치기(주석·순서 보존)
+def _split_comment(rest):
+    """'값  # 주석' → (값, '  # 주석'). 따옴표·괄호 안의 #은 주석이 아니다."""
+    q, depth = None, 0
+    for i, ch in enumerate(rest):
+        if q:
+            q = None if ch == q else q
+        elif ch in "\"'":
+            q = ch
+        elif ch in "{[":
+            depth += 1
+        elif ch in "}]":
+            depth -= 1
+        elif ch == "#" and depth <= 0 and (i == 0 or rest[i - 1] in " \t"):
+            j = i
+            while j > 0 and rest[j - 1] in " \t":
+                j -= 1
+            return rest[:j], rest[j:]
+    return rest.rstrip(), ""
+
+
+def _scalar(v):
+    if v is None:
+        return '""'
+    s = str(v)
+    return s if re.fullmatch(r"[A-Za-z0-9_.\-]+", s) and s.lower() not in ("true", "false", "null", "yes", "no", "on", "off", "~") \
+        and not re.fullmatch(r"[\d.]+", s) else json.dumps(s, ensure_ascii=False)
+
+
+def _flow(obj):
+    return yaml.safe_dump(obj, default_flow_style=True, allow_unicode=True, sort_keys=False, width=10 ** 6).strip().replace("''", '""')
+
+
+def _content(line):
+    s = line.strip()
+    return bool(s) and not s.startswith("#")
+
+
+def _indent(line):
+    return len(line) - len(line.lstrip(" "))
+
+
+def _edit(text, path, value, delete=False):
+    """path(키 목록)의 값을 바꾸거나(delete면 지우거나) 한 새 본문. 블록 꼴과 한 줄 맵({…}) 꼴을 모두 다룬다."""
+    lines = text.split("\n")
+    lo, hi, ind = 0, len(lines), 0
+    for d, key in enumerate(path):
+        last = d == len(path) - 1
+        rx = re.compile(rf"^ {{{ind}}}{re.escape(key)}:(.*)$")
+        at = next((i for i in range(lo, hi) if _content(lines[i]) and _indent(lines[i]) == ind and rx.match(lines[i])), None)
+        if at is None:
+            if delete:
+                return text
+            new = [" " * (ind + 2 * k) + f"{p}:" for k, p in enumerate(path[d:-1])]
+            new.append(" " * (ind + 2 * (len(path) - 1 - d)) + f"{path[-1]}: {_scalar(value)}")
+            end = max([i for i in range(lo, hi) if _content(lines[i])] or [lo - 1]) + 1   # 이 블록의 마지막 내용 줄 뒤
+            return "\n".join(lines[:end] + new + lines[end:])
+        val, cmt = _split_comment(rx.match(lines[at]).group(1))
+        val = val.strip()
+        head = lines[at][:ind] + f"{key}:"
+        if val.startswith("{"):                       # 한 줄 맵: 통째로 읽어 고쳐 다시 쓴다
+            obj = yaml.safe_load(val) or {}
+            cur = obj
+            for p in path[d + 1:-1]:
+                cur = cur.setdefault(p, {})
+            if last:
+                raise SystemExit(f"{'.'.join(path)}: 맵 자리에 값을 쓸 수 없다")
+            if delete:
+                cur.pop(path[-1], None)
+            else:
+                cur[path[-1]] = value
+            lines[at] = f"{head} {_flow(obj)}{cmt}"
+            return "\n".join(lines)
+        end = at + 1                                   # 이 키의 블록 범위
+        while end < hi and (not _content(lines[end]) or _indent(lines[end]) > ind):
+            end += 1
+        while end > at + 1 and not _content(lines[end - 1]):
+            end -= 1
+        kids = [i for i in range(at + 1, end) if _content(lines[i])]
+        if last:
+            if kids:
+                raise SystemExit(f"{'.'.join(path)}: 하위 값이 있는 자리에 값을 쓸 수 없다")
+            if delete:
+                del lines[at]
+            else:
+                lines[at] = f"{head} {_scalar(value)}{cmt}"
+            return "\n".join(lines)
+        if val not in ("", "~", "null"):
+            raise SystemExit(f"{'.'.join(path[:d + 1])}: 맵이 아니다({val})")
+        lo, hi, ind = at + 1, end, (_indent(lines[kids[0]]) if kids else ind + 2)
+    return "\n".join(lines)
+
+
+def _get(obj, path):
+    for k in path:
+        if not isinstance(obj, dict) or k not in obj:
+            return None
+        obj = obj[k]
+    return obj
+
+
+def _expect(obj, path, value, delete):
+    obj = json.loads(json.dumps(obj if isinstance(obj, dict) else {}, default=str))
+    cur = obj
+    for k in path[:-1]:
+        if not isinstance(cur.get(k), dict):
+            if delete:
+                return obj
+            cur[k] = {}
+        cur = cur[k]
+    if delete:
+        cur.pop(path[-1], None)
+    else:
+        cur[path[-1]] = value
+    return obj
+
+
+def edit_file(p, changes, dry):
+    """changes: [(path, value | None=지움)]. 고친 본문을 다시 읽어 의도한 값만 바뀌었는지 확인한 뒤에만 쓴다."""
+    text = p.read_text(encoding="utf-8")
+    want = yaml.safe_load(text) or {}
+    new = text
+    for path, value in changes:
+        new = _edit(new, path, value, delete=value is None)
+        want = _expect(want, path, value, value is None)
+    got = json.loads(json.dumps(yaml.safe_load(new) or {}, default=str))
+    if got != want:
+        bad = [".".join(path) for path, value in changes if _get(got, path) != (None if value is None else value)]
+        raise SystemExit(f"{p.name}을 안전하게 고치지 못했다({', '.join(bad) or '다른 값이 함께 바뀜'}). 파일을 직접 고친다")
+    if new != text and not dry:
+        tmp = p.with_name(p.name + ".tmp")
+        tmp.write_text(new, encoding="utf-8")
+        os.replace(tmp, p)
+    return new != text
+
+
+# ───────────────────────── 읽기
+def current(repo, cfg, pol):
+    out = {}
+    for role in ("plan", "work", "review"):
+        out[role] = {f: (_get(pol, ["routing", ROUTE_KEY[f], role]) or None) for f in FIELDS[role]}
+    jd = _get(cfg, ["drive", "judge"]) or {}
+    out["judge"] = {"model": (f"{jd.get('agent') or ''} {jd.get('model') or ''}".strip() or None), "effort": jd.get("effort") or None}
+    out["objective"] = _get(pol, ["routing", "objective"]) or "balanced"
+    return out
+
+
+def show(repo, cfg, pol, cur):
+    def cell(role, f):
+        v = cur[role].get(f)
+        if f not in FIELDS[role]:
+            return "-"
+        if v and KIT_DEFAULT.get((role, f)) == v:
+            return f"auto({v})"
+        if v:
+            return str(v)
+        if role == "plan" and cur["work"].get(f) and KIT_DEFAULT.get(("work", f)) != cur["work"][f]:
+            return f"auto(구현: {cur['work'][f]})"
+        return "auto"
+    print("역할별 모델·effort (auto: 라우팅이 작업마다 고른다)")
+    print(f"  {'역할':<12}{'model':<24}{'min_effort':<16}{'max_effort(첫 시도)'}")
+    for role in ("plan", "work", "review"):
+        print(f"  {ROLES[role] + ' ' + role:<12}{cell(role, 'model'):<24}{cell(role, 'min_effort'):<16}{cell(role, 'max_effort')}")
+    j = cur["judge"]
+    print(f"  {'판단 judge':<12}{j['model'] or 'auto':<24}effort: {j['effort'] or 'auto'}")
+    print(f"  목표 objective: {cur['objective']}")
+    notes = []
+    if not pol.get("_present"):
+        notes.append("orchestration/models.yaml이 없다: 자동 라우팅을 쓰지 않으므로 기획·구현·검토 설정은 적용되지 않는다")
+    elif not routing.enabled(pol):
+        notes.append("routing.enabled: false — 자동 라우팅이 꺼져 있어 기획·구현·검토 설정은 적용되지 않는다")
+    rv = cfg.get("review") or {}
+    if rv.get("agent") or rv.get("model") or rv.get("effort"):
+        notes.append("kit.yaml review.{agent, model, effort}가 채워져 있어 검토는 그 값이 먼저다("
+                     + " ".join(str(rv.get(k)) for k in ("agent", "model", "effort") if rv.get(k)) + ")")
+    for n in notes:
+        print(f"  참고: {n}")
+    print("바꾸기: setup.py --set <역할>.<항목>=<값|auto> …   예) --set work.model=claude-opus --set review.min_effort=high   · 모델 키: models.py discover")
+
+
+# ───────────────────────── 쓰기
+def plan_changes(repo, cfg, pol, catalog, sets):
+    """[(역할.항목, 값)] → (models.yaml 변경, kit.yaml 변경, 설명 줄, 경고). 값이 틀리면 SystemExit."""
+    mch, kch, said, warn = [], [], [], []
+    for name, raw in sets:
+        val = str(raw).strip()
+        auto = val.lower() in AUTO
+        if name == "objective":
+            if auto:
+                val = "balanced"
+            if val not in OBJECTIVES:
+                raise SystemExit(f"objective는 {' | '.join(OBJECTIVES)} 중 하나다: {val}")
+            mch.append((["routing", "objective"], val))
+            said.append(f"목표 = {val}")
+            continue
+        role, _, field = name.partition(".")
+        if role not in FIELDS or field not in FIELDS[role]:
+            raise SystemExit(f"모르는 설정: {name}. 쓸 수 있는 것: objective, "
+                             + ", ".join(f"{r}.{f}" for r in FIELDS for f in FIELDS[r]))
+        if field != "model" and not auto and val not in routing.EFFORTS:
+            raise SystemExit(f"{name}은 {' | '.join(routing.EFFORTS)} | auto 중 하나다: {val}")
+        if field == "model" and not auto:
+            m = catalog["models"].get(val)
+            if m is None:
+                raise SystemExit(f"{name}: 카탈로그에 없는 모델 키 {val}. 쓸 수 있는 키: {', '.join(sorted(catalog['models']))}")
+            if role != "judge":
+                if m.get("agent") not in (routing.rcfg(pol, "agents") or [m.get("agent")]):
+                    warn.append(f"{val}의 구독({m.get('agent')})이 routing.agents에 없다 → 지금은 이 고정이 무시된다")
+                if val in (routing.rcfg(pol, "exclude") or []):
+                    warn.append(f"{val}은 routing.exclude에 있다 → 지금은 이 고정이 무시된다")
+        if role == "judge":
+            if field == "model":
+                if not auto:   # 판단 세션은 라우팅을 거치지 않으므로 지금 CLI가 받는 모델 ID로 풀어 적는다
+                    catalog = routing.resolve_catalog(catalog, routing.discover(repo, catalog))
+                m = {} if auto else catalog["models"][val]
+                mid = "" if auto else str(m.get("model") or "")
+                if not auto and not mid:
+                    je = str(_get(cfg, ["drive", "judge", "effort"]) or "high")
+                    mid = routing.pick_effort(m, 3, "balanced", float(m.get("quality", 3)), je, je)[1]
+                if not auto and (not mid or mid == "None"):
+                    raise SystemExit(f"{name}: {val}의 모델 ID를 정하지 못했다(models.py discover로 확인)")
+                for k, v in (("agent", "" if auto else str(m.get("agent"))), ("model", mid)):
+                    if not auto or _get(cfg, ["drive", "judge", k]) is not None:   # 없는 키를 빈 값으로 새로 적지는 않는다
+                        kch.append((["drive", "judge", k], v))
+                said.append("판단 모델 = " + ("auto" if auto else f"{m.get('agent')} {mid}"))
+            else:
+                if not auto or _get(cfg, ["drive", "judge", "effort"]) is not None:
+                    kch.append((["drive", "judge", "effort"], "" if auto else val))
+                said.append(f"판단 effort = {'auto' if auto else val}")
+                if not auto and not (_get(cfg, ["drive", "judge", "model"]) or any(n == "judge.model" and str(v).lower() not in AUTO for n, v in sets)):
+                    warn.append("판단 effort는 judge.model을 정했을 때만 전달된다")
+            continue
+        if not pol.get("_present"):
+            raise SystemExit("orchestration/models.yaml이 없다(자동 라우팅을 쓰지 않는 프로젝트). 기획·구현·검토 설정은 라우팅이 있어야 한다")
+        keep = KIT_DEFAULT.get((role, field)) if auto else val
+        mch.append((["routing", ROUTE_KEY[field], role], keep))
+        said.append(f"{ROLES[role]} {field} = " + (f"auto({keep})" if auto and keep else ("auto" if auto else val)))
+    # effort 범위가 뒤집히지 않았는지(변경을 반영한 값으로)
+    after = {(r, f): _get(pol, ["routing", ROUTE_KEY[f], r]) for r in ("plan", "work", "review") for f in ("min_effort", "max_effort")}
+    for path, v in mch:
+        if path[1] in ("min_effort", "max_first_effort"):
+            after[(path[2], "min_effort" if path[1] == "min_effort" else "max_effort")] = v
+    for r in ("plan", "work", "review"):
+        lo = after[(r, "min_effort")] or (after[("work", "min_effort")] if r == "plan" else None)
+        hi = after[(r, "max_effort")] or (after[("work", "max_effort")] if r == "plan" else None)
+        if lo in routing.EFFORTS and hi in routing.EFFORTS and routing.EFFORTS.index(lo) > routing.EFFORTS.index(hi):
+            warn.append(f"{ROLES[r]}: min_effort({lo})가 max_effort({hi})보다 높다 → 하한이 이긴다({lo})")
+    return mch, kch, said, warn
+
+
+def apply(repo, cfg, pol, catalog, sets, dry):
+    mch, kch, said, warn = plan_changes(repo, cfg, pol, catalog, sets)
+    changed = []
+    if mch and edit_file(Path(repo) / routing.POLICY_REL, mch, dry):
+        changed.append(routing.POLICY_REL)
+    if kch and edit_file(Path(repo) / kitlib.CONFIG_REL, kch, dry):
+        changed.append(kitlib.CONFIG_REL)
+    for s in said:
+        print(f"  {s}")
+    for w in warn:
+        print(f"  경고: {w}")
+    if dry:
+        print("(dry-run: 아무 파일도 바꾸지 않았다)" + (f" 바뀔 파일: {', '.join(map(str, changed))}" if changed else ""))
+    elif changed:
+        print(f"고친 파일: {', '.join(map(str, changed))} — 다음 투입부터 적용된다. 커밋은 매니저(또는 drive.py)가 한다")
+    else:
+        print("바뀐 것이 없다(이미 그 값이다)")
+    return changed
+
+
+def ask(cur):
+    """하나씩 묻는다. 빈 입력은 그대로."""
+    sets = []
+    print("값을 넣는다(Enter: 그대로 · auto: 기본으로). 모델은 카탈로그 키(models.py discover).")
+    for role in ("plan", "work", "review", "judge"):
+        for f in FIELDS[role]:
+            hint = "카탈로그 키" if f == "model" else "|".join(routing.EFFORTS)
+            v = input(f"  {ROLES[role]} {f} [{cur[role].get(f) or 'auto'}] ({hint}): ").strip()
+            if v:
+                sets.append((f"{role}.{f}", v))
+    v = input(f"  목표 objective [{cur['objective']}] ({'|'.join(OBJECTIVES)}): ").strip()
+    if v:
+        sets.append(("objective", v))
+    return sets
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("--set", dest="sets", action="append", default=[], metavar="역할.항목=값")
+    ap.add_argument("--reset", nargs="?", const="all", metavar="역할", help="그 역할(없으면 전부)을 기본으로")
+    ap.add_argument("-i", "--interactive", action="store_true")
+    ap.add_argument("--json", action="store_true")
+    ap.add_argument("--dry-run", dest="dry_run", action="store_true")
+    ap.add_argument("--repo"), ap.add_argument("--config")
+    a = ap.parse_args(argv)
+    repo = kitlib.repo_root(a.repo)
+    cfg = kitlib.load_config(repo, a.config)
+    if not cfg:
+        raise SystemExit(f"{repo}에 orchestration/kit.yaml이 없다(키트가 설치된 저장소에서 돌린다)")
+    catalog, pol = routing.load(repo)
+    cur = current(repo, cfg, pol)
+    sets = []
+    for s in a.sets:
+        k, eq, v = s.partition("=")
+        if not eq:
+            raise SystemExit(f"--set은 '역할.항목=값' 꼴이다: {s}")
+        sets.append((k.strip(), v))
+    if a.reset:
+        roles = list(FIELDS) if a.reset == "all" else [a.reset]
+        if any(r not in FIELDS for r in roles):
+            raise SystemExit(f"--reset은 {' | '.join(FIELDS)} 중 하나(또는 값 없이 전부)다: {a.reset}")
+        have = bool(pol.get("_present"))
+        sets = [(f"{r}.{f}", "auto") for r in roles for f in FIELDS[r] if r == "judge" or have] \
+            + ([("objective", "auto")] if a.reset == "all" and have else []) + sets
+    if a.interactive:
+        sets += ask(cur)
+    if sets:
+        apply(repo, cfg, pol, catalog, sets, a.dry_run)
+        if a.dry_run:
+            return 0
+        cfg = kitlib.load_config(repo, a.config)
+        catalog, pol = routing.load(repo)
+        cur = current(repo, cfg, pol)
+        print()
+    if a.json:
+        print(json.dumps(cur, ensure_ascii=False, indent=2))
+    else:
+        show(repo, cfg, pol, cur)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -11,6 +11,7 @@
    - 실행 격리(`--run`): 동시 세션이 빌드·시험·시뮬을 돌리면 권장. 프로필(예: `ros2`). 원격 머신(`--remote user@host`)
    - **모델 자동 라우팅에 쓸 구독**(`--agents claude,codex,antigravity,grok`). 기본은 설치된 CLI 전부. 목표는 balanced(설치 후 `orchestration/models.yaml`)
    - 빌드·시험 명령, 배포 제한 파일 패턴(기본 `*.pdf,.orca/`)
+   - **역할별 모델·effort**(기획·구현·검토·판단 세션): 기본은 모두 auto(라우팅이 작업마다 고른다)이고, 대부분 그대로 둔다. 정하고 싶은 것이 있는지만 묻는다(예: "구현은 claude-opus로", "검토는 high 이상"). 값은 설치 뒤 6단계에서 넣는다
 2. **계획을 보여 준다:** `KIT init --target <경로> … --dry-run`. 파일 배치 목록을 사용자에게 요약한다.
 3. **깐다:** 같은 명령에서 `--dry-run`을 뺀다. 이미 있는 파일은 덮어쓰지 않는다(필요하면 사용자 확인 후 `--force`).
 4. **tasks.yaml W0 초안을 함께 만든다.**
@@ -23,6 +24,7 @@
    - RTM(`docs/<요구 폴더>/01_요구사항추적표_*.md`)에 같은 ID로 행을 넣는다.
 5. **커밋과 W0 브랜치:** 사용자 확인 뒤 `git add -A && git commit -m "[L0] orchestration kit v<버전> init"`, 이어서 `git branch int/common <메인>`(원격 운영이면 `git push origin <메인> int/common`은 사용자에게 묻는다).
 6. **모델 확인:** `python3 <대상>/orchestration/tools/models.py discover` — 구독별 CLI·모델 목록. ✗인 카탈로그 모델은 이유를 사용자에게 알린다(로그인 안 됨, 구독에 없는 모델). 이어서 `models.py plan`으로 W0 배분을 보여 준다.
+   사용자가 역할별 모델·effort를 정했으면 `KIT setup --target <경로> --set work.model=<카탈로그 키> --set review.min_effort=high …`로 넣고(`--dry-run`으로 먼저 본다), 정하지 않았으면 `KIT setup --target <경로>`로 지금 값(auto)만 보여 준다. 나중에 언제든 같은 명령으로 바꿀 수 있다고 알린다.
 7. **훅:** `KIT bootstrap --target <경로> --step hooks` — pre-push 훅(로컬 전용·보호 브랜치·배포 제한 파일 검사)을 공용 git 디렉터리에 깐다. 다른 훅이 있으면 멈추니 사용자와 정한다.
 8. **마스터 Run:** `KIT bootstrap --target <경로> --step master-run` → kit.yaml `orca.master_run`.
 9. **매니저 워커:** `KIT bootstrap --target <경로> --step manager`. `MANAGER.md`(+`MANAGER.local.md`)에 Run ID를 채운 명세로 워커를 띄운다.

@@ -6,13 +6,13 @@ description: >-
   optional isolated execution. Use when the user says "새 프로젝트를 오케스트레이션으로 시작",
   "orchestration kit init", "3계층 세션으로 개발", "오케스트레이션 키트 설치/업그레이드",
   "키트 현황", "메일함 확인하고 현황 요약", "모델 배분", "구독 사용량", "멈췄나", "정지 점검", "매니저 상태 봐줘",
-  "마스터 세션 이어받기", or asks to apply this kit to a repository.
+  "마스터 세션 이어받기", "모델 설정", "기획·구현·검토 모델 바꿔줘", "effort 설정", or asks to apply this kit to a repository.
 ---
 
 # orca-orchestration-kit
 
 AI 다중 세션 개발 워크플로를 저장소에 깔고 운영한다. 키트 본체는 이 스킬 폴더의 두 단계 위(`../../`)다.
-`KIT`은 `python3 <이 스킬 폴더>/scripts/kit.py`(`init` · `bootstrap` · `status` · `upgrade`)를 뜻한다.
+`KIT`은 `python3 <이 스킬 폴더>/scripts/kit.py`(`init` · `bootstrap` · `status` · `setup` · `upgrade`)를 뜻한다.
 
 당신은 이 흐름에서 **마스터 세션**이다. 사용자와 소통하고 결정하고 지시한다. 직접 구현하지 않고, init 한 번을 빼면 대상 저장소에 쓰지 않는다.
 설치가 끝난 프로젝트에서는 **`orchestration/sessions/MASTER.md`(운영 명세)를 읽고 따른다.** 매니저에게 지시할 때 확인할 것도 거기 있다.
@@ -23,6 +23,7 @@ AI 다중 세션 개발 워크플로를 저장소에 깔고 운영한다. 키트
 | 새로 시작, 키트 적용, init | `references/init.md`를 읽고 따른다 |
 | 현황, 메일함, 진행 상황, 멈췄나, 정지 점검 | 아래 [status](#status) |
 | 새 세션에서 이어서, 마스터 이어받기 | 아래 [이어받기](#이어받기) |
+| 모델 설정, 역할별 모델·effort 바꾸기 | 아래 [setup](#setup) |
 | 키트 새 버전 반영, upgrade | `references/upgrade.md`를 읽고 따른다 |
 
 ## status
@@ -32,6 +33,14 @@ AI 다중 세션 개발 워크플로를 저장소에 깔고 운영한다. 키트
 4. 정지 점검에 의심 줄(할당 누락·커밋 없음·attention·running 고아)이 있으면 매니저에게 이유와 조치를 한 줄로 보고하게 지시한다(`send --to run:<작업 Run>`). 사람 승인이 필요한 것만 사용자에게 올린다.
 5. 사용자가 모델 배분·구독 사용량을 물으면 `python3 <대상>/orchestration/tools/models.py stats`(실적·사용량)와 `plan`(다음 배분)을 요약한다. 한도에 걸린 구독은 매니저에게 `models.py cooldown`을 지시한다.
 6. 키트 새 버전 알림이 있으면 사용자에게 upgrade를 권한다(적용은 사용자 확인 뒤).
+
+## setup
+역할(기획 `plan` · 구현 `work` · 검토 `review` · 판단 세션 `judge`)마다 쓸 모델과 effort 범위를 정한다. 기본은 모두 auto(라우팅이 작업마다 고른다)이고, 설치 때든 진행 중이든 같은 명령이다.
+1. `KIT setup --target <경로>` — 지금 값을 표로 보인다. 모델 키는 `python3 <대상>/orchestration/tools/models.py discover`.
+2. 사용자가 바꾸려는 것만 넣는다: `KIT setup --target <경로> --set work.model=claude-opus --set review.min_effort=high` (먼저 `--dry-run`). 항목은 `<역할>.model` · `<역할>.min_effort` · `<역할>.max_effort`(첫 시도 상한) · `judge.effort` · `objective`. 되돌리기는 값에 `auto`, 전부는 `--reset`.
+3. 고친 것은 `orchestration/models.yaml`·`kit.yaml`이고 다음 투입부터 적용된다. 매니저(또는 drive.py)가 커밋한다. 경고(고정이 무시되는 경우, kit.yaml `review.*`가 먼저인 경우)는 사용자에게 그대로 전한다.
+- 고정한 모델을 쓸 수 없으면(미설치·한도·쿨다운) 그 투입만 자동으로 고른다. 작업 하나만 다르게 하려면 tasks.yaml 항목의 `route`·`agent`·`model`·`effort`가 먼저다.
+- 도구가 없다고 나오면(v0.19.0 이전 설치본) upgrade가 먼저다.
 
 ## 이어받기
 이전 마스터 세션이 끝났거나 다른 터미널에서 마스터를 이어 할 때:
