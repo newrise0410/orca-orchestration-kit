@@ -321,12 +321,12 @@ def plan_changes(repo, cfg, pol, catalog, sets):
     return mch, kch, said, warn
 
 
-def apply(repo, cfg, pol, catalog, sets, dry):
+def apply(repo, cfg, pol, catalog, sets, dry, config=None):
     mch, kch, said, warn = plan_changes(repo, cfg, pol, catalog, sets)
     changed = []
     with ExitStack() as stack:
         staged = []
-        for name, changes in ((routing.POLICY_REL, mch), (kitlib.CONFIG_REL, kch)):
+        for name, changes in ((routing.POLICY_REL, mch), (Path(config).resolve() if config else kitlib.CONFIG_REL, kch)):
             if changes:
                 path = Path(repo) / name
                 new = edited_text(path, changes)
@@ -399,7 +399,7 @@ def main(argv=None):
         with kitlib.locked(repo, "setup", dry=a.dry_run):
             cfg = kitlib.load_config(repo, a.config)
             catalog, pol = routing.load(repo)
-            apply(repo, cfg, pol, catalog, sets, a.dry_run)
+            apply(repo, cfg, pol, catalog, sets, a.dry_run, a.config)
         if a.dry_run:
             return 0
         cfg = kitlib.load_config(repo, a.config)
