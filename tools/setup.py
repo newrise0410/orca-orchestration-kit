@@ -255,6 +255,7 @@ def show(repo, cfg, pol, cur):
 def plan_changes(repo, cfg, pol, catalog, sets, dry=False):
     """[(역할.항목, 값)] → (models.yaml 변경, kit.yaml 변경, 설명 줄, 경고). 값이 틀리면 SystemExit."""
     mch, kch, said, warn = [], [], [], []
+    judge = dict(_get(cfg, ["drive", "judge"]) or {})
     for name, raw in sets:
         val = str(raw).strip()
         auto = val.lower() in AUTO
@@ -290,19 +291,21 @@ def plan_changes(repo, cfg, pol, catalog, sets, dry=False):
                 m = {} if auto else catalog["models"][val]
                 mid = "" if auto else str(m.get("model") or "")
                 if not auto and not mid:
-                    je = str(_get(cfg, ["drive", "judge", "effort"]) or "high")
+                    je = str(judge.get("effort") or "high")
                     mid = routing.pick_effort(m, 3, "balanced", float(m.get("quality", 3)), je, je)[1]
                 if not auto and (not mid or mid == "None"):
                     raise SystemExit(f"{name}: {val}의 모델 ID를 정하지 못했다(models.py discover로 확인)")
                 for k, v in (("agent", "" if auto else str(m.get("agent"))), ("model", mid)):
-                    if not auto or _get(cfg, ["drive", "judge", k]) is not None:   # 없는 키를 빈 값으로 새로 적지는 않는다
+                    if not auto or k in judge:   # 없는 키를 빈 값으로 새로 적지는 않는다
+                        judge[k] = v
                         kch.append((["drive", "judge", k], v))
                 said.append("판단 모델 = " + ("auto" if auto else f"{m.get('agent')} {mid}"))
             else:
-                if not auto or _get(cfg, ["drive", "judge", "effort"]) is not None:
-                    kch.append((["drive", "judge", "effort"], "" if auto else val))
+                if not auto or "effort" in judge:
+                    judge["effort"] = "" if auto else val
+                    kch.append((["drive", "judge", "effort"], judge["effort"]))
                 said.append(f"판단 effort = {'auto' if auto else val}")
-                if not auto and not (_get(cfg, ["drive", "judge", "model"]) or any(n == "judge.model" and str(v).lower() not in AUTO for n, v in sets)):
+                if not auto and not (judge.get("model") or any(n == "judge.model" and str(v).lower() not in AUTO for n, v in sets)):
                     warn.append("판단 effort는 judge.model을 정했을 때만 전달된다")
             continue
         keep = KIT_DEFAULT.get((role, field)) if auto else val

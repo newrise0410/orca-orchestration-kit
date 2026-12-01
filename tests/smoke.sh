@@ -2751,6 +2751,13 @@ assert policy.read_bytes() == before
 assert json.loads(subprocess.check_output(cmd))["objective"] == "economy"
 assert policy.read_bytes() != before
 PYJSON
+check "setup: last judge assignment wins on a legacy configuration" python3 - "$T" <<'PYLAST'
+import sys
+sys.path.insert(0, sys.argv[1])
+import setup
+_, edits, _, _ = setup.plan_changes(".", {}, {}, {}, [("judge.effort", "high"), ("judge.effort", "auto")])
+assert dict((tuple(k), v) for k, v in edits)["drive", "judge", "effort"] == ""
+PYLAST
 cp orchestration/models.yaml "$W/models.s19.orig"; cp orchestration/kit.yaml "$W/kit.s19.orig"
 python3 $T/setup.py --reset >/dev/null 2>&1   # 앞 시험들이 지운 키(min_effort.work 등)를 키트 기본값으로 채운 상태에서 시작한다
 cp orchestration/models.yaml "$W/models.s19.yaml"; cp orchestration/kit.yaml "$W/kit.s19.yaml"
