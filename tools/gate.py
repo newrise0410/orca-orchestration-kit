@@ -285,16 +285,25 @@ def baseline_fails(repo, wt, d, stages, limit, logdir, common):
             if rc in (124, 126, 127):
                 return None
             if rc != 0:
-                found = {"stage": name, "rc": rc, "log": str(log)}
+                # Per-task stage logs are reused on the next run. Keep this evidence
+                # for exactly as long as the corresponding cached verdict.
+                evidence = cache.with_name(f"baseline-{key}.log")
+                os.replace(log, evidence)
+                found = {"stage": name, "rc": rc, "log": str(evidence)}
                 break
     finally:
         git(wt, "checkout", "-q", "-f", "--detach", d)
         git(wt, "clean", "-fdxq")
     seen[key] = found
-    seen = dict(list(seen.items())[-30:])
+    evicted = list(seen)[:-30]
+    for old in evicted:
+        del seen[old]
     tmp = cache.with_suffix(".tmp")
     tmp.write_text(json.dumps(seen, ensure_ascii=False), encoding="utf-8")
     os.replace(tmp, cache)
+    for old in evicted:
+        if re.fullmatch(r"[0-9a-f]{64}", old):
+            cache.with_name(f"baseline-{old}.log").unlink(missing_ok=True)
     return (found["stage"], found["rc"], found["log"]) if found else None
 
 

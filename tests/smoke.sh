@@ -2214,6 +2214,14 @@ p.write_text(yaml.safe_dump(cfg, allow_unicode=True))
 PYSTAGES
 python3 $T/gate.py --check X-PT >/dev/null 2>&1; stage_test=$?
 check "gate: same command in a different stage has its own baseline verdict" bash -c 'test "$1" = 5 && test "$2" = 5' _ "$stage_build" "$stage_test"
+setbl 'echo FIRST; false' 60
+python3 $T/gate.py --check X-PT >/dev/null 2>&1
+setbl 'echo SECOND; false' 60
+python3 $T/gate.py --check X-PT >/dev/null 2>&1
+setbl 'echo FIRST; false' 60
+cached=$(python3 $T/gate.py --check X-PT 2>&1); cached_rc=$?
+cached_log=$(sed -n '1s/.* · 로그 \(.*\) (앞서 확인한 결과).*/\1/p' <<<"$cached")
+check "gate: cached failure points to its original baseline log" bash -c 'test "$1" = 5 && grep -qx FIRST "$2"' _ "$cached_rc" "$cached_log"
 unset KIT_BL_COUNT; setbl 'sleep 20' 1
 : > "$W/v161.log"
 $V161 FAKE_START_PARTIAL=1 FAKE_NEW_DID=ctx_ptz python3 $T/launch.py --retry orchestration/state/advance/X-PT.manual.md --suffix r9 --force X-PT >/dev/null 2>&1; prc=$?
