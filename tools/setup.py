@@ -252,7 +252,7 @@ def show(repo, cfg, pol, cur):
 
 
 # ───────────────────────── 쓰기
-def plan_changes(repo, cfg, pol, catalog, sets):
+def plan_changes(repo, cfg, pol, catalog, sets, dry=False):
     """[(역할.항목, 값)] → (models.yaml 변경, kit.yaml 변경, 설명 줄, 경고). 값이 틀리면 SystemExit."""
     mch, kch, said, warn = [], [], [], []
     for name, raw in sets:
@@ -284,7 +284,7 @@ def plan_changes(repo, cfg, pol, catalog, sets):
         if role == "judge":
             if field == "model":
                 if not auto:   # 판단 세션은 라우팅을 거치지 않으므로 지금 CLI가 받는 모델 ID로 풀어 적는다
-                    catalog = routing.resolve_catalog(catalog, routing.discover(repo, catalog))
+                    catalog = routing.resolve_catalog(catalog, routing.discover(repo, catalog, write_cache=not dry))
                 m = {} if auto else catalog["models"][val]
                 mid = "" if auto else str(m.get("model") or "")
                 if not auto and not mid:
@@ -322,7 +322,7 @@ def plan_changes(repo, cfg, pol, catalog, sets):
 
 
 def apply(repo, cfg, pol, catalog, sets, dry, config=None):
-    mch, kch, said, warn = plan_changes(repo, cfg, pol, catalog, sets)
+    mch, kch, said, warn = plan_changes(repo, cfg, pol, catalog, sets, dry)
     changed = []
     with ExitStack() as stack:
         staged = []

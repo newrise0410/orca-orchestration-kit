@@ -147,7 +147,7 @@ def list_models(kind, binp, timeout=30):
     return None, f"알 수 없는 목록 방식 {kind}"
 
 
-def discover(repo, catalog, refresh=False, timeout=30):
+def discover(repo, catalog, refresh=False, timeout=30, *, write_cache=True):
     """{agent: {bin, models[list]|None, error, ts}} — state/models_cache.json에 캐시(24시간)."""
     cp = state_dir(repo) / "models_cache.json"
     if not refresh and cp.is_file():
@@ -169,6 +169,8 @@ def discover(repo, catalog, refresh=False, timeout=30):
             info["models"] = sorted(ms) if ms is not None else None
             info["error"] = err
         res[ag] = info
+    if not write_cache:
+        return res
     try:
         cp.parent.mkdir(parents=True, exist_ok=True)
         cp.write_text(json.dumps({"v": 2, "ts": time.time(), "agents": res}, ensure_ascii=False, indent=1), encoding="utf-8")

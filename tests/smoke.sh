@@ -2735,6 +2735,9 @@ cp orchestration/kit.yaml "$W/setup-original.yaml"
 cp orchestration/kit.yaml "$W/setup-custom.yaml"
 python3 $T/setup.py --config "$W/setup-custom.yaml" --set judge.effort=low >/dev/null
 check "setup --config edits the selected file only" bash -c 'cmp -s orchestration/kit.yaml "$1" && python3 -c "import sys,yaml; assert yaml.safe_load(open(sys.argv[1]))[\"drive\"][\"judge\"][\"effort\"] == \"low\"" "$2"' _ "$W/setup-original.yaml" "$W/setup-custom.yaml"
+mkdir -p "$W/setup-preview/orchestration"
+cp orchestration/kit.yaml "$W/setup-preview/orchestration/kit.yaml"
+check "setup --dry-run discovers judge models without creating project state" bash -c 'python3 "$0/setup.py" --repo "$1" --set judge.model=claude-opus --dry-run && test ! -e "$1/orchestration/state"' "$T" "$W/setup-preview"
 cp orchestration/models.yaml "$W/models.s19.orig"; cp orchestration/kit.yaml "$W/kit.s19.orig"
 python3 $T/setup.py --reset >/dev/null 2>&1   # 앞 시험들이 지운 키(min_effort.work 등)를 키트 기본값으로 채운 상태에서 시작한다
 cp orchestration/models.yaml "$W/models.s19.yaml"; cp orchestration/kit.yaml "$W/kit.s19.yaml"
