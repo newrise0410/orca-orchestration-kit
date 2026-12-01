@@ -121,6 +121,8 @@ def _edit(text, path, value, delete=False):
             if len(node.value) == 1 or tail.strip():
                 empty = "{}" if len(node.value) == 1 else ""
                 return text[:k.start_mark.index] + empty + tail + text[end:]
+            if end == len(text) and not text.endswith("\n"):
+                start -= 2 if text[:start].endswith("\r\n") else int(text[:start].endswith("\n"))
             return text[:start] + text[end:]
         if child.tag == "tag:yaml.org,2002:null":
             if delete:
@@ -169,7 +171,7 @@ def _expect(obj, path, value, delete):
 
 def edit_file(p, changes, dry):
     """changes: [(path, value | None=지움)]. 고친 본문을 다시 읽어 의도한 값만 바뀌었는지 확인한 뒤에만 쓴다."""
-    text = p.read_text(encoding="utf-8")
+    text = p.read_bytes().decode("utf-8")
     want = yaml.safe_load(text) or {}
     new = text
     for path, value in changes:
@@ -181,7 +183,7 @@ def edit_file(p, changes, dry):
         raise SystemExit(f"{p.name}을 안전하게 고치지 못했다({', '.join(bad) or '다른 값이 함께 바뀜'}). 파일을 직접 고친다")
     if new != text and not dry:
         tmp = p.with_name(p.name + ".tmp")
-        tmp.write_text(new, encoding="utf-8")
+        tmp.write_bytes(new.encode("utf-8"))
         os.replace(tmp, p)
     return new != text
 

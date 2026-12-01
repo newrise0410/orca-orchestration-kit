@@ -2688,6 +2688,20 @@ text = "routing:\n  pin:\n    work: old  # keep"
 new = setup._edit(text, path, None, True)
 assert yaml.safe_load(new) == {"routing": {"pin": {}}} and "# keep" in new
 PYMAP
+check "setup: keep CRLF and the original end of file" python3 - "$T" "$W/setup-crlf.yaml" <<'PYEOL'
+import sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import setup
+p = Path(sys.argv[2])
+for end in (b"", b"\r\n"):
+    old = b"routing:\r\n   pin:\r\n      work: old" + end
+    p.write_bytes(old)
+    setup.edit_file(p, [(["routing", "pin", "work"], "new"), (["routing", "pin", "review"], "m")], False)
+    assert p.read_bytes() == old.replace(b"work: old", b"work: new\r\n      review: m")
+    setup.edit_file(p, [(["routing", "pin", "review"], None)], False)
+    assert p.read_bytes() == old.replace(b"old", b"new")
+PYEOL
 cp orchestration/models.yaml "$W/models.s19.orig"; cp orchestration/kit.yaml "$W/kit.s19.orig"
 python3 $T/setup.py --reset >/dev/null 2>&1   # 앞 시험들이 지운 키(min_effort.work 등)를 키트 기본값으로 채운 상태에서 시작한다
 cp orchestration/models.yaml "$W/models.s19.yaml"; cp orchestration/kit.yaml "$W/kit.s19.yaml"
