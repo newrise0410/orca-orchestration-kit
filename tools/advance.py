@@ -167,6 +167,9 @@ def _run_advance(repo, cfg, wr, flow, max_age, lim, a):
     msgs = [m for m in (mb.get("result") or {}).get("messages") or [] if m.get("type") == "worker_done"]
     if a.message:
         msgs = [m for m in msgs if m.get("id") == a.message]
+        if not msgs:
+            print(f"최근 메일 {lim}개에 worker_done {a.message}가 없다. ID와 flow.inbox_limit를 확인한다", file=sys.stderr)
+            return 1
     out, now = [], time.time()
     tpath = kitlib.tasks_path(repo, cfg)
 
@@ -270,7 +273,7 @@ def _run_advance(repo, cfg, wr, flow, max_age, lim, a):
         r = by_did.get(did)
         ts = kitlib.msg_epoch(m)   # 숫자가 아닌 시각(ISO 문자열 등)이면 0 → 나이 검사만 건너뛴다
         mark = lambda: done.add(mid)  # noqa: E731
-        if ts and now - ts > max_age:
+        if not a.message and ts and now - ts > max_age:
             mark()
             continue
         if did in judges:

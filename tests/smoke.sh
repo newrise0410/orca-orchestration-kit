@@ -2183,6 +2183,17 @@ check "gate: cached baseline returns detached checkout to the integration tip" t
 ptmsg ctx_pte msg_pt5
 ao5=$($V161 FAKE_INBOX=v17-inbox.json FAKE_NEW_DID=ctx_ptb python3 $T/advance.py 2>&1)
 check "advance: 통합 브랜치가 원래 깨져 있으면(rc 5) 실적에 실패로 적지 않고 보완·검토도 내지 않고 판단으로 올린다" bash -c 'grep -q "^\[판단\] X-PT: 통합 브랜치(int/api)가 원래 깨져 있다.*advance.py --message msg_pt5" <<<"$0" && test "$(wc -l < orchestration/state/route_feedback.tsv)" = "$1" && test "$(wc -l < orchestration/state/dispatch.tsv)" = "$2"' "$ao5" "$fb0" "$dp0"
+python3 - <<'PYOLD'
+import json
+from pathlib import Path
+p = Path("v17-inbox.json")
+msgs = json.loads(p.read_text())
+msgs[0]["createdAt"] -= 7 * 86400 * 1000
+p.write_text(json.dumps(msgs))
+PYOLD
+old_replay=$($V161 FAKE_INBOX=v17-inbox.json python3 $T/advance.py --message msg_pt5 2>&1)
+$V161 FAKE_INBOX=v17-inbox.json python3 $T/advance.py --message missing >/dev/null 2>&1; missing_rc=$?
+check "advance: an explicit baseline replay survives the age cutoff and reports a missing message" bash -c 'grep -q "^\[판단\] X-PT: 통합 브랜치(int/api)가 원래 깨져 있다" <<<"$1" && test "$2" = 1' _ "$old_replay" "$missing_rc"
 setbl 'test -f api/pt/never.txt' 60 false
 bo3=$(python3 $T/gate.py --check X-PT 2>&1); brc3=$?
 setbl 'test -f api/pt/a.txt' 60
