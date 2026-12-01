@@ -2702,6 +2702,23 @@ for end in (b"", b"\r\n"):
     setup.edit_file(p, [(["routing", "pin", "review"], None)], False)
     assert p.read_bytes() == old.replace(b"old", b"new")
 PYEOL
+check "setup: concurrent setters preserve unrelated settings, file mode and existing .tmp" python3 - "$T" "$W/setup-race" <<'PYRACE'
+import subprocess, sys, yaml
+from pathlib import Path
+root = Path(sys.argv[2])
+o = root / "orchestration"
+o.mkdir(parents=True)
+p = o / "models.yaml"
+p.write_text("routing: {}")
+p.chmod(0o600)
+(o / "models.yaml.tmp").write_text("existing")
+(o / "kit.yaml").write_text("drive: {}")
+procs = [subprocess.Popen([sys.executable, sys.argv[1] + "/setup.py", "--repo", str(root), "--set", arg])
+         for arg in ("work.model=claude-opus", "review.min_effort=high", "objective=speed")]
+assert [p.wait() for p in procs] == [0, 0, 0]
+assert yaml.safe_load(p.read_text())["routing"] == {"pin": {"work": "claude-opus"}, "min_effort": {"review": "high"}, "objective": "speed"}
+assert p.stat().st_mode & 0o777 == 0o600 and (o / "models.yaml.tmp").read_text() == "existing"
+PYRACE
 cp orchestration/models.yaml "$W/models.s19.orig"; cp orchestration/kit.yaml "$W/kit.s19.orig"
 python3 $T/setup.py --reset >/dev/null 2>&1   # 앞 시험들이 지운 키(min_effort.work 등)를 키트 기본값으로 채운 상태에서 시작한다
 cp orchestration/models.yaml "$W/models.s19.yaml"; cp orchestration/kit.yaml "$W/kit.s19.yaml"

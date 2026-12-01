@@ -24,6 +24,7 @@ import json
 import os
 import re
 import sys
+import tempfile
 from pathlib import Path
 
 import yaml
@@ -182,9 +183,16 @@ def edit_file(p, changes, dry):
         bad = [".".join(path) for path, value in changes if _get(got, path) != (None if value is None else value)]
         raise SystemExit(f"{p.name}을 안전하게 고치지 못했다({', '.join(bad) or '다른 값이 함께 바뀜'}). 파일을 직접 고친다")
     if new != text and not dry:
-        tmp = p.with_name(p.name + ".tmp")
-        tmp.write_bytes(new.encode("utf-8"))
-        os.replace(tmp, p)
+        target = p.resolve()
+        with tempfile.NamedTemporaryFile(dir=target.parent, delete=False) as f:
+            tmp = Path(f.name)
+            try:
+                os.fchmod(f.fileno(), target.stat().st_mode & 0o7777)
+                f.write(new.encode("utf-8"))
+                f.flush()
+                os.replace(tmp, target)
+            finally:
+                tmp.unlink(missing_ok=True)
     return new != text
 
 
@@ -369,7 +377,10 @@ def main(argv=None):
     if a.interactive:
         sets += ask(cur)
     if sets:
-        apply(repo, cfg, pol, catalog, sets, a.dry_run)
+        with kitlib.locked(repo, "setup", dry=a.dry_run):
+            cfg = kitlib.load_config(repo, a.config)
+            catalog, pol = routing.load(repo)
+            apply(repo, cfg, pol, catalog, sets, a.dry_run)
         if a.dry_run:
             return 0
         cfg = kitlib.load_config(repo, a.config)
