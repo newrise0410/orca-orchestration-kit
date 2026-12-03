@@ -5,6 +5,12 @@
                                                 # (Run은 만든 터미널에 묶인다 — 다른 터미널에서 대신 만들 수 없다)
   orchestration/tools/drive.py --once     # 한 바퀴만(기다리지 않는다)
   orchestration/tools/drive.py --dry-run  # 한 바퀴, 무엇을 할지만
+  orchestration/tools/drive.py --replay   # 시작점 전의 지난 메일까지 처리한다(아래)
+
+처음 돌 때(drive 상태가 없을 때) 시작점을 지금으로 잡는다: 그 전에 온 메일(질문·escalation·status·reply, advance의 worker_done)은
+지난 일로 보고 안건으로 올리지 않는다 — 매니저가 손으로 돌리던 프로젝트에서 수백 건의 지난 보고가 첫 판단 세션 안건이 되지 않게.
+`--dry-run`이 시작점과 건너뛴 메일 수를 보인다. 지난 메일까지 처리하려면 `--replay`(시작점을 0으로 되돌린다. worker_done은 그래도
+advance의 flow.max_age_hours 안의 것만, 하나씩은 `advance.py --message <ID>`).
 
 한 바퀴: 메일함 읽기 → advance.py(구현 통과→검토, 검토 차단→보완, 검토 통과→병합 관문) → 투입 가능한 작업 투입(drive.auto_launch)
 → '[판단]' 줄과 워커 질문·escalation을 모아 판단 세션 하나를 띄움(templates/judge-spec.md, 한 번에 하나) → 상태 변경 커밋
@@ -580,8 +586,9 @@ def _untrack_runtime(repo, log):
     return True
 
 
-def tick(repo, cfg, dry=False, log=print):
-    """한 바퀴. 반환: 'done'(모든 작업 merged, 남은 일 없음) | 'idle' | 'busy'."""
+def tick(repo, cfg, dry=False, log=print, replay=False):
+    """한 바퀴. 반환: 'done'(모든 작업 merged, 남은 일 없음) | 'idle' | 'busy'.
+    replay: 시작점(msg_since)을 0으로 — 지난 메일까지 안건·전이 대상으로 본다."""
     dc = lambda k, d: kitlib.cfg_get(cfg, f"drive.{k}", d)  # noqa: E731
     wr = kitlib.cfg_get(cfg, "orca.work_run", "")
     mr = kitlib.cfg_get(cfg, "orca.master_run", "")
@@ -589,15 +596,32 @@ def tick(repo, cfg, dry=False, log=print):
         pre16 = "last_watch" not in json.loads(state_path(repo).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         pre16 = False
+    first = store.kv_get(repo, "drive", None) is None   # 이 프로젝트에서 drive가 처음 돈다(상태 없음)
     st = read_state(repo)
     seen, acted = set(st["seen"]), False
-    if "msg_since" not in st:   # 0.16부터 status·reply 등도 안건이 된다. 그 전부터 돌던 상태면 이전 메일은 지난 일로 본다(업그레이드 직후 재생 방지)
+    if replay:
+        st["msg_since"], st["since_all"] = 0, False
+    elif first:   # 처음: 시작점을 지금으로. 그 전 메일은 종류·처리 표시와 상관없이 지난 일(--replay로 되돌린다)
+        st["msg_since"], st["since_all"] = time.time(), True
+    elif "msg_since" not in st:   # 0.16부터 status·reply 등도 안건이 된다. 그 전부터 돌던 상태면 이전 메일은 지난 일로 본다(업그레이드 직후 재생 방지)
         st["msg_since"] = time.time() if pre16 else 0
+    since = float(st.get("msg_since") or 0)
     lim = str(int(dc("inbox_limit", 500) or 500))
     mb = orca(["orchestration", "inbox", "--terminal", f"run:{wr}", "--limit", lim, "--full"])
     msgs = (mb.get("result") or {}).get("messages") or [] if mb.get("ok") else []
     if not mb.get("ok"):
         log(f"메일함 조회 실패: {(mb.get('error') or {}).get('message')}")
+    if first and not replay:
+        old = [m for m in msgs if 0 < _msg_epoch(m) < since and kitlib.msg_payload(m).get("dispatchId") not in st["judges"]]
+        kinds = {}
+        for m in old:
+            kinds[str(m.get("type") or "?")] = kinds.get(str(m.get("type") or "?"), 0) + 1
+        unread = sum(1 for m in old if kitlib.msg_handled(m) is False)
+        log(f"[시작점] drive 첫 실행: {time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(since))} 전에 온 메일 {len(old)}건은 지난 일로 보고 건너뛴다"
+            + (f"({', '.join(f'{k} {v}' for k, v in sorted(kinds.items()))}{f' · 읽지 않음 {unread}' if unread else ''})" if old else "")
+            + " — 지난 메일까지 처리하려면 drive.py --replay")
+        if not dry:
+            kitlib.log_event(repo, "drive:seed", "", since=int(since), skipped=len(old))
     # 1) 판단 세션의 보고·질문·비정상 종료
     for m in msgs:
         mid, did = m.get("id"), kitlib.msg_payload(m).get("dispatchId")
@@ -660,7 +684,8 @@ def tick(repo, cfg, dry=False, log=print):
     if rq.is_file() and not st["active"]:
         acted = _run_requests(repo, cfg, rq, st, dry, log) or acted
     # 2) 정해진 전이 (판단 세션이 메인 체크아웃에서 도는 동안은 파일·인덱스 경합을 피하려고 끝난 뒤에 돈다)
-    rc, out = (0, "") if (not wr or st["active"]) else run([sys.executable, str(T / "advance.py")] + (["--dry-run"] if dry else []), repo)
+    rc, out = (0, "") if (not wr or st["active"]) else run([sys.executable, str(T / "advance.py")] + (["--dry-run"] if dry else [])
+                                                           + (["--since", str(since)] if since > 0 and st.get("since_all") else []), repo)
     lines = [ln for ln in out.splitlines() if ln.startswith("[")]
     for ln in lines:
         log(ln)
@@ -676,10 +701,12 @@ def tick(repo, cfg, dry=False, log=print):
             seen.add(mid)
             continue
         subj = str(m.get("subject") or "")
-        if mtype in ("status", "reply", "decision_gate", "handoff") and 0 < _msg_epoch(m) < float(st.get("msg_since") or 0) \
-                and m.get("handled") is not False:   # 업그레이드 전의 지난 메일. 아직 처리 표시가 없는 것은 지난 일이 아니다 → 안건으로 올린다
-            seen.add(mid)
-            continue
+        if 0 < _msg_epoch(m) < since:
+            if st.get("since_all"):   # 첫 실행 시작점 전의 메일: 종류·처리 표시와 상관없이 지난 일(seen에 넣지 않는다 — --replay로 되살린다)
+                continue
+            if mtype in ("status", "reply", "decision_gate", "handoff") and kitlib.msg_handled(m) is not False:
+                seen.add(mid)   # 업그레이드 전의 지난 메일. 아직 처리 표시가 없는 것은 지난 일이 아니다 → 안건으로 올린다
+                continue
         if mtype == "status" and subj.startswith("예약 점검:"):
             if st["active"]:
                 continue   # 판단 세션이 끝난 뒤 quota_switch 실행
@@ -834,6 +861,7 @@ def main(argv=None):
     ap.add_argument("--once", action="store_true")
     ap.add_argument("--create-run", dest="create_run", action="store_true", help="orca.work_run이 비어 있으면 이 터미널에 묶인 Run을 만든다")
     ap.add_argument("--dry-run", dest="dry_run", action="store_true")
+    ap.add_argument("--replay", action="store_true", help="시작점(첫 실행 시각) 전의 지난 메일까지 처리한다")
     ap.add_argument("--repo"), ap.add_argument("--config")
     a = ap.parse_args(argv)
     kitlib.set_dry(a.dry_run)
@@ -850,7 +878,8 @@ def main(argv=None):
             kp = Path(a.config) if a.config else repo / kitlib.CONFIG_REL
             txt = kp.read_text(encoding="utf-8")
             if not (r.get("ok") and m and re.search(r'(?m)^  work_run: ""', txt)):
-                print(f"작업 Run을 만들지 못했다: {(r.get('error') or {}).get('message') or 'kit.yaml에 work_run: \"\" 줄이 없다'}", file=sys.stderr)
+                why = (r.get("error") or {}).get("message") or 'kit.yaml에 work_run: "" 줄이 없다'   # f-string 식 안에 역슬래시를 두지 않는다(3.12 전 SyntaxError)
+                print(f"작업 Run을 만들지 못했다: {why}", file=sys.stderr)
                 return 1
             kp.write_text(re.sub(r'(?m)^  work_run: ""', f'  work_run: "{m.group(0)}"', txt, count=1), encoding="utf-8")
             stamp(f"작업 Run {m.group(0)}을 만들어 kit.yaml에 적었다")
@@ -859,7 +888,8 @@ def main(argv=None):
             print("kit.yaml orca.work_run이 비어 있다(--create-run을 주거나 orca orchestration run-create 뒤 적는다)", file=sys.stderr)
             return 1
         with kitlib.locked(repo, "drive", dry=a.dry_run):
-            r = tick(repo, cfg, dry=a.dry_run, log=stamp)
+            r = tick(repo, cfg, dry=a.dry_run, log=stamp, replay=a.replay)
+        a.replay = False   # 한 번만(시작점은 상태에 남는다)
         if a.once or a.dry_run:
             return 0
         if r == "done" and kitlib.cfg_get(cfg, "drive.exit_when_done", True):

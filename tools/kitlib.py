@@ -11,10 +11,16 @@ import sys
 import time
 from pathlib import Path
 
+# 키트가 약속하는 가장 낮은 파이썬(macOS 기본 /usr/bin/python3). 도구는 이 판에서 컴파일·실행돼야 한다(tests/compat.py가 확인).
+MIN_PYTHON = (3, 9)
+if sys.version_info < MIN_PYTHON:  # pragma: no cover
+    sys.stderr.write("오류: Python %d.%d 이상이 필요하다 (지금 %d.%d)\n" % (MIN_PYTHON + sys.version_info[:2]))
+    sys.exit(2)
+
 try:
     import yaml
 except ImportError:  # pragma: no cover
-    sys.stderr.write("오류: PyYAML이 필요하다 (sudo apt install python3-yaml 또는 pip install pyyaml)\n")
+    sys.stderr.write("오류: PyYAML이 필요하다 (Linux: sudo apt install python3-yaml · macOS: python3 -m pip install --user pyyaml)\n")
     sys.exit(2)
 
 CONFIG_REL = "orchestration/kit.yaml"
@@ -120,13 +126,27 @@ TRUST_REASON = "작업 폴더 신뢰 확인 창"   # 이 사유로 건 쿨다운
 
 
 def main_repo_root(repo):
-    """워크트리가 아니라 본 저장소의 루트(에이전트의 폴더 신뢰는 여기 기준으로 묻는다). 못 구하면 repo 그대로."""
+    """연결된 워크트리가 아니라 메인 체크아웃의 루트(에이전트의 폴더 신뢰·Orca의 저장소 이름은 여기 기준이다). 못 구하면 repo 그대로.
+    `--git-common-dir`(상대 경로일 수 있다)의 부모가 메인 체크아웃이다. `--path-format`은 git 2.31부터라 쓰지 않는다."""
     try:
-        p = subprocess.run(["git", "-C", str(repo), "rev-parse", "--path-format=absolute", "--git-common-dir"], capture_output=True, text=True)
-        g = Path(p.stdout.strip())
-        return g.parent if p.returncode == 0 and g.name == ".git" else Path(repo).resolve()
-    except OSError:
-        return Path(repo).resolve()
+        p = subprocess.run(["git", "-C", str(repo), "rev-parse", "--git-common-dir"], capture_output=True, text=True, timeout=10)
+        out = p.stdout.strip()
+        if p.returncode == 0 and out:
+            g = Path(out)
+            g = (g if g.is_absolute() else Path(repo) / g).resolve()
+            if g.name == ".git":
+                return g.parent
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    return Path(repo).resolve()
+
+
+def orca_repo_selector(repo, cfg):
+    """Orca CLI의 `--repo` 값. kit.yaml `orca.repo`(예: id:<repoId>, 환경 변수 KIT_REPO가 먼저)가 있으면 그것,
+    없으면 `path:<메인 체크아웃>`. Orca는 저장소를 메인 체크아웃 경로로만 안다 — 키트가 연결된 워크트리(예: dev 줄기)에
+    있을 때 `path:<그 워크트리>`를 주면 repo_not_found가 난다(현장 확인). 상태 파일(state/)은 여전히 repo(도구가 도는 워크트리)에 쓴다."""
+    sel = os.environ.get("KIT_REPO") or cfg_get(cfg or {}, "orca.repo", "") or ""
+    return str(sel) if sel else f"path:{main_repo_root(repo)}"
 
 
 def folder_trust(agent, repo, add=False):
@@ -161,12 +181,43 @@ def folder_trust(agent, repo, add=False):
 
 
 def msg_epoch(m):
-    """Orca 메일의 createdAt → epoch 초(밀리초·초 둘 다 받는다). 없거나 숫자가 아니면(ISO 문자열 등) 0."""
-    try:
-        v = float((m or {}).get("createdAt") or 0)
-    except (TypeError, ValueError):
+    """Orca 메일의 작성 시각 → epoch 초. 없거나 못 읽으면 0.
+    `inbox --full`은 `created_at`에 ISO 문자열('2026-12-03T04:20:56Z')을 준다(현장 확인 — 예전에는 `createdAt` 숫자만 읽어
+    늘 0이 나와 나이 검사가 통째로 꺼져 있었다). 숫자(밀리초·초)·숫자 문자열·ISO 문자열(Z·시간대·소수 초)을 모두 받는다."""
+    m = m or {}
+    v = m.get("createdAt")
+    if v in (None, ""):
+        v = m.get("created_at")
+    if v in (None, ""):
         return 0.0
-    return v / 1000 if v > 1e11 else v
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        f = None
+    if f is None:
+        import datetime as _dt
+        s = str(v).strip().replace(" ", "T", 1)
+        if s.endswith(("Z", "z")):
+            s = s[:-1] + "+00:00"
+        s = re.sub(r"(\.\d{6})\d+", r"\1", s)   # 3.9 fromisoformat은 소수 초를 6자리까지만 받는다
+        try:
+            d = _dt.datetime.fromisoformat(s)
+        except ValueError:
+            return 0.0
+        if d.tzinfo is None:   # 시간대가 없으면 UTC로 본다(Orca는 UTC로 적는다)
+            d = d.replace(tzinfo=_dt.timezone.utc)
+        return d.timestamp()
+    return f / 1000 if f > 1e11 else f
+
+
+def msg_handled(m):
+    """메일이 처리(읽음) 표시됐는가: True | False | None(모름). 짧은 보기는 `handled`, `--full`은 `read`(0·1)로 준다(현장 확인)."""
+    m = m or {}
+    for k in ("handled", "read"):
+        v = m.get(k)
+        if v is not None and v != "":
+            return str(v).strip().lower() not in ("0", "false", "no")
+    return None
 
 
 def msg_payload(m):

@@ -13,7 +13,7 @@ n=""
 name=${1:?이름이 필요하다}; shift
 [ "${1:-}" = "--" ] && shift
 [ $# -gt 0 ] || { sed -n '2,9p' "$0"; exit 2; }
-command -v flock >/dev/null || { echo "slot: flock이 없어 제한 없이 실행한다" >&2; exec "$@"; }
+command -v flock >/dev/null || { echo "slot: flock이 없어 제한 없이 실행한다(macOS: brew install flock · Linux: util-linux). status.py --stall이 '슬롯 제한 꺼짐'으로 알린다" >&2; exec "$@"; }
 gd=$(git rev-parse --git-common-dir 2>/dev/null) || { echo "slot: git 저장소 밖이라 제한 없이 실행한다" >&2; exec "$@"; }
 T="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 var="KIT_SLOTS_${name//[^A-Za-z0-9_]/_}"
@@ -38,7 +38,7 @@ if ! grab; then
   start=$(date +%s)
   mark="$dir/$name.wait.$$"
   printf '%s\t%s\t%s\t%s\n' "$start" "$$" "$wt" "$*" > "$mark"
-  echo "slot: '$name' 슬롯 $n개가 모두 사용 중이다. 하나라도 비면 잡는다 ($dir)" >&2
+  echo "slot: '$name' 슬롯 ${n}개가 모두 사용 중이다. 하나라도 비면 잡는다 ($dir)" >&2
   until grab; do sleep "${KIT_SLOT_POLL:-5}"; done
   rm -f "$mark"
   echo "slot: $(( $(date +%s) - start ))초 기다려 슬롯 $got/$n" >&2
