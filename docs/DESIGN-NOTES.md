@@ -285,3 +285,21 @@ Gas City(v1.5.1), Orkestra, Metaswarm, OpenAI Symphony, Oh My Symphony, Worktree
 - **문맥 억제 증명 (`2.40×` 감소, $O(N^2)$ 대 $O(N)$).** 대칭 산출물 조건(Run 2)에서 단독 세션은 10개 작업을 거치며 호출당 문맥이 `84.7k → 171.2k`(최대 `180.6k`, `2.02×` 팽창; LIG SWPS에서는 `60k → 430k`, `7.17×`)로 자란 반면, Arm B 격리 워커는 작업 수와 무관하게 **평균 `42.7k` · 최대 `75.2k`** 에 머물렀다.
 - **조율 비용 0과 병렬 선행 증명.** Run 2에서 Arm B는 **판단 세션 0회 · 조율 토큰 `0` · 재시도 0회 · 자동 전이 `10/10`** 으로 완주했다. 병렬 구간인 5개 병합 시점(`4.71분` 대 `7.17분`, **`1.52×`**)과 8개 병합 시점(`8.03분` 대 `10.43분`, **`1.30×`**), 9개 병합 시점(`9.76분` 대 `11.42분`, **`1.17×`**) 내내 Arm B가 앞섰다(단일 리프 `T-10` 하나에서만 `codex-sol xhigh` 6.0분 대 `opus high` 1.4분 모델 추론 시간차로 최종 `14.1분` 대 `13.2분`; 작업당 14분이 걸리는 실전 코드베이스 LIG SWPS에서는 `57분 → 26분`, **`2.19×` 단축**).
 - **구독 한도 생존성과 장애 격리 증명.** 측정 당시 Claude 주간 한도가 **94%** 였는데, Arm A는 Claude 한도를 집중 소모한 반면 Arm B는 여유 구독(Codex 주간 19%)으로 10개 작업을 전량 배분해 **Claude 워커 소모 0**으로 만점 완주했다. 또한 Run 1에서 `grok`이 임시 경로 신뢰 확인 창에 멈췄을 때도 나머지 병렬 워커들은 멈추지 않고 병합됐으며, 판단 세션이 `grok` 쿨다운 뒤 `requests.jsonl`로 `T-04`를 재투입해 완주했다. 이 실기동에서 찾은 커널 개선 3건(코디네이터 `escalation → status` 자동 강등, `_reconcile`의 틱 내 `inbox` 재조회 및 `succeeded` 1틱 유예, 준비 작업 일괄 `launch.sh`)도 `drive.py`에 함께 반영했다.
+
+---
+
+## 16. 지원 환경 하한 (v0.20.2, 2026-12-03)
+
+키트 도구는 실사용 프로젝트의 셸·파이썬에서 돈다. Linux에서만 시험하다 macOS 현장에서 네 군데가 멈췄다(LESSONS L-25). 하한을 이렇게 정한다.
+
+| 항목 | 하한 | 이유 · 확인 |
+|---|---|---|
+| Python | **3.9** (`kitlib.MIN_PYTHON`) | macOS 기본 `/usr/bin/python3`가 3.9다. 3.10+ 문법(`match`, 런타임에 평가되는 `X \| None`)과 3.12 f-string(식 안 역슬래시·같은 따옴표 중첩)을 쓰지 않는다. 비ASCII가 든 줄은 1000바이트를 넘기지 않는다(3.9가 스크립트를 직접 실행할 때 약 1 KiB 경계에 걸린 여러 바이트 글자를 'Non-UTF-8 code'로 거절한다). `tests/compat.py`가 3.9 인터프리터(`KIT_MIN_PYTHON` · `python3.9` · `/usr/bin/python3` · `uv` · `pyenv` 순)로 모든 `.py`를 컴파일하고 긴 줄을 찾는다. 인터프리터를 못 찾으면 컴파일만 건너뛰었다고 알린다. kitlib는 3.9 미만이면 바로 끝낸다 |
+| bash | **3.2** (macOS `/bin/bash`) | 비ASCII 바로 앞의 변수는 `${이름}`으로 쓴다(3.2는 UTF-8 로캘에서 한글 첫 바이트를 이름으로 읽는다). bash 4 기능(`${x^^}`, `declare -A`, `mapfile`, `\|&` …)을 쓰지 않는다. `tests/compat.py`가 둘 다 찾고 `/bin/bash -n`으로 문법을 본다 |
+| 핵심 유틸리티 | POSIX + BSD·GNU 공통 | GNU 전용 옵션(인자 없는 `sed -i`, `date -d`, `cp --parents`, `setsid`, `timeout`)을 도구에서 쓰지 않는다. BSD `wc -l`은 앞에 공백을 붙인다. 시험은 `sedi`·`ago` 도우미로 감싼다 |
+| flock | 있으면 쓴다 | `slot.sh`만 쓴다. 없으면 제한 없이 실행하고 `status.py --stall`이 '슬롯 제한 꺼짐'을 보인다(macOS `brew install flock`). 파이썬 쪽 잠금은 `fcntl`이라 상관없다 |
+| PyYAML | 필수 | macOS 시스템 파이썬에는 없을 수 있다: `python3 -m pip install --user pyyaml` |
+
+**Orca가 저장소를 아는 이름.** Orca는 저장소를 메인 체크아웃 경로(또는 `id:`)로만 찾는다. 키트가 연결된 워크트리(예: 통합 브랜치용 `dev` 워크트리)에 있을 때 `--repo path:<도는 워크트리>`는 repo_not_found다. `kitlib.orca_repo_selector`가 kit.yaml `orca.repo` → `path:<git-common-dir의 부모>` 순으로 고른다. 상태(`state/`, `kit.db`)는 도구가 도는 워크트리에 그대로 쓴다. 메인 체크아웃의 상태와 섞지 않는다.
+
+**메일의 시각·처리 표시.** Orca `inbox --full`은 `created_at`(ISO 8601)·`read`(0·1)를, 짧은 보기는 `handled`를 준다. `kitlib.msg_epoch`·`msg_handled`가 둘 다 읽는다. drive는 처음 돌 때 시작점(`msg_since`)을 지금으로 잡고(`since_all`) 그 전 메일은 종류·처리 표시와 상관없이 지난 일로 본다. 건너뛴 것은 `seen`에 넣지 않아 `--replay`(시작점 0)로 되살릴 수 있다. advance에는 `--since`로 같은 시작점을 넘긴다. 0.16 전 상태에서 올라온 프로젝트의 규칙(처리 표시 없는 옛 status·reply는 안건)은 그대로다.
