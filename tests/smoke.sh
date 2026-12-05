@@ -3032,6 +3032,63 @@ ro=$(ORCA_CLI_COMMAND="$W/fake-orca-reg" FAKE_REG_LOG="$W/reg.log" $KIT bootstra
 check "kit.py bootstrap --step manager: 등록되지 않은 저장소면 orca repo add 뒤 다시 띄운다" bash -c 'test "$1" = 0 && grep -q "Orca에 등록돼 있지 않다" <<<"$0" && test "$(grep -c worker-start "$2")" = 2 && grep -q "^repo add --path" "$2" && grep -q "ctx_ab12cd34" orchestration/kit.yaml' "$ro" "$rrc" "$W/reg.log"
 cp "$W/k57-kit.yaml" orchestration/kit.yaml
 
+# ─── v0.22.0: 독립 채점(grade.py) ───
+cp orchestration/kit.yaml "$W/k58-kit.yaml"; k58_head=$(git rev-parse HEAD)
+mkdir -p docs/05_reports docs/01_requirements docs/06_evidence/X-G
+printf '# 요구\n\n| 번호 | 내용 |\n|---|---|\n| R-1 | 가 |\n| R-2 | 나 |\n| R-3 | 다 |\n| R-4 | 라 |\n' > docs/01_requirements/00_요구.md
+printf '# 충족표\n\n| 번호 | 명칭 | 판정 | 근거 |\n|---|---|---|---|\n| R-1 | 가 | ● | x |\n| R-2 | 나 | ● | x |\n| R-3 | 다 | ◎ | x |\n| R-4 | 라 | ◐ | x |\n' > docs/05_reports/01_요구사항충족표_20261205.md
+echo secret > docs/06_evidence/X-G/report.md
+python3 - <<'PY'
+import yaml
+p = "orchestration/kit.yaml"; d = yaml.safe_load(open(p))
+d["grade"] = {"source": "docs/01_requirements/00_요구.md", "table": "docs/05_reports/01_요구사항충족표_*.md", "ids": ["R-1", "R-2", "R-3", "R-4"], "report": "GRADE.md"}
+yaml.safe_dump(d, open(p, "w"), allow_unicode=True, sort_keys=False)
+PY
+git add -A >/dev/null; git commit -qm "[L0] k58 fixture" >/dev/null
+gp=$(python3 $T/grade.py prepare 2>&1); gb=$(sed -n 's/^가린 사본: \(grade\/[0-9-]*\) .*/\1/p' <<<"$gp")
+check "grade prepare: 자체 판정·증적·세션 지시문을 뺀 부모 없는 사본 브랜치를 만들고 요구 문서는 남긴다" bash -c 'b=$1; test -n "$b" && test "$(git rev-list --count "$b")" = 1 && ! git cat-file -e "$b:orchestration/kit.yaml" 2>/dev/null && ! git cat-file -e "$b:AGENTS.md" 2>/dev/null && ! git cat-file -e "$b:docs/05_reports/01_요구사항충족표_20261205.md" 2>/dev/null && ! git cat-file -e "$b:docs/06_evidence/X-G/report.md" 2>/dev/null && git cat-file -e "$b:docs/01_requirements/00_요구.md" && test "$(git ls-tree -r --name-only "$b" | wc -l)" -gt 1 && git diff --quiet HEAD -- . && test "$(git rev-parse HEAD)" = "$2"' _ "$gb" "$(git rev-parse HEAD)"
+# 채점 구독: 구현에 쓴 구독은 빼고 고른다 · 전부 썼으면 멈춘다(--allow-used로만)
+k58=$(python3 - "$T" <<'PY' 2>&1
+import sys
+sys.path.insert(0, sys.argv[1])
+import grade, kitlib, routing
+repo = kitlib.repo_root(None); cfg = kitlib.load_config(repo)
+_, tasks = kitlib.all_tasks(repo, cfg)
+orig = grade.impl_agents
+used = {"claude": 9, "codex": 7}
+grade.impl_agents = lambda r, t: used
+try:
+    dec, indep, why = grade.pick_grader(repo, cfg, tasks)
+finally:
+    grade.impl_agents = orig
+assert dec and indep and dec["agent"] not in used, (used, why)
+print("PICK-OK", dec["agent"])
+grade.impl_agents = lambda r, t: {a: 5 for a in ("claude", "codex", "antigravity", "grok")}
+try:
+    dec2, indep2, why2 = grade.pick_grader(repo, cfg, tasks)
+finally:
+    grade.impl_agents = orig
+assert dec2 and not indep2 and "독립성 약함" in why2, why2
+print("WEAK-OK")
+# 표 읽기: 기호·낱말, '미충족'·'모의 충족'을 '충족'으로 읽지 않는다, 번호가 아닌 줄은 건너뛴다
+tb = grade.parse_table("| 번호 | 판정 | 근거 |\n|---|---|---|\n| R-1 | **충족** | a |\n| R-2 | 모의 충족 | 충족이라고 적힌 근거 |\n| R-3 | 미충족 | |\n| R-4 | ◐ | |\n| 합계 | 충족 1 | |\n")
+assert {k: v[0] for k, v in tb.items()} == {"R-1": 3, "R-2": 2, "R-3": 0, "R-4": 1}, tb
+print("TABLE-OK")
+PY
+)
+check "grade 단위: 구현에 쓰지 않은 구독을 고르고(전부 썼으면 독립성 약함) · 판정 표를 기호·낱말로 읽는다" bash -c 'for k in PICK-OK WEAK-OK TABLE-OK; do grep -q "$k" <<<"$0" || exit 1; done' "$k58"
+# 이 시험 저장소는 네 구독을 모두 구현에 썼다 → 독립 구독이 없다
+gd0=$(python3 $T/grade.py launch --dry-run 2>&1); gd0rc=$?
+gd=$(python3 $T/grade.py launch --dry-run --allow-used 2>&1); gdrc=$?
+check "grade launch: 구현에 쓰지 않은 구독이 없으면 멈추고(--allow-used로만 '독립성 약함'으로 띄운다), --dry-run은 명세와 명령만 보여 주고 아무것도 만들지 않는다" bash -c 'test "$2" = 1 && grep -q "독립성 약함" <<<"$0" && grep -q -- "--allow-used" <<<"$0" && ! grep -q "worker-start" <<<"$0" && test "$3" = 0 && grep -q "가린 경로" <<<"$1" && grep -q "worker-start.*--base-branch grade/" <<<"$1" && grep -q "독립 채점" <<<"$1" && grep -q "이 세션의 구독은 이 저장소의 구현에도 쓰였다" <<<"$1" && test "$(git branch --list "grade/*" | wc -l)" = 1' "$gd0" "$gd" "$gd0rc" "$gdrc"
+printf '# 독립 채점 보고서\n\n## 판정\n| 번호 | 판정 | 근거 | 빠진 것 |\n|---|---|---|---|\n| R-1 | 충족 | a | |\n| R-2 | 부분 | b | 연결 안 됨 |\n| R-3 | 모의 충족 | c | |\n| R-4 | 충족 | d | |\n' > "$W/GRADE.md"
+gc=$(python3 $T/grade.py compare --report "$W/GRADE.md" 2>&1); gcrc=$?
+check "grade compare: 자체 기호가 채점보다 높은 행이 있으면 종료코드 1로 그 행을 낸다(낮은 행은 알리기만)" bash -c 'test "$1" = 1 && grep -q "\[과대\] R-2: 자체 충족 > 채점 부분" <<<"$0" && grep -q "\[낮음\] R-4: 자체 부분 < 채점 충족" <<<"$0" && ! grep -q "\[과대\] R-[134]" <<<"$0"' "$gc" "$gcrc"
+sed -i 's/| R-2 | 나 | ● |/| R-2 | 나 | ◐ |/' docs/05_reports/01_요구사항충족표_20261205.md
+gc2=$(python3 $T/grade.py compare --report "$W/GRADE.md" 2>&1); gc2rc=$?
+check "grade compare: 과대 행을 채점 판정으로 내리면 통과한다" bash -c 'test "$1" = 0 && grep -q "높은 행 0건" <<<"$0"' "$gc2" "$gc2rc"
+git branch -D "$gb" >/dev/null 2>&1; git reset -q --hard "$k58_head"; cp "$W/k58-kit.yaml" orchestration/kit.yaml
+
 echo
 echo "결과: 통과 $pass · 실패 $fail  (작업 폴더 $W)"
 [ $fail -eq 0 ]

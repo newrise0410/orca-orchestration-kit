@@ -173,6 +173,10 @@ def _run_advance(repo, cfg, wr, flow, max_age, lim, a):
     _, tasks = kitlib.all_tasks(repo, cfg)
     rows = routing.read_dispatch(repo, set(tasks))
     by_did = {r["did"]: r for r in rows}
+    try:   # 독립 채점 워커(grade.py)의 보고는 키트 작업이 아니다
+        grade_did = ((store.kv_get(repo, "grade", {}) or {}).get("last") or {}).get("dispatch") or ""
+    except (OSError, ValueError, AttributeError):
+        grade_did = ""
     try:   # drive.py가 띄운 판단 세션의 보고는 drive가 받는다
         judges = set((store.kv_get(repo, "drive", {}) or {}).get("judges") or [])
     except (OSError, ValueError, AttributeError):
@@ -310,6 +314,11 @@ def _run_advance(repo, cfg, wr, flow, max_age, lim, a):
             mark()
             continue
         if did in judges:
+            mark()
+            continue
+        if did and did == grade_did:
+            note("판단", did, "독립 채점 보고 → python3 orchestration/tools/grade.py compare (자체 충족표와 대조. 과대 행은 고치거나 내린다: "
+                 "procedures/grade.md)", message=mid)
             mark()
             continue
         if not r or not r["kit_id"]:

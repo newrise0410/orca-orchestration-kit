@@ -68,4 +68,6 @@
 - (v0.21.0) 보류(`hold`)를 건 작업에는 `advance.py`가 보완·검토를 자동으로 내지 않고 `launch.sh --retry`도 거절한다. 결정이 나면 `hold`를 지우고 낸다(급하면 `--force`). 사전 시험 명령을 실행하지 못한 경우(rc 126·127)는 이제 `[참고]`만 남기고 검토로 간다.
 - (v0.21.0) 체계 작업은 `layer: L0`에 `branch: sys/<ID>`·`base: main`으로 적으면 병합 관문(`gate.py <ID>`)이 main에 반영한다. 이미 `branch: main`으로 적은 `S-01`은 프로젝트 소유 `tasks.yaml`이라 그대로다 — 투입 전에 `sys/S-01`로 고친다(main은 매니저 체크아웃이라 워커가 쓸 수 없다).
 - (v0.21.0) `models.yaml`에서 `claude-haiku`를 `exclude`로 빼 두었다면 지워도 된다(effort를 붙이지 않는다).
-- 커밋: `[L0] orchestration kit v0.21.0 upgrade`(apply 출력의 경로만)
+- (v0.22.0) 독립 채점을 쓰려면 프로젝트 소유 `kit.yaml`에 `grade:` 절을 손으로 더한다(`source` 원 요구 문서 · `table` 자체 충족표 · `ids` 판정 대상). 절이 없어도 다른 도구는 그대로 돈다. 채점 한 번은 구독 한도를 많이 쓰고, 구현에 쓰지 않은 구독이 있어야 독립 채점이 된다 — 채점에 쓸 구독 하나를 `models.yaml routing.pool`의 구현(`work`) 묶음에서 빼 두는 것을 권한다. 절차: `orchestration/sessions/procedures/grade.md`.
+- (v0.22.0) 명세 템플릿(`worker-spec.md`·`review-spec.md`)에 '원 요구 대조' 항목이 생긴다. 적용 뒤에 내는 작업부터다.
+- 커밋: `[L0] orchestration kit v0.22.0 upgrade`(apply 출력의 경로만)

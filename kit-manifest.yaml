@@ -6,7 +6,7 @@
 #   module: core(항상) / run(실행 격리) / ros2(ROS 2 프로필)  (검토 단계 review는 kit.py가 kit.yaml·docs/README.md에 렌더링)
 #   render: true면 {{...}}를 채운다. keep: 설치 때 남겨 둘 자리표시자(부트스트랩에서 채움)
 #   mode:  실행 권한 등 (기본 644)
-version: 0.21.0
+version: 0.22.0
 
 files:
   # ── 공통 규칙
@@ -22,6 +22,8 @@ files:
   - {src: templates/sessions/judge-spec.md, dst: orchestration/templates/judge-spec.md, kind: managed, module: core, render: true}
   - {src: templates/sessions/procedures/merge-gate.md, dst: orchestration/sessions/procedures/merge-gate.md, kind: managed, module: core, render: true}
   - {src: templates/sessions/procedures/review.md, dst: orchestration/sessions/procedures/review.md, kind: managed, module: core, render: true}
+  - {src: templates/sessions/procedures/grade.md, dst: orchestration/sessions/procedures/grade.md, kind: managed, module: core, render: true}
+  - {src: templates/sessions/grade-spec.md, dst: orchestration/templates/grade-spec.md, kind: managed, module: core, render: true}
   # ── 오케스트레이션
   - {src: templates/orchestration/README.md, dst: orchestration/README.md, kind: managed, module: core, render: true}
   - {src: templates/orchestration/kit.yaml, dst: orchestration/kit.yaml, kind: seed, module: core, render: true}
@@ -60,6 +62,7 @@ files:
   - {src: tools/advance.py, dst: orchestration/tools/advance.py, kind: managed, module: core, mode: "755"}
   - {src: tools/metrics.py, dst: orchestration/tools/metrics.py, kind: managed, module: core, mode: "755"}
   - {src: tools/gate.py, dst: orchestration/tools/gate.py, kind: managed, module: core, mode: "755"}
+  - {src: tools/grade.py, dst: orchestration/tools/grade.py, kind: managed, module: core, mode: "755"}
   - {src: tools/drive.py, dst: orchestration/tools/drive.py, kind: managed, module: core, mode: "755"}
   - {src: tools/worktree_sweep.py, dst: orchestration/tools/worktree_sweep.py, kind: managed, module: core, mode: "755"}
   - {src: tools/bench_scores.yaml, dst: orchestration/tools/bench_scores.yaml, kind: managed, module: core}
