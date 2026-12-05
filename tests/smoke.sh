@@ -3147,6 +3147,14 @@ assert "| 나 | 미충족 | 없음 |" in out and "| 가 | 충족 | t1 |" not in 
 assert "## 보장 항목 대조" not in out and "보장 항목 대조(모두 충족)" in out and "명세 대조(충족 2줄)" in out, out
 assert "전문: `git show req/X-1-RV:docs/06_evidence/X-1-RV/report.md`" in out and len(out) < len(rep) * 0.7, (len(out), len(rep))
 assert advance.trim_report("# 짧은 보고서\n\n## 지적\nx\n") == "# 짧은 보고서\n\n## 지적\nx\n"
+# 지우면 안 되는 것: 머리글에 낱말이 섞인 지적 절 · 코드 블록 안의 '## ' 줄 · 판정을 읽지 못한 줄 · 표 밖의 설명
+keep = ("# r\n\n## H-01 쓰기 범위 위반 (차단)\n근거 A\n\n## 재현\n```bash\n## 실행한 시험\ncurl y\n```\n원인 B\n\n"
+        "## 명세 대조\n| 항목 | 판정 |\n|---|---|\n| 가 | 충족 |\n| 나 | 일부 |\n| 다 | FAIL |\n| 라 | not met |\n\n표 아래 설명 C\n\n"
+        "## 보장 항목 대조\n- 목록으로 적은 대조: 미충족 D\n\n## 실행한 시험\npytest\n")
+o2 = advance.trim_report(keep, "W")
+for s in ("근거 A", "curl y", "원인 B", "| 나 | 일부 |", "| 다 | FAIL |", "| 라 | not met |", "표 아래 설명 C", "미충족 D", "## H-01 쓰기 범위 위반 (차단)"):
+    assert s in o2, (s, o2)
+assert "| 가 | 충족 |" not in o2 and "pytest" not in o2 and o2.count("```") == 2, o2
 print("TRIM-OK")
 ln = status.root_context_lines({"root_context": {"last": 251000, "calls": 300, "total": 1, "over": True, "warn": 200000}})
 assert len(ln) == 1 and ln[0].startswith("매니저 문맥 큼") and "251k" in ln[0] and "bootstrap --step manager" in ln[0], ln
@@ -3157,6 +3165,15 @@ PY
 check "v0.23.0 단위: 보완 지시에는 보고서의 판정·지적·재현과 충족이 아닌 대조 줄만(모르는 절은 남긴다, 전문 위치를 적는다) · 매니저 문맥이 기준을 넘으면 알린다" bash -c 'grep -q TRIM-OK <<<"$0" && grep -q ROOT-OK <<<"$0"' "$k59"
 # merged 작업 자동 보관: 기준만큼 쌓이면 launch가 보관 파일로 옮기고, 옮긴 작업은 여전히 merged 선행 작업으로 읽힌다
 cp orchestration/tasks.yaml "$W/k59-tasks.yaml"; cp orchestration/kit.yaml "$W/k59-kit.yaml"; cp orchestration/tasks.archive.yaml "$W/k59-arch.yaml" 2>/dev/null
+cat > "$W/fake-orca-k59" <<'SH'
+#!/bin/sh
+case "$*" in
+  *task-create*) echo '{"ok":true,"result":{"id":"task_k59"}}' ;;
+  *worker-start*) echo '{"ok":true,"result":{"dispatchId":"ctx_k59a"}}' ;;
+  *) echo '{"ok":true,"result":{"workers":[]}}' ;;
+esac
+SH
+chmod +x "$W/fake-orca-k59"
 python3 - <<'PY'
 import yaml
 p = "orchestration/tasks.yaml"; d = yaml.safe_load(open(p))
@@ -3170,10 +3187,33 @@ p = "orchestration/kit.yaml"; d = yaml.safe_load(open(p))
 d.setdefault("cleanup", {})["auto_archive"] = 3; d["cleanup"]["auto_sweep"] = False
 yaml.safe_dump(d, open(p, "w"), allow_unicode=True, sort_keys=False)
 PY
-k59_merged=$(grep -c "status: merged" orchestration/tasks.yaml)
-ao=$(KIT_NO_SWEEP=1 python3 $T/launch.py --dry-run X-ARN 2>&1); test "$(grep -c "status: merged" orchestration/tasks.yaml)" = "$k59_merged"; k59_dry=$?
-ar=$(KIT_RUN=run_k59 KIT_NO_CLI_UPDATE=1 ORCA_CLI_COMMAND="$W/fake-orca-grade" FAKE_G_LOG="$W/g59.log" python3 $T/launch.py X-ARN 2>&1)
-check "launch: tasks.yaml에 merged 작업이 기준만큼 쌓이면 보관 파일로 옮기고(dry-run·KIT_NO_SWEEP은 옮기지 않는다), 옮긴 작업을 선행으로 둔 작업은 그대로 투입 조건을 통과한다" bash -c 'test "$1" = 0 && grep -q "merged 작업 보관" <<<"$0" && ! grep -q "id: X-AR0" orchestration/tasks.yaml && grep -q "id: X-AR0" orchestration/tasks.archive.yaml && grep -q "id: X-ARN" orchestration/tasks.yaml && ! grep -q "선행 미완료" <<<"$0" && grep -q "명세: orchestration/specs/X-ARN.md" <<<"$0"' "$ar" "$k59_dry"
+k59_sum=$(sha256sum < orchestration/tasks.yaml)
+KIT_RUN=run_k59 python3 $T/launch.py --dry-run X-ARN >/dev/null 2>&1; k59_d1=$(sha256sum < orchestration/tasks.yaml)
+KIT_RUN=run_k59 KIT_NO_SWEEP=1 KIT_NO_CLI_UPDATE=1 ORCA_CLI_COMMAND="$W/fake-orca-k59" python3 $T/launch.py --dry-run X-ARN >/dev/null 2>&1; k59_d2=$(sha256sum < orchestration/tasks.yaml)
+check "launch: --dry-run과 KIT_NO_SWEEP은 merged 작업을 보관하지 않는다" bash -c 'test "$0" = "$1" && test "$0" = "$2"' "$k59_sum" "$k59_d1" "$k59_d2"
+# 투입 대상(X-AR1, --force)은 merged여도 남기고 나머지만 옮긴다 · 보관된 작업을 선행으로 둔 X-ARN은 투입돼 running이 된다
+ar=$(KIT_RUN=run_k59 KIT_NO_CLI_UPDATE=1 ORCA_CLI_COMMAND="$W/fake-orca-k59" python3 $T/launch.py --agent claude --no-route X-ARN 2>&1); arrc=$?
+check "launch: merged 작업이 기준만큼 쌓이면 보관 파일로 옮기고, 보관된 작업을 선행으로 둔 작업은 투입돼 status running이 된다" bash -c 'test "$1" = 0 && grep -q "merged 작업 보관" <<<"$0" && ! grep -q "id: X-AR0" orchestration/tasks.yaml && grep -q "id: X-AR0" orchestration/tasks.archive.yaml && grep -A12 "id: X-ARN" orchestration/tasks.yaml | grep -q "status: running" && grep -q "ctx_k59a" orchestration/state/dispatch.tsv' "$ar" "$arrc"
+ka=$(python3 - "$T" <<'PY' 2>&1
+import subprocess, sys, yaml
+T = sys.argv[1]
+p = "orchestration/tasks.yaml"; d = yaml.safe_load(open(p))
+d["tasks"] = [{"id": "X-K1", "title": "남길 대상", "layer": "L2", "module": "api", "branch": "req/X-K1", "base": "int/api", "deps": [], "write_scope": ["api/k1/"], "acceptance": "x", "status": "merged"},
+              {"id": "X-K2", "title": "옮길 것", "layer": "L2", "module": "api", "branch": "req/X-K2", "base": "int/api", "deps": [], "write_scope": ["api/k2/"], "acceptance": "x", "status": "merged"}]
+yaml.safe_dump(d, open(p, "w"), allow_unicode=True, sort_keys=False)
+r = subprocess.run([sys.executable, f"{T}/archive_tasks.py", "--keep", "X-K1"], capture_output=True, text=True)
+left = [t["id"] for t in yaml.safe_load(open(p))["tasks"]]
+assert r.returncode == 0 and left == ["X-K1"], (r.stdout, r.stderr, left)
+print("KEEP-OK")
+r = subprocess.run([sys.executable, f"{T}/archive_tasks.py"], capture_output=True, text=True)
+doc = yaml.safe_load(open(p))
+assert r.returncode == 0 and doc["tasks"] == [] and "tasks: []" in open(p).read(), (r.stdout, r.stderr, doc)
+v = subprocess.run([sys.executable, f"{T}/validate_dag.py"], capture_output=True, text=True)
+assert "최상위" not in (v.stdout + v.stderr), v.stdout + v.stderr
+print("EMPTY-OK")
+PY
+)
+check "archive_tasks: --keep으로 준 작업은 merged여도 남기고, 전부 옮기면 빈 목록(tasks: [])으로 적어 다음 검증이 읽는다" bash -c 'grep -q KEEP-OK <<<"$0" && grep -q EMPTY-OK <<<"$0"' "$ka"
 cp "$W/k59-tasks.yaml" orchestration/tasks.yaml; cp "$W/k59-kit.yaml" orchestration/kit.yaml
 if [ -f "$W/k59-arch.yaml" ]; then cp "$W/k59-arch.yaml" orchestration/tasks.archive.yaml; else rm -f orchestration/tasks.archive.yaml; fi
 git checkout -q -- orchestration/state 2>/dev/null || true; rm -f orchestration/specs/X-ARN.md
@@ -3189,10 +3229,15 @@ rows = [{"type": "assistant", "timestamp": "2026-12-05T01:00:0%dZ" % i, "message
 f.write_text("\n".join(json.dumps(r) for r in rows) + "\n")
 s = usage.summarize("claude", f)
 assert s["base"] == 60010 and s["calls"] == 4 and s["last"] == 75010 and s["total"] == 60010 + 65010 + 70010 + 75010, s
+# 조회 기간으로 앞 호출이 잘려도 깔린 문맥은 세션의 첫 호출이다
+import calendar, time
+cut = calendar.timegm(time.strptime("2026-12-05T01:00:02", "%Y-%m-%dT%H:%M:%S"))
+s2 = usage.summarize("claude", f, since=cut - 0.5)
+assert s2["calls"] == 2 and s2["base"] == 60010, s2
 print("BASE-OK")
 PY
 )
-check "usage: 세션의 깔린 문맥(첫 호출)을 센다" grep -q BASE-OK <<<"$ub"
+check "usage: 세션의 깔린 문맥(첫 호출)을 센다(조회 기간으로 앞이 잘려도 세션의 첫 호출)" grep -q BASE-OK <<<"$ub"
 
 echo
 echo "결과: 통과 $pass · 실패 $fail  (작업 폴더 $W)"

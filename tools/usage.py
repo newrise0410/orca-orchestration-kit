@@ -119,6 +119,7 @@ def _ts(s):
 def summarize(kind, path, since=0):
     """세션 기록 하나 → {calls, total, last, test, model, first, end}. 문맥 단위는 토큰."""
     calls, model, first, end = {}, "", 0, 0
+    base_id, base = None, 0
     try:
         fh = open(path, encoding="utf-8", errors="ignore")
     except OSError:
@@ -133,11 +134,14 @@ def summarize(kind, path, since=0):
                 if j.get("type") != "assistant":
                     continue
                 t = _ts(j.get("timestamp"))
-                if since and t and t < since:
-                    continue
                 m = j.get("message") or {}
                 mid, us = m.get("id"), m.get("usage") or {}
                 if not mid:
+                    continue
+                if base_id in (None, mid):   # 세션의 첫 호출(조회 기간과 무관): 일을 시작하기 전에 깔린 문맥
+                    base_id = mid
+                    base = max(base, sum(int(us.get(k) or 0) for k in ("cache_read_input_tokens", "cache_creation_input_tokens", "input_tokens")))
+                if since and t and t < since:
                     continue
                 e = calls.setdefault(mid, {"ctx": 0, "test": False})   # 한 API 호출이 여러 줄로 기록된다 — id로 묶는다
                 e["ctx"] = max(e["ctx"], sum(int(us.get(k) or 0) for k in
@@ -156,9 +160,9 @@ def summarize(kind, path, since=0):
                 except ValueError:
                     continue
                 t = _ts(j.get("timestamp"))
-                if since and t and t < since:
-                    continue
                 p = j.get("payload") or {}
+                if since and t and t < since and not (j.get("type") == "event_msg" and p.get("type") == "token_count"):
+                    continue
                 if j.get("type") == "turn_context":
                     model = p.get("model") or model
                 if j.get("type") == "response_item" and p.get("type") in ("function_call", "local_shell_call", "custom_tool_call"):
@@ -167,6 +171,10 @@ def summarize(kind, path, since=0):
                 if j.get("type") == "event_msg" and p.get("type") == "token_count":
                     lu = ((p.get("info") or {}).get("last_token_usage") or {})
                     if not lu:
+                        continue
+                    if base_id is None:
+                        base_id, base = "codex", int(lu.get("input_tokens") or 0)
+                    if since and t and t < since:
                         continue
                     n += 1
                     calls[n] = {"ctx": int(lu.get("input_tokens") or 0),   # codex input_tokens는 캐시 읽기를 포함한다
@@ -178,7 +186,7 @@ def summarize(kind, path, since=0):
     vals = list(calls.values())
     return {"kind": kind, "file": str(path), "calls": len(vals), "total": sum(v["ctx"] for v in vals),
             "last": vals[-1]["ctx"], "test": sum(v["ctx"] for v in vals if v["test"]), "model": model,
-            "first": first, "end": end, "base": vals[0]["ctx"]}   # base: 첫 호출의 문맥(일을 시작하기 전에 깔린 것: 도구·지시문·명세)
+            "first": first, "end": end, "base": base or vals[0]["ctx"]}   # base: 첫 호출의 문맥(일을 시작하기 전에 깔린 것: 도구·지시문·명세)
 
 
 def latest(worktree, since=0):
@@ -312,7 +320,7 @@ def main(argv=None):
             floor = sum(r["base"] * r["calls"] for r in rs)
             tot_ = sum(r["total"] for r in rs)
             print(f"| {kind} | {len(rs)} | {k(statistics.median(base))} · {k(max(base))} | {sum(r['calls'] for r in rs)} | {k(floor)} | {k(tot_)} | "
-                  f"{floor / tot_ * 100:.0f}% |")
+                  + (f"{min(floor / tot_, 1) * 100:.0f}% |" if tot_ else "- |"))
         print("\n깔린 문맥은 에이전트 자체의 지시문·도구 정의에 그 프로필의 플러그인·스킬 목록·MCP 서버 안내문, 저장소의 AGENTS.md, 받은 명세를 더한 것이다.\n"
               "명세는 보통 그중 1할 안팎이다(구현 명세 4~5천 토큰). 줄이려면 작업 세션이 쓰는 프로필에서 안 쓰는 플러그인·MCP 서버를 끈다 — "
               "끈 뒤 이 표를 다시 보면 줄어든 만큼이 보인다.")

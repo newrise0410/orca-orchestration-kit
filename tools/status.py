@@ -303,9 +303,9 @@ def collect(repo, cfg, a):
         # 저장소 루트에서 도는 상시 세션(매니저)의 지금 문맥: 오래 살수록 불어나고, 호출마다 그만큼 다시 읽는다
         try:
             import usage
-            ru = usage.latest(str(repo), since=time.time() - 2 * 86400)
+            ru = usage.latest(str(repo), since=time.time() - 3600)   # 한 시간 안에 움직인 세션 파일만 읽는다(끝난 옛 세션은 읽지도 알리지도 않는다)
             mwarn = float(kitlib.cfg_get(cfg, "status.manager_context_warn_k", 200) or 200) * 1000
-            if ru and time.time() - os.path.getmtime(ru["file"]) < 3600:   # 한 시간 안에 움직인 세션만(끝난 옛 세션은 알리지 않는다)
+            if ru:
                 out["root_context"] = {"last": ru["last"], "calls": ru["calls"], "total": ru["total"], "over": ru["last"] > mwarn, "warn": mwarn}
         except Exception:  # noqa: BLE001
             pass
