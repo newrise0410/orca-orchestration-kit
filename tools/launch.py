@@ -192,6 +192,29 @@ def main(argv=None):
             print(f"워크트리 정리: {len(ok_)}개 ({', '.join(ok_[:6])}{' …' if len(ok_) > 6 else ''}) — 끄려면 kit.yaml cleanup.auto_sweep: false")
         if r_ and any(v == worktree_sweep.CHECK for v, _, _ in r_[0]):
             print(f"워크트리 확인 필요 {sum(1 for v, _, _ in r_[0] if v == worktree_sweep.CHECK)}개 → python3 orchestration/tools/worktree_sweep.py")
+    # ── merged 작업 보관 (kit.yaml cleanup.auto_archive, 기본 15): tasks.yaml에 merged가 이만큼 쌓이면 보관 파일로 옮긴다.
+    # tasks.yaml은 매니저가 읽을 때마다 문맥에 들어간다(모의 실행: 69건 90KB, 대부분 merged). 0이면 끈다
+    try:
+        arch_n = int(kitlib.cfg_get(cfg, "cleanup.auto_archive", 15) or 0)
+    except (TypeError, ValueError):
+        arch_n = 0
+    if arch_n > 0 and not a.dry_run and not os.environ.get("KIT_NO_SWEEP"):
+        merged_n = sum(1 for i in active if str(tasks[i].get("status", "")).lower() == "merged")
+        if merged_n >= arch_n:
+            # 이번에 투입하려는 작업은 merged여도 남긴다(--force·--retry·--review 대상이 보관되면 status 갱신이 tasks.yaml에 닿지 않는다)
+            pa = subprocess.run([sys.executable, str(Path(__file__).resolve().parent / "archive_tasks.py"), "--keep", *[str(x) for x in a.ids]],
+                                capture_output=True, text=True)
+            last_ = (pa.stdout + pa.stderr).strip().splitlines()[-1:] or [""]
+            print(f"merged 작업 보관({merged_n}건 ≥ {arch_n}): {last_[0][:160]} — 끄려면 kit.yaml cleanup.auto_archive: 0")
+            # 옮긴 뒤의(또는 옮기지 못한 뒤의) 파일로 다시 검증하고 읽는다. 어긋난 채로는 투입하지 않는다
+            res = validate_dag.validate(tpath.read_text(encoding="utf-8"), cfg, kitlib.load_archive(repo, cfg))
+            if res["errors"]:
+                print("merged 작업 보관 뒤 tasks.yaml·보관 파일이 어긋났다 — 투입하지 않는다. 고친 뒤 다시:", file=sys.stderr)
+                for e in res["errors"][:8]:
+                    print("  " + e, file=sys.stderr)
+                return 1
+            data, tasks = kitlib.all_tasks(repo, cfg)
+            active = {str(t["id"]) for t in data.get("tasks") or [] if isinstance(t, dict)}
     dup_live = False   # 아직 조회 안 함
     auto_trust = [str(x) for x in (kitlib.cfg_get(cfg, "flow.auto_trust", []) or [])]
 

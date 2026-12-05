@@ -288,14 +288,14 @@ Gas City(v1.5.1), Orkestra, Metaswarm, OpenAI Symphony, Oh My Symphony, Worktree
 
 ---
 
-## 16. 지원 환경 하한 (v0.22.1, 2026-12-05)
+## 16. 지원 환경 하한 (v0.23.1, 2026-12-05)
 
 키트 도구는 실사용 프로젝트의 셸·파이썬에서 돈다. Linux에서만 시험하다 macOS 현장에서 네 군데가 멈췄다(LESSONS L-25). 하한을 이렇게 정한다.
 
 | 항목 | 하한 | 이유 · 확인 |
 |---|---|---|
 | Python | **3.9** (`kitlib.MIN_PYTHON`) | macOS 기본 `/usr/bin/python3`가 3.9다. 3.10+ 문법(`match`, 런타임에 평가되는 `X \| None`)과 3.12 f-string(식 안 역슬래시·같은 따옴표 중첩)을 쓰지 않는다. 비ASCII가 든 줄은 1000바이트를 넘기지 않는다(3.9가 스크립트를 직접 실행할 때 약 1 KiB 경계에 걸린 여러 바이트 글자를 'Non-UTF-8 code'로 거절한다). `tests/compat.py`가 3.9 인터프리터(`KIT_MIN_PYTHON` · `python3.9` · `/usr/bin/python3` · `uv` · `pyenv` 순)로 모든 `.py`를 컴파일하고 긴 줄을 찾는다. 인터프리터를 못 찾으면 컴파일만 건너뛰었다고 알린다. kitlib는 3.9 미만이면 바로 끝낸다 |
-| bash | **3.2** (macOS `/bin/bash`) | 비ASCII 바로 앞의 변수는 `${이름}`으로 쓴다(3.2는 UTF-8 로캘에서 한글 첫 바이트를 이름으로 읽는다). bash 4 기능(`${x^^}`, `declare -A`, `mapfile`, `\|&` …)을 쓰지 않는다. `tests/compat.py`가 둘 다 찾고 `/bin/bash -n`으로 문법을 본다 |
+| bash | **3.2** (macOS `/bin/bash`) | 비ASCII 바로 앞의 변수는 `${이름}`으로 쓴다(3.2는 UTF-8 로캘에서 한글 첫 바이트를 이름으로 읽는다). bash 4 기능(`${x^^}`, `declare -A`, `mapfile`, `\|&` …)을 쓰지 않는다. `$( )` 안 heredoc 본문에 백틱을 두지 않는다(3.2가 짝을 찾다 문법 오류). `tests/compat.py`가 둘 다 찾고 `/bin/bash -n`으로 문법을 본다 |
 | 핵심 유틸리티 | POSIX + BSD·GNU 공통 | GNU 전용 옵션(인자 없는 `sed -i`, `date -d`, `cp --parents`, `setsid`, `timeout`)을 도구에서 쓰지 않는다. BSD `wc -l`은 앞에 공백을 붙인다(문자열로 비교하지 않는다). 시험은 `sedi`·`ago` 도우미로 감싼다. `tests/compat.py`가 셸 파일의 GNU 전용 옵션(`sed -i`·`date -d`·`cp --parents`·`readlink -f`·`stat -c`)을 찾는다 |
 | flock | 있으면 쓴다 | `slot.sh`만 쓴다. 없으면 제한 없이 실행하고 `status.py --stall`이 '슬롯 제한 꺼짐'을 보인다(macOS `brew install flock`). 파이썬 쪽 잠금은 `fcntl`이라 상관없다 |
 | PyYAML | 필수 | macOS 시스템 파이썬에는 없을 수 있다: `python3 -m pip install --user pyyaml` |
