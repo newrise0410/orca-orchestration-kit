@@ -104,6 +104,41 @@ def report_text(repo, cfg, rid, rep_path, workspace):
     return None
 
 
+TRIM_DROP = re.compile(r"검토 범위|핵심 약속|실행한 시험|실행 환경|검토 방법|대상과 브랜치|개정이력|산출물·증적|쓰기 범위")
+TRIM_ROWS = re.compile(r"명세 대조|보장 항목 대조|완료 판정 대조")
+TRIM_OPEN = re.compile(r"미충족|부분|확인 불가|불일치|미해소|실패|차단|✗|×")
+
+
+def trim_report(text, where=""):
+    """검토 보고서에서 보완 워커가 고칠 때 필요한 것만 남긴다: 판정·지적·재현·해소 판정은 그대로,
+    검토 범위·점검표·실행한 시험 목록은 빼고, 명세 대조 표는 충족이 아닌 줄만 남긴다. 모르는 절은 남긴다(빼는 쪽이 아니라 남기는 쪽으로 틀린다).
+    보완 지시에 보고서 전문을 붙이면 작업마다 수 KB씩, 보완 횟수만큼 되풀이해 문맥에 들어간다(모의 실행: 보완 지시 중앙값 23.6KB)."""
+    parts = re.split(r"(?m)^(?=## )", text)
+    kept, dropped = [parts[0]] if parts and not parts[0].startswith("## ") else [], []
+    for sec in (parts[1:] if kept else parts):
+        head = sec.split("\n", 1)[0]
+        if TRIM_DROP.search(head):
+            dropped.append(head[3:].strip())
+            continue
+        if TRIM_ROWS.search(head):
+            lines, body = sec.split("\n"), []
+            rows = [ln for ln in lines if ln.lstrip().startswith("|")]
+            open_rows = [ln for ln in rows[2:] if TRIM_OPEN.search(ln)]
+            if not open_rows:
+                dropped.append(head[3:].strip() + "(모두 충족)")
+                continue
+            for ln in lines:
+                if not ln.lstrip().startswith("|") or ln in rows[:2] or ln in open_rows:
+                    body.append(ln)
+            sec = "\n".join(body) + ("" if body and body[-1] == "" else "\n")
+            dropped.append(head[3:].strip() + f"(충족 {len(rows) - 2 - len(open_rows)}줄)")
+        kept.append(sec)
+    out = "".join(kept).rstrip() + "\n"
+    if dropped:
+        out += f"\n> 보고서에서 뺀 절: {', '.join(dropped)}." + (f" 전문: `{where}`" if where else "") + "\n"
+    return out
+
+
 def run_tool(args, dry):
     if dry:
         return 0, "(dry-run) " + " ".join(args)
@@ -380,6 +415,9 @@ def _run_advance(repo, cfg, wr, flow, max_age, lim, a):
                     else:
                         nf = routing.state_dir(repo) / "advance" / f"{rid}.report.md"
                         sfx = next_suffix(rows, tid, "retry", repo, "retry")
+                        if str(flow("retry_report", "findings")).lower() != "full":
+                            ev_ = p["report"] or str(kitlib.cfg_get(cfg, "paths.evidence", "docs/06_evidence/{id}/report.md")).replace("{id}", rid)
+                            txt = trim_report(txt, f"git show req/{rid}:{ev_}")
                         if not a.dry_run:
                             nf.parent.mkdir(parents=True, exist_ok=True)
                             nf.write_text(txt, encoding="utf-8")

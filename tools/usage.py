@@ -178,7 +178,7 @@ def summarize(kind, path, since=0):
     vals = list(calls.values())
     return {"kind": kind, "file": str(path), "calls": len(vals), "total": sum(v["ctx"] for v in vals),
             "last": vals[-1]["ctx"], "test": sum(v["ctx"] for v in vals if v["test"]), "model": model,
-            "first": first, "end": end}
+            "first": first, "end": end, "base": vals[0]["ctx"]}   # base: 첫 호출의 문맥(일을 시작하기 전에 깔린 것: 도구·지시문·명세)
 
 
 def latest(worktree, since=0):
@@ -278,6 +278,7 @@ def main(argv=None):
     ap.add_argument("--task")
     ap.add_argument("--min-calls", dest="min_calls", type=int, default=1)
     ap.add_argument("--json", action="store_true")
+    ap.add_argument("--baseline", action="store_true", help="세션이 일을 시작하기 전에 깔리는 문맥(첫 호출)과 그것이 합계에서 차지하는 몫")
     ap.add_argument("--repo"), ap.add_argument("--config")
     a = ap.parse_args(argv)
     repo = kitlib.repo_root(a.repo)
@@ -297,6 +298,24 @@ def main(argv=None):
         return 0
     if not rows:
         print(f"세션 기록 없음 (지난 {a.since}, 워크트리 {len(worktrees(repo, cfg))}개)")
+        return 0
+    if a.baseline:
+        # 비용은 호출 수 × 그때의 문맥이다. 깔린 문맥은 모든 호출에 다시 들어가므로 (깔린 문맥 × 호출 수)가 그 세션 합계의 바닥이다.
+        import statistics
+        by = {}
+        for r in rows:
+            by.setdefault(r["kind"], []).append(r)
+        print("| 에이전트 | 세션 | 깔린 문맥(첫 호출) 중앙·최대 | 호출 수 | 깔린 문맥 × 호출 | 합계 | 몫 |")
+        print("|---|---|---|---|---|---|---|")
+        for kind, rs in sorted(by.items()):
+            base = [r["base"] for r in rs]
+            floor = sum(r["base"] * r["calls"] for r in rs)
+            tot_ = sum(r["total"] for r in rs)
+            print(f"| {kind} | {len(rs)} | {k(statistics.median(base))} · {k(max(base))} | {sum(r['calls'] for r in rs)} | {k(floor)} | {k(tot_)} | "
+                  f"{floor / tot_ * 100:.0f}% |")
+        print("\n깔린 문맥은 에이전트 자체의 지시문·도구 정의에 그 프로필의 플러그인·스킬 목록·MCP 서버 안내문, 저장소의 AGENTS.md, 받은 명세를 더한 것이다.\n"
+              "명세는 보통 그중 1할 안팎이다(구현 명세 4~5천 토큰). 줄이려면 작업 세션이 쓰는 프로필에서 안 쓰는 플러그인·MCP 서버를 끈다 — "
+              "끈 뒤 이 표를 다시 보면 줄어든 만큼이 보인다.")
         return 0
     print(f"| 작업 | 세션 | 모델 | API 호출 | 호출당 문맥 | 마지막 문맥 | 합계 | 시험 관련 비중 |")
     print("|---|---|---|---|---|---|---|---|")

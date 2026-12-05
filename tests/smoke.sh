@@ -3132,6 +3132,68 @@ git worktree remove --force "$W/${g1_branch#* }" 2>/dev/null; git branch -D "wk/
 for b in $(git branch --list "grade/*" --format='%(refname:short)'); do git branch -D "$b" >/dev/null 2>&1; done
 git reset -q --hard "$k58_head"; cp "$W/k58-kit.yaml" orchestration/kit.yaml; rm -rf custom orchestration/state/grade.json
 
+# ─── v0.23.0: 문맥 절감(보완 지시의 보고서 줄이기 · merged 작업 자동 보관 · 매니저 문맥 알림 · 깔린 문맥 보기) ───
+k59=$(python3 - "$T" <<'PY' 2>&1
+import sys
+sys.path.insert(0, sys.argv[1])
+import advance, status
+rep = ("# X-1 검토 보고서\n\n## 판정\n차단 · H 1\n\n## 검토 범위\n" + "범위 설명\n" * 30 + "\n## 핵심 약속 점검표\n- [x] a\n- [x] b\n\n"
+       "## 명세 대조\n| 항목 | 판정 | 근거 |\n|---|---|---|\n| 가 | 충족 | t1 |\n| 나 | 미충족 | 없음 |\n| 다 | 충족 | t3 |\n\n"
+       "## 보장 항목 대조\n| 항목 | 판정 |\n|---|---|\n| 라 | 충족 |\n\n## 지적\n### H-01 재현\n```\ncurl x\n```\n\n### 실행한 시험\npytest 통과\n\n## 처음 보는 절\n남긴다\n")
+out = advance.trim_report(rep, "git show req/X-1-RV:docs/06_evidence/X-1-RV/report.md")
+assert "## 판정" in out and "## 지적" in out and "curl x" in out and "## 처음 보는 절" in out, out
+assert "범위 설명" not in out and "## 핵심 약속 점검표" not in out, out
+assert "| 나 | 미충족 | 없음 |" in out and "| 가 | 충족 | t1 |" not in out and "| 항목 | 판정 | 근거 |" in out, out
+assert "## 보장 항목 대조" not in out and "보장 항목 대조(모두 충족)" in out and "명세 대조(충족 2줄)" in out, out
+assert "전문: `git show req/X-1-RV:docs/06_evidence/X-1-RV/report.md`" in out and len(out) < len(rep) * 0.7, (len(out), len(rep))
+assert advance.trim_report("# 짧은 보고서\n\n## 지적\nx\n") == "# 짧은 보고서\n\n## 지적\nx\n"
+print("TRIM-OK")
+ln = status.root_context_lines({"root_context": {"last": 251000, "calls": 300, "total": 1, "over": True, "warn": 200000}})
+assert len(ln) == 1 and ln[0].startswith("매니저 문맥 큼") and "251k" in ln[0] and "bootstrap --step manager" in ln[0], ln
+assert status.root_context_lines({"root_context": {"last": 90000, "calls": 3, "total": 1, "over": False, "warn": 200000}}) == [] and status.root_context_lines({}) == []
+print("ROOT-OK")
+PY
+)
+check "v0.23.0 단위: 보완 지시에는 보고서의 판정·지적·재현과 충족이 아닌 대조 줄만(모르는 절은 남긴다, 전문 위치를 적는다) · 매니저 문맥이 기준을 넘으면 알린다" bash -c 'grep -q TRIM-OK <<<"$0" && grep -q ROOT-OK <<<"$0"' "$k59"
+# merged 작업 자동 보관: 기준만큼 쌓이면 launch가 보관 파일로 옮기고, 옮긴 작업은 여전히 merged 선행 작업으로 읽힌다
+cp orchestration/tasks.yaml "$W/k59-tasks.yaml"; cp orchestration/kit.yaml "$W/k59-kit.yaml"; cp orchestration/tasks.archive.yaml "$W/k59-arch.yaml" 2>/dev/null
+python3 - <<'PY'
+import yaml
+p = "orchestration/tasks.yaml"; d = yaml.safe_load(open(p))
+for i in range(3):
+    d["tasks"].append({"id": f"X-AR{i}", "title": f"보관 시험 {i}", "layer": "L2", "module": "api", "branch": f"req/X-AR{i}", "base": "int/api",
+                       "deps": [], "write_scope": [f"api/ar{i}/"], "acceptance": "x", "status": "merged"})
+d["tasks"].append({"id": "X-ARN", "title": "보관 뒤 투입", "layer": "L2", "module": "api", "branch": "req/X-ARN", "base": "int/api",
+                   "deps": ["X-AR0"], "write_scope": ["api/arn/"], "acceptance": "x", "status": "todo"})
+yaml.safe_dump(d, open(p, "w"), allow_unicode=True, sort_keys=False)
+p = "orchestration/kit.yaml"; d = yaml.safe_load(open(p))
+d.setdefault("cleanup", {})["auto_archive"] = 3; d["cleanup"]["auto_sweep"] = False
+yaml.safe_dump(d, open(p, "w"), allow_unicode=True, sort_keys=False)
+PY
+k59_merged=$(grep -c "status: merged" orchestration/tasks.yaml)
+ao=$(KIT_NO_SWEEP=1 python3 $T/launch.py --dry-run X-ARN 2>&1); test "$(grep -c "status: merged" orchestration/tasks.yaml)" = "$k59_merged"; k59_dry=$?
+ar=$(KIT_RUN=run_k59 KIT_NO_CLI_UPDATE=1 ORCA_CLI_COMMAND="$W/fake-orca-grade" FAKE_G_LOG="$W/g59.log" python3 $T/launch.py X-ARN 2>&1)
+check "launch: tasks.yaml에 merged 작업이 기준만큼 쌓이면 보관 파일로 옮기고(dry-run·KIT_NO_SWEEP은 옮기지 않는다), 옮긴 작업을 선행으로 둔 작업은 그대로 투입 조건을 통과한다" bash -c 'test "$1" = 0 && grep -q "merged 작업 보관" <<<"$0" && ! grep -q "id: X-AR0" orchestration/tasks.yaml && grep -q "id: X-AR0" orchestration/tasks.archive.yaml && grep -q "id: X-ARN" orchestration/tasks.yaml && ! grep -q "선행 미완료" <<<"$0" && grep -q "명세: orchestration/specs/X-ARN.md" <<<"$0"' "$ar" "$k59_dry"
+cp "$W/k59-tasks.yaml" orchestration/tasks.yaml; cp "$W/k59-kit.yaml" orchestration/kit.yaml
+if [ -f "$W/k59-arch.yaml" ]; then cp "$W/k59-arch.yaml" orchestration/tasks.archive.yaml; else rm -f orchestration/tasks.archive.yaml; fi
+git checkout -q -- orchestration/state 2>/dev/null || true; rm -f orchestration/specs/X-ARN.md
+# usage.py --baseline: 세션 기록의 첫 호출 문맥(깔린 문맥)과 그것 × 호출 수가 합계에서 차지하는 몫
+ub=$(python3 - "$T" "$W" <<'PY' 2>&1
+import json, sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1]); W = Path(sys.argv[2])
+import usage
+f = W / "k59-session.jsonl"
+rows = [{"type": "assistant", "timestamp": "2026-12-05T01:00:0%dZ" % i, "message": {"id": "m%d" % i, "model": "claude-sonnet-5-5",
+         "usage": {"input_tokens": 10, "cache_read_input_tokens": 60000 + i * 5000, "cache_creation_input_tokens": 0}, "content": []}} for i in range(4)]
+f.write_text("\n".join(json.dumps(r) for r in rows) + "\n")
+s = usage.summarize("claude", f)
+assert s["base"] == 60010 and s["calls"] == 4 and s["last"] == 75010 and s["total"] == 60010 + 65010 + 70010 + 75010, s
+print("BASE-OK")
+PY
+)
+check "usage: 세션의 깔린 문맥(첫 호출)을 센다" grep -q BASE-OK <<<"$ub"
+
 echo
 echo "결과: 통과 $pass · 실패 $fail  (작업 폴더 $W)"
 [ $fail -eq 0 ]

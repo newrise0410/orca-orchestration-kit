@@ -192,6 +192,21 @@ def main(argv=None):
             print(f"워크트리 정리: {len(ok_)}개 ({', '.join(ok_[:6])}{' …' if len(ok_) > 6 else ''}) — 끄려면 kit.yaml cleanup.auto_sweep: false")
         if r_ and any(v == worktree_sweep.CHECK for v, _, _ in r_[0]):
             print(f"워크트리 확인 필요 {sum(1 for v, _, _ in r_[0] if v == worktree_sweep.CHECK)}개 → python3 orchestration/tools/worktree_sweep.py")
+    # ── merged 작업 보관 (kit.yaml cleanup.auto_archive, 기본 15): tasks.yaml에 merged가 이만큼 쌓이면 보관 파일로 옮긴다.
+    # tasks.yaml은 매니저가 읽을 때마다 문맥에 들어간다(모의 실행: 69건 90KB, 대부분 merged). 0이면 끈다
+    try:
+        arch_n = int(kitlib.cfg_get(cfg, "cleanup.auto_archive", 15) or 0)
+    except (TypeError, ValueError):
+        arch_n = 0
+    if arch_n > 0 and not a.dry_run and not os.environ.get("KIT_NO_SWEEP"):
+        merged_n = sum(1 for i in active if str(tasks[i].get("status", "")).lower() == "merged")
+        if merged_n >= arch_n:
+            pa = subprocess.run([sys.executable, str(Path(__file__).resolve().parent / "archive_tasks.py")], capture_output=True, text=True)
+            last_ = (pa.stdout + pa.stderr).strip().splitlines()[-1:] or [""]
+            print(f"merged 작업 보관({merged_n}건 ≥ {arch_n}): {last_[0][:160]} — 끄려면 kit.yaml cleanup.auto_archive: 0")
+            if pa.returncode == 0:   # 옮긴 뒤의 tasks.yaml로 다시 읽는다
+                data, tasks = kitlib.all_tasks(repo, cfg)
+                active = {str(t["id"]) for t in data.get("tasks") or [] if isinstance(t, dict) and t.get("id") is not None}
     dup_live = False   # 아직 조회 안 함
     auto_trust = [str(x) for x in (kitlib.cfg_get(cfg, "flow.auto_trust", []) or [])]
 
