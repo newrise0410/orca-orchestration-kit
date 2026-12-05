@@ -48,7 +48,7 @@
 | 이번만 모델 바꾸기 | `launch.sh --agent codex --model <id> --effort high <ID>` (작업에 고정: 항목에 `route: <카탈로그 키>`) |
 | status 갱신 | `python3 orchestration/tools/task_status.py <ID> review\|merged` |
 | DAG 검증 | `python3 orchestration/tools/validate_dag.py` — 오류 0이어야 커밋 |
-| 일부러 미루는 작업 | tasks.yaml 항목에 `hold: <사유>` (투입 가능·할당 누락 판정에서 빠진다) |
+| 일부러 미루는 작업 | tasks.yaml 항목에 `hold: <사유>` (투입 가능·할당 누락 판정에서 빠진다. 보류 중에는 `advance.py`가 보완·검토를 자동으로 내지 않고 `launch.sh --retry`도 막힌다 — 결정이 나면 `hold`를 지우고 낸다) |
 | merged 작업 보관 | `python3 orchestration/tools/archive_tasks.py` (웨이브가 끝날 때. tasks.yaml을 작게 유지) |
 | int/common → {{MAIN_BRANCH}} 반영·전파 | `orchestration/tools/sync_main.sh [--all] [--push]` (체크아웃을 바꾸지 않는다. 원격은 `--push`일 때만) |
 | 끝난 워크트리 정리 | `python3 orchestration/tools/worktree_sweep.py` (미리 보기) → `--apply`. launch.sh가 한 시간에 한 번 저절로 한다(kit.yaml `cleanup.auto_sweep`). '확인 필요'는 이유를 보고 처리: 커밋하지 않은 변경·머지 안 된 커밋은 워커에 묻거나 보존, 주인 없는 것은 `--orphans`(메인에 다 들어 있을 때만) |

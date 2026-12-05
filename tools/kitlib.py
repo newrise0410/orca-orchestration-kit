@@ -2,6 +2,7 @@
 
 표준 라이브러리 + PyYAML만 쓴다. 설치 위치는 <저장소>/orchestration/tools/ 이다.
 """
+import hashlib
 import json
 import os
 import re
@@ -217,6 +218,26 @@ def slots_dir(repo):
     return (gd if gd.is_absolute() else Path(repo) / gd).resolve() / "orca-kit" / "slots"
 
 
+def gate_root(repo, cfg=None):
+    """관문 워크트리를 둘 폴더. 저장소의 .git 밖이고(웹 빌드 도구가 .git 아래 경로의 모듈을 내주지 않는다),
+    /tmp가 아니고(공유 할당량), 경로가 짧다(브라우저 시험의 소켓 경로 길이 한도).
+    루트를 정하는 순서: 환경 변수 KIT_GATE_ROOT → kit.yaml flow.gate.worktree_root → ${XDG_CACHE_HOME:-~/.cache}/orca-kit/gate.
+    그 아래 <저장소 이름>-<공용 git 경로 해시>를 돌려준다.
+    git이 아니면 None."""
+    sd = slots_dir(repo)
+    if sd is None:
+        return None
+    gd = sd.parent.parent                                      # 공용 git 디렉터리
+    name = re.sub(r"[^A-Za-z0-9._-]+", "-", (gd.parent.name if gd.name == ".git" else gd.name) or "repo")[:24]
+    sub = f"{name}-{hashlib.sha256(str(gd).encode()).hexdigest()[:8]}"   # 저장소마다 다른 폴더(같은 루트를 여러 저장소가 써도 섞이지 않는다)
+    given = os.environ.get("KIT_GATE_ROOT", "").strip() or str(cfg_get(cfg or {}, "flow.gate.worktree_root", "") or "").strip()
+    if given:
+        g = Path(os.path.expanduser(given))
+        return (g if g.is_absolute() else Path(repo) / g).resolve() / sub
+    base = Path(os.environ.get("XDG_CACHE_HOME", "").strip() or Path.home() / ".cache")
+    return base / "orca-kit" / "gate" / sub
+
+
 def log_event(repo, kind, task="", **fields):
     """전이 이력(append-only): orchestration/state/events.jsonl 한 줄 {ts, kind, task, ...}. 현재 상태만 남는 tasks.yaml을 보완한다
     (되짚기·지표). 쓰기 실패는 무시한다(기록 때문에 운영이 멈추지 않게)."""
@@ -339,12 +360,17 @@ def is_gate(t, cfg):
 
 
 def is_gate_target(t, cfg):
-    """병합 관문(gate.py)이 다루는 작업인가: L1·게이트가 아니고, 통합 브랜치가 아닌 작업 브랜치(req/…)가 있고, base가 통합 브랜치(int/…)다.
-    L0 공통 작업(int/common → main)처럼 관문 대상이 아닌 작업은 status로 직접 닫는다."""
+    """병합 관문(gate.py)이 다루는 작업인가.
+    · 요구사항 작업: L1·게이트가 아니고, 통합 브랜치가 아닌 작업 브랜치(req/…)가 있고, base가 통합 브랜치(int/…)다.
+    · 체계 작업: layer L0이고 작업 브랜치(sys/<ID>)가 main 브랜치로 들어간다. main은 매니저 체크아웃이라 워커가 직접 쓸 수 없다.
+    작업 브랜치가 통합 브랜치·main 그 자체인 작업(L0 공통 int/common, 옛 양식의 branch: main)은 관문 대상이 아니다 —
+    그 브랜치에 바로 커밋되므로 반영을 확인하고 status로 닫는다."""
     ip = str(cfg.get("integration_prefix") or "int/")
+    main_b = str(cfg_get(cfg, "project.main_branch", "main") or "main")
     src, dst = str(t.get("branch") or ""), str(t.get("base") or "")
-    return (str(t.get("layer")) != "L1" and not is_gate(t, cfg)
-            and bool(src) and dst.startswith(ip) and src != dst and not src.startswith(ip))
+    if str(t.get("layer")) == "L1" or is_gate(t, cfg) or not src or src == dst or src == main_b or src.startswith(ip):
+        return False
+    return dst.startswith(ip) or (dst == main_b and str(t.get("layer")) == "L0")
 
 
 def open_deps(t, tasks):

@@ -317,7 +317,7 @@ def w0_tasks(ans, v):
              branch=f"int/{m['key']}", base=main, deps=["G-0"],
              write_scope=[f"{m['key']}/bringup/", f"docs/06_evidence/I-{m['short'].upper()}/"],
              acceptance=f"req/R-{m['short'].upper()}-* 전부 머지, 모듈 종단 스모크 통과", status="todo")
-    task(id="S-01", title="체계 통합 (종단 시나리오)", layer="L0", module="system", reqs=[], branch=main, base=main,
+    task(id="S-01", title="체계 통합 (종단 시나리오)", layer="L0", module="system", reqs=[], branch="sys/S-01", base=main,
          deps=[f"I-{m['short'].upper()}" for m in mods], write_scope=["system/", "docs/06_evidence/S-01/"],
          acceptance=f"int/* → {main} 머지, 모듈 전체 종단 시나리오 통과", status="todo")
     body = yaml.safe_dump({"tasks": T}, allow_unicode=True, sort_keys=False, width=110)
@@ -509,8 +509,17 @@ def cmd_bootstrap(a):
             launch.parent.mkdir(parents=True, exist_ok=True)
             launch.write_text(spec, encoding="utf-8")
         # 기존 워크트리(path:)에는 --name·--display-name 같은 생성 플래그를 주면 Orca가 거부한다
-        out = run_orca(["orchestration", "worker-start", "--spec-file", str(launch), "--task-title", "작업관리 매니저",
-                        "--agent", orca.get("agent") or "claude", "--worktree", f"path:{target}", "--json"], dry)
+        start = ["orchestration", "worker-start", "--spec-file", str(launch), "--task-title", "작업관리 매니저",
+                 "--agent", orca.get("agent") or "claude", "--worktree", f"path:{target}", "--json"]
+        try:
+            out = run_orca(start, dry)
+        except SystemExit as e:
+            # Orca에 등록되지 않은 저장소(새로 만든 프로젝트)면 path: 선택자를 찾지 못한다 → 등록하고 한 번 더
+            if "selector_not_found" not in str(e):
+                raise
+            print("  이 저장소가 Orca에 등록돼 있지 않다 → 등록하고 다시 띄운다")
+            run_orca(["repo", "add", "--path", str(target), "--json"], dry)
+            out = run_orca(start, dry)
         did = (re.findall(r"ctx_[0-9a-f]{6,}", out) or ["<manager_dispatch>"])[0]
         set_kit_yaml(target, "manager_dispatch", did, dry)
         print("  → 턴을 끝내고 매니저의 '매니저 기동' 보고(마스터 Run 메일함)를 기다린 뒤 --step abandon --work-run <보고된 Run>.")

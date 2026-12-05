@@ -111,6 +111,26 @@ def run_tool(args, dry):
     return p.returncode, (p.stdout + p.stderr).strip()
 
 
+def launch_why(repo, tid, out):
+    """투입 실패 출력에서 원인 한 줄을 고르고(failedStage·오류 메시지가 있는 줄, 없으면 마지막 줄), 전체 출력은 파일로 남긴다.
+    마지막 줄만 옮기면 'Orca Task를 취소로 닫았다'만 남아 원인(Orca가 거절한 이유)이 사라진다."""
+    lines = [ln.strip() for ln in (out or "").splitlines() if ln.strip()]
+    if not lines:
+        return "?"
+    # Orca가 낸 JSON 오류 줄을 먼저 본다. launch가 붙이는 안내 줄('…failedStage를 확인하라')은 원인이 아니다
+    key = next((ln for ln in lines if re.search(r"\"failedStage\"|does not support|invalid_argument|\"message\"|\"error\"", ln)), None)
+    why = (key or lines[-1])[:300]
+    try:
+        d = routing.state_dir(repo) / "advance"
+        d.mkdir(parents=True, exist_ok=True)
+        f = d / f"launch-fail-{re.sub(r'[^A-Za-z0-9._-]+', '-', str(tid))}.log"
+        f.write_text(out, encoding="utf-8")
+        why += f" (전체 출력: {f.relative_to(repo)})"
+    except (OSError, ValueError):
+        pass
+    return why
+
+
 def pretest_tried(modes):
     """이 작업의 투입 종류 목록(오래된 것부터, 지금 보고한 투입까지)에서 사전 시험 때문에 낸 보완 수: 마지막 검토 뒤(없으면 처음부터)의 보완.
     검토 바로 뒤의 보완 하나는 그 검토의 지적 때문에 낸 것이라 세지 않는다."""
@@ -195,12 +215,20 @@ def _run_advance(repo, cfg, wr, flow, max_age, lim, a):
         gt = tasks.get(tid) or {}
         if not kitlib.is_gate_target(gt, cfg):
             note("판단", tid, f"{lead} → 병합 관문 대상이 아니다(branch {gt.get('branch') or '?'} → base {gt.get('base') or '?'}): "
-                 f"결과를 확인하고 status merged로 닫는다(요청 파일: {{\"status\": {{\"task\": \"{tid}\", \"value\": \"merged\"}}}})", **ev)
+                 f"이 작업은 그 브랜치에 바로 커밋한다 — 커밋이 {gt.get('base') or '기준 브랜치'}에 들어가 있는지 확인한 뒤 status merged로 닫는다(요청 파일: {{\"status\": {{\"task\": \"{tid}\", \"value\": \"merged\"}}}})", **ev)
             return True
         if not flow("auto_gate", False):
             return False
         pending_gates.append((tid, lead, ev))
         return True
+
+    def held_reason(tid):
+        """지금 tasks.yaml에 적힌 보류 사유(없으면 빈 문자열). 이 실행을 시작한 뒤에 걸린 보류도 본다."""
+        try:
+            cur = kitlib.all_tasks(repo, cfg)[1].get(tid) or {}
+        except Exception:  # noqa: BLE001
+            cur = tasks.get(tid) or {}
+        return str(cur.get("hold") or "").strip()
 
     def pretest_blocks(tid, r, mid, did):
         """검토 전에 시험부터(flow.test_before_review): 통합 브랜치에 합친 상태로 build·test를 돌려, 떨어지면 검토 세션을 쓰지 않고
@@ -227,10 +255,11 @@ def _run_advance(repo, cfg, wr, flow, max_age, lim, a):
         kind = "통합 브랜치와 충돌" if rc == 3 else "사전 시험 실패"
         crc = re.search(r"실패\(rc (\d+)", first)
         if rc == 1 and crc and crc.group(1) in ("126", "127"):
-            # 시험 명령 자체를 실행하지 못했다(명령 없음·실행 권한): 구현 탓이 아니라 환경 문제 → 실적에 실패로 적지 않고 보완도 내지 않는다
-            note("판단", tid, f"사전 시험 명령을 실행하지 못했다(환경 문제, 구현 실패로 적지 않음) → kit.yaml project.build_cmd·test_cmd와 실행 환경을 고친다. "
-                 f"그동안 검토는 내지 않는다: {first}", message=mid, did=did)
-            return True
+            # 시험 명령 자체를 실행하지 못했다(명령 없음·실행 권한): 구현 탓이 아니라 환경 문제 → 실적에 실패로 적지 않고 보완도 내지 않는다.
+            # 검토는 막지 않는다: 빌드 스크립트가 아직 없는 초기 단계(문서·기반 작업)에서 여기에 걸려 검토가 멈춘 일이 있었다.
+            note("참고", tid, f"사전 시험 명령을 실행하지 못했다(환경 문제, 구현 실패로 적지 않음) → 사전 시험 없이 검토로 간다. "
+                 f"kit.yaml project.build_cmd·test_cmd와 실행 환경을 확인한다: {first}", message=mid, did=did)
+            return False
         if rc == 1 and crc and crc.group(1) == "124":
             # 시간 제한: 구현이 멈춘 것인지(무한 대기) 기계가 느린 것인지 여기서는 모른다 → 실적에 적지 않고 보완도 내지 않고 판단으로 올린다
             note("판단", tid, f"사전 시험이 시간 제한에 걸렸다(구현 실패로 적지 않음) → 로그를 보고 구현이 멈춘 것이면 보완, 느린 것이면 시간 제한을 늘린다. "
@@ -244,6 +273,10 @@ def _run_advance(repo, cfg, wr, flow, max_age, lim, a):
         cap = int(flow("pretest_max_retries", 2) or 0)
         if not flow("auto_retry", True) or tried >= cap:
             note("판단", tid, f"구현 통과 보고인데 {kind}(보완 {tried}회 뒤에도) → 원인을 보고 보완·범위 조정·hold: {first}", message=mid, did=did)
+            return True
+        held = held_reason(tid)
+        if held:
+            note("판단", tid, f"구현 통과 보고인데 {kind} → 보류 중(hold: {held})이라 보완을 내지 않았다. 보류를 풀 때 원인을 보고 보완한다: {first}", message=mid, did=did)
             return True
         sfx = next_suffix(rows, tid, "retry", repo, "retry")
         nf = routing.state_dir(repo) / "advance" / f"{tid}.pretest-{sfx}.md"
@@ -261,7 +294,7 @@ def _run_advance(repo, cfg, wr, flow, max_age, lim, a):
             note("자동", tid, f"구현 통과 보고 → {kind} → 검토 없이 보완 투입 --suffix {sfx}: {first}", message=mid, did=did, suffix=sfx, pretest="fail")
         else:
             note("판단", tid, f"{kind}인데 보완 투입도 실패 → failedStage 확인 뒤 tools/launch.sh --retry {nf.relative_to(repo)} --suffix {sfx} {tid}: "
-                 f"{o2.splitlines()[-1] if o2 else '?'}", message=mid, did=did)
+                 f"{launch_why(repo, tid, o2)}", message=mid, did=did)
         return True
 
     for m in sorted(msgs, key=lambda x: str(x.get("createdAt") or x.get("id"))):
@@ -322,6 +355,9 @@ def _run_advance(repo, cfg, wr, flow, max_age, lim, a):
                             store.update_task(repo, cfg, tid, {"hold": reason})
                     note("판단", tid, f"{reason} → hold로 묶었다. 보완을 또 내지 말고 범위 선택지(축소·기본 차단·범위 밖)를 마스터에 올린다(procedures/review.md 3)",
                          message=mid, did=did, category=flag[3])
+                elif held_reason(tid):
+                    note("판단", tid, f"검토 차단(계열 {', '.join(cats) or '?'}) → 보류 중(hold: {held_reason(tid)})이라 보완을 내지 않았다. "
+                         f"결정이 나면 보류를 풀고 launch --retry로 낸다", message=mid, did=did)
                 elif not cats:
                     note("판단", tid, "검토 차단인데 '계열:'이 없다 → 계열을 정해 models.py feedback --category로 고치고 보완을 낸다", message=mid, did=did)
                 elif not flow("auto_retry", True):
@@ -346,7 +382,7 @@ def _run_advance(repo, cfg, wr, flow, max_age, lim, a):
                                  message=mid, did=did, category=cats[0], suffix=sfx)
                         else:
                             note("판단", tid, f"보완 투입 실패(실적 major는 기록됨, status review 그대로) → failedStage 확인 뒤 "
-                                 f"tools/launch.sh --retry {nf.relative_to(repo)} --suffix {sfx} {tid}: {o.splitlines()[-1] if o else '?'}", message=mid, did=did)
+                                 f"tools/launch.sh --retry {nf.relative_to(repo)} --suffix {sfx} {tid}: {launch_why(repo, tid, o)}", message=mid, did=did)
             else:
                 note("판단", tid, "검토 보고에 '판정: 통과|차단'이 없다 → 보고서를 직접 본다", message=mid, did=did)
             mark()
@@ -360,8 +396,12 @@ def _run_advance(repo, cfg, wr, flow, max_age, lim, a):
             if t.get("review") is False or not flow("auto_review", True):
                 if not gate(tid, "구현 통과(검토 없는 작업)", message=mid, did=did):
                     note("판단", tid, f"구현 통과 → 검토 없이 가는 작업(review: false 또는 flow.auto_review 꺼짐): 병합 관문(tools/gate.py {tid})", message=mid, did=did)
+            elif held_reason(tid):
+                note("판단", tid, f"구현 통과 → 보류 중(hold: {held_reason(tid)})이라 검토를 내지 않았다. 보류를 풀고 tools/launch.sh --review {tid}", message=mid, did=did)
             elif pretest_blocks(tid, r, mid, did):
                 pass   # 사전 시험이 떨어졌다: 검토를 내지 않는다(보완 투입 또는 [판단]은 pretest_blocks가 했다)
+            elif held_reason(tid):   # 사전 시험이 도는 동안 걸린 보류
+                note("판단", tid, f"구현 통과·사전 시험 뒤 보류가 걸렸다(hold: {held_reason(tid)}) → 검토를 내지 않았다. 보류를 풀고 tools/launch.sh --review {tid}", message=mid, did=did)
             else:
                 prior = sum(1 for x in rows if x["kit_id"] == tid and x["mode"] == "review")
                 args = [str(T / "launch.sh"), "--review"] + (["--suffix", next_suffix(rows, tid, "review", repo, "review")] if prior else []) + [tid]
@@ -373,7 +413,7 @@ def _run_advance(repo, cfg, wr, flow, max_age, lim, a):
                 if not a.dry_run and (rc == 0 or fresh):
                     with kitlib.locked(repo):
                         store.set_status(repo, cfg, tid, "review")
-                why = o.splitlines()[-1] if o else "?"
+                why = (o.splitlines()[-1] if o else "?") if rc == 0 else launch_why(repo, tid, o)
                 if rc == 0:
                     note("자동", tid, f"구현 통과 → status review · 검토 투입" + (f" {prior + 1}회차" if prior else ""), message=mid, did=did)
                 elif fresh:

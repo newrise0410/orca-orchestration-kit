@@ -119,7 +119,7 @@ def pending(repo, cfg):
     waits = quota_switch.read_waits(repo)
     due = [(d, waits[d]) for d in quota_switch.due_waits(waits, stalls)]
     waiting = {q["dispatch"] for q in stalls if q["dispatch"] in waits}
-    filt = [dict(w, windows=[("필터 중단", 100.0, None)]) for w in s.get("turn_stops") or []]
+    filt = [dict(w, windows=[("한도 문구" if w.get("kind") == "quota_screen" else "필터 중단", 100.0, None)]) for w in s.get("turn_stops") or []]
     filt += [dict(w, evidence="오류 중단: errored, 차단 문구 없음 — 확인 필요", windows=[]) for w in s.get("error_stops") or []]
     return [q for q in stalls if q["dispatch"] not in waiting] + filt, due, wake_lines(s, cfg), s
 
@@ -168,7 +168,7 @@ def cmd_precheck(repo, cfg, a):
     remind = float(a.remind or REMIND_MIN) * 60
     if st.get("last_sig") == sig and time.time() - float(st.get("last_sent", 0)) < remind:
         return 1
-    parts = [f"{q.get('kit_id') or q.get('title') or '?'} " + (f"필터 중단(\"{q.get('evidence', '')[:60]}\")" if q.get("evidence")
+    parts = [f"{q.get('kit_id') or q.get('title') or '?'} " + (f"{'한도 문구' if q.get('kind') == 'quota_screen' else '필터 중단'}(\"{q.get('evidence', '')[:60]}\")" if q.get("evidence")
              else ", ".join(f"{lab} {u:.0f}%" for lab, u, _ in q["windows"])) for q in stalls]
     parts += [f"{w.get('kit_id') or '?'} 한도 풀림({routing._hm(w['resets'])})" for _, w in due]
     body = "예약 점검(quota_watch): "
