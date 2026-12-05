@@ -221,19 +221,21 @@ def slots_dir(repo):
 def gate_root(repo, cfg=None):
     """관문 워크트리를 둘 폴더. 저장소의 .git 밖이고(웹 빌드 도구가 .git 아래 경로의 모듈을 내주지 않는다),
     /tmp가 아니고(공유 할당량), 경로가 짧다(브라우저 시험의 소켓 경로 길이 한도).
-    정하는 순서: 환경 변수 KIT_GATE_ROOT → kit.yaml flow.gate.worktree_root → ${XDG_CACHE_HOME:-~/.cache}/orca-kit/gate/<저장소 이름>-<공용 git 경로 해시>.
+    루트를 정하는 순서: 환경 변수 KIT_GATE_ROOT → kit.yaml flow.gate.worktree_root → ${XDG_CACHE_HOME:-~/.cache}/orca-kit/gate.
+    그 아래 <저장소 이름>-<공용 git 경로 해시>를 돌려준다.
     git이 아니면 None."""
     sd = slots_dir(repo)
     if sd is None:
         return None
+    gd = sd.parent.parent                                      # 공용 git 디렉터리
+    name = re.sub(r"[^A-Za-z0-9._-]+", "-", (gd.parent.name if gd.name == ".git" else gd.name) or "repo")[:24]
+    sub = f"{name}-{hashlib.sha256(str(gd).encode()).hexdigest()[:8]}"   # 저장소마다 다른 폴더(같은 루트를 여러 저장소가 써도 섞이지 않는다)
     given = os.environ.get("KIT_GATE_ROOT", "").strip() or str(cfg_get(cfg or {}, "flow.gate.worktree_root", "") or "").strip()
     if given:
         g = Path(os.path.expanduser(given))
-        return (g if g.is_absolute() else Path(repo) / g).resolve()
-    gd = sd.parent.parent                                      # 공용 git 디렉터리
-    name = re.sub(r"[^A-Za-z0-9._-]+", "-", (gd.parent.name if gd.name == ".git" else gd.name) or "repo")[:24]
+        return (g if g.is_absolute() else Path(repo) / g).resolve() / sub
     base = Path(os.environ.get("XDG_CACHE_HOME", "").strip() or Path.home() / ".cache")
-    return base / "orca-kit" / "gate" / f"{name}-{hashlib.sha256(str(gd).encode()).hexdigest()[:8]}"
+    return base / "orca-kit" / "gate" / sub
 
 
 def log_event(repo, kind, task="", **fields):

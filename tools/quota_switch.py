@@ -188,9 +188,11 @@ def decide(repo, cfg, tasks, catalog, pol, q, quota, live):
         impl = {r["agent"] for r in rows_}
         impl_keys = {routing.key_of_row(r, catalog["models"]) for r in rows_} - {None}
     ex_keys = ({q["key"]} if filt and q.get("key") else set())
-    ex_agents = impl | ({q["agent"]} if screen and q.get("agent") else set())   # 한도가 찬 구독으로 다시 넘기지 않는다
+    ex_agents = impl
     if review and str(xr).lower() == "model":   # 대체: 같은 구독이라도 구현한 모델만 아니면 검토할 수 있다
         ex_agents, ex_keys = set(), ex_keys | impl_keys
+    if screen and q.get("agent"):
+        ex_agents = set(ex_agents) | {q["agent"]}   # 한도가 찬 구독으로 다시 넘기지 않는다(검토 독립성 판정과 무관하게)
     dec = routing.route(repo, cfg, tid, tasks, "review" if review else "handoff", live_dids=live, catalog=catalog, pol=pol, quota=quota,
                         need_minutes=need, exclude_agents=ex_agents, exclude_keys=ex_keys or None)
     if not dec.get("key"):

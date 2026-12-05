@@ -168,7 +168,7 @@ def cmd_precheck(repo, cfg, a):
     remind = float(a.remind or REMIND_MIN) * 60
     if st.get("last_sig") == sig and time.time() - float(st.get("last_sent", 0)) < remind:
         return 1
-    parts = [f"{q.get('kit_id') or q.get('title') or '?'} " + (f"필터 중단(\"{q.get('evidence', '')[:60]}\")" if q.get("evidence")
+    parts = [f"{q.get('kit_id') or q.get('title') or '?'} " + (f"{'한도 문구' if q.get('kind') == 'quota_screen' else '필터 중단'}(\"{q.get('evidence', '')[:60]}\")" if q.get("evidence")
              else ", ".join(f"{lab} {u:.0f}%" for lab, u, _ in q["windows"])) for q in stalls]
     parts += [f"{w.get('kit_id') or '?'} 한도 풀림({routing._hm(w['resets'])})" for _, w in due]
     body = "예약 점검(quota_watch): "

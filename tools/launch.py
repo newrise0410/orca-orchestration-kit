@@ -352,7 +352,7 @@ def main(argv=None):
             prior = sum(1 for r in routing.read_dispatch(repo, set(tasks)) if r["kit_id"] == tid and r["mode"] == "review")
             if prior:
                 rm_ = catalog["models"].get(rkey) or {}
-                allowed = [e for e in (rm_["efforts"] if "efforts" in rm_ else routing.EFFORTS) if e in routing.EFFORTS]
+                allowed = [e for e in ((rm_.get("efforts") or []) if "efforts" in rm_ else routing.EFFORTS) if e in routing.EFFORTS]
                 lower = [e for e in allowed if routing.EFFORTS.index(e) <= routing.EFFORTS.index(effort) - step]
                 if lower:
                     print(f"  검토 {prior + 1}회차: 좁은 확인이라 effort {effort} → {lower[-1]} (kit.yaml review.recheck_effort_step)")

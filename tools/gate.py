@@ -269,7 +269,8 @@ def baseline_fails(repo, wt, d, stages, limit, logdir, common):
     결과는 (커밋, 단계 이름·명령, 시간 제한)별로 <공용 git>/orca-kit/gate/baseline.json에 남겨, 깨진 통합 브랜치 위의 워커마다 전체 시험을
     다시 돌리지 않는다. 실패 로그는 그 결과와 함께 baseline-<키>.log로 남긴다(작업별 로그는 다음 실행이 덮어쓴다).
     시간 제한(124)·명령 실행 불가(126·127)는 '원래 깨져 있다'의 근거로 쓰지 않는다(모름 → None, 저장하지 않음)."""
-    key = hashlib.sha256(json.dumps([d, [(n, c) for n, c, _ in stages], limit]).encode()).hexdigest()
+    # 키에 돌린 자리도 넣는다: 워크트리 자리가 결과를 바꾼 일이 있다(.git 아래에서는 web 시험이 항상 떨어졌다) — 자리가 바뀌면 다시 잰다
+    key = hashlib.sha256(json.dumps([d, [(n, c) for n, c, _ in stages], limit, str(wt)]).encode()).hexdigest()
     cache = common / "gate" / "baseline.json"
     try:
         seen = json.loads(cache.read_text(encoding="utf-8"))
@@ -500,9 +501,17 @@ def run_one(repo, cfg, tasks, tid, a):
             return stop(4, f"{dst}가 관문 도중 움직였다({d[:9]} → {now_tip[:9]}). 다시 돌린다")
         w = wt_of(repo, dst)
         if w:
-            if git(w, "status", "--porcelain", "--untracked-files=no"):
-                return stop(4, f"{dst}가 체크아웃된 {w}에 커밋 안 된 변경이 있다(관문 커밋 {new[:9]}은 반영하지 않았다)")
-            git(w, "merge", "-q", "--ff-only", new)
+            # 체크아웃에 커밋 안 된 변경이 있어도, 관문이 바꾼 파일과 겹치지 않으면 빨리 감기로 반영한다.
+            # main이 매니저 체크아웃이면 도구가 쓰는 상태 파일(tasks.yaml·실적 기록)이 늘 바뀌어 있다 — 전부 막으면 체계 작업 관문이 돌 수 없다
+            dirty = {ln[3:].split(" -> ")[-1].strip('"') for ln in git(w, "status", "--porcelain", "--untracked-files=no").splitlines() if len(ln) > 3}
+            touched = set(git(repo, "diff", "--name-only", d, new).split())
+            clash = sorted(dirty & touched)
+            if clash:
+                return stop(4, f"{dst}가 체크아웃된 {w}에 관문이 바꾼 파일의 커밋 안 된 변경이 있다: {', '.join(clash[:5])} "
+                               f"(관문 커밋 {new[:9]}은 반영하지 않았다)")
+            m2 = git(w, "merge", "-q", "--ff-only", new, check=False)
+            if m2.returncode != 0:
+                return stop(4, f"{dst}({w})에 빨리 감기로 반영하지 못했다: {(m2.stderr or m2.stdout).strip()[:200]} (관문 커밋 {new[:9]})")
         else:
             git(repo, "update-ref", f"refs/heads/{dst}", new, git(repo, "rev-parse", "-q", "--verify", f"refs/heads/{dst}", check=False).stdout.strip() or "")
         pushed = ""

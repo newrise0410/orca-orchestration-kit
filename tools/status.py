@@ -396,6 +396,12 @@ def last_output(body):
 QUOTA_SCREEN_RX = re.compile(r"quota (?:reached|exceeded)|usage limit|rate limit|hit your (?:usage )?limit|resets in \d|limit will reset", re.I)
 
 
+# 화면 문구만으로 '한도 정지'로 넘길 때 쓰는 좁은 꼴: 구독 CLI의 한도 안내 문장. 시험 출력·오류 문장 속의 'rate limit' 같은 낱말은 받지 않는다
+QUOTA_STOP_RX = re.compile(r"quota (?:reached|exceeded)|hit your (?:usage )?limit|usage limit (?:reached|exceeded)|"
+                           r"limit (?:reached|exceeded)[^\n]{0,60}resets? (?:in|at)|resets in \d+ ?[hmd]|limit will reset", re.I)
+QUOTA_NOISE_RX = re.compile(r"Error:|Exception|Traceback|assert|FAILED|must |should ", re.I)
+
+
 def errored(m):
     """errored escalation인가: payload stopReason(--full일 때만 온다) · 제목('Worker stopped on an error') · 본문('ended its turn on an error')."""
     pl = kitlib.msg_payload(m)
@@ -440,8 +446,11 @@ def turn_stops(repo, o, rows, skip, tasks=None):
             # 여기서 버리면 '한도 정지'에도 '오류 중단'에도 안 나와 아무도 넘기지 않는다 → 화면 문구를 근거로 한도 정지로 넘긴다.
             if did in skip:
                 continue   # 사용량 조회로 이미 잡혔다 — 한도 정지·quota_switch가 맡는다
-            line = next((ln.strip() for ln in lo.splitlines() if QUOTA_SCREEN_RX.search(ln)), qm.group(0))
-            found[did] = dict(info(did), kind="quota_screen", evidence=line[:160], source="메일 Last output", message=m.get("id"))
+            line = next((ln.strip() for ln in lo.splitlines() if QUOTA_STOP_RX.search(ln) and not QUOTA_NOISE_RX.search(ln)), "")
+            if line:
+                found[did] = dict(info(did), kind="quota_screen", evidence=line[:160], source="메일 Last output", message=m.get("id"))
+            else:   # 한도 낱말은 있지만 CLI의 한도 안내 문장은 아니다(시험 출력 등) → 사람이 본다
+                errs[did] = dict(info(did), message=m.get("id"), handled=m.get("handled"))
             continue
         if ev:
             found[did] = dict(info(did), kind="filter", evidence=ev, source="메일 Last output", message=m.get("id"))

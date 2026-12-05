@@ -2918,9 +2918,10 @@ root = kitlib.gate_root(repo, cfg)
 assert gd not in root.parents and root != gd, root
 assert str(root).startswith(os.environ["XDG_CACHE_HOME"]), root
 os.environ["KIT_GATE_ROOT"] = str(W / "gate-env")
-assert kitlib.gate_root(repo, cfg) == (W / "gate-env").resolve()
+ge = kitlib.gate_root(repo, cfg)
+assert ge.parent == (W / "gate-env").resolve() and ge.name == root.name, ge   # 같은 루트를 줘도 저장소마다 다른 폴더
 del os.environ["KIT_GATE_ROOT"]
-assert kitlib.gate_root(repo, {"flow": {"gate": {"worktree_root": str(W / "gate-cfg")}}}) == (W / "gate-cfg").resolve()
+assert kitlib.gate_root(repo, {"flow": {"gate": {"worktree_root": str(W / "gate-cfg")}}}).parent == (W / "gate-cfg").resolve()
 print("ROOT-OK")
 
 # (2) 관문 대상: 체계 작업(L0, sys/<ID> → main)은 관문으로. 통합 브랜치·main에서 직접 하는 작업과 req → main은 아니다
@@ -2948,12 +2949,25 @@ o = {"workers": [], "by_dispatch": {}, "escalations": [
     esc("ctx_q1", "x\nLast output:\n⚠ Individual quota reached. Resets in 103h 5m"),
     esc("ctx_q2", "x\nLast output:\nYou've hit your usage limit"),
     esc("ctx_q3", "x\nLast output:\nTraceback: boom"),
-    esc("ctx_q4", "x\nLast output:\nTraceback: boom")]}
-tasks = {"A-1": {"status": "review"}, "A-2": {"status": "review"}, "A-3": {"status": "running"}, "A-4": {"status": "merged"}}
+    esc("ctx_q4", "x\nLast output:\nTraceback: boom"),
+    esc("ctx_q5", "x\nLast output:\nAssertionError: rate limit must return 429")]}
+rows["ctx_q5"] = dict(rows["ctx_q3"], did="ctx_q5", kit_id="A-5", title="A-5")
+tasks = {"A-1": {"status": "review"}, "A-2": {"status": "review"}, "A-3": {"status": "running"}, "A-4": {"status": "merged"}, "A-5": {"status": "running"}}
 found, errs = status.turn_stops(repo, o, rows, {"ctx_q2"}, tasks)
 assert [(x["dispatch"], x["kind"]) for x in found] == [("ctx_q1", "quota_screen")], found
 assert "Individual quota reached" in found[0]["evidence"]
-assert [x["dispatch"] for x in errs] == ["ctx_q3"], errs
+assert [x["dispatch"] for x in errs] == ["ctx_q3", "ctx_q5"], errs   # 시험 출력 속 'rate limit'은 한도 정지가 아니다 → 오류 중단으로 사람이 본다
+# 검토 독립성이 model 단위여도 한도가 찬 구독은 후보에서 빠진다
+seen = {}
+orig = routing.route
+routing.route = lambda *a, **k: (seen.update(k), {"key": ""})[1]
+try:
+    pol2 = {"routing": {"cross_review": "model"}}
+    quota_switch.decide(repo, cfg, {"A-1": {"id": "A-1"}}, {"models": {}, "agents": {}}, pol2,
+                        {"kit_id": "A-1", "kind": "quota_screen", "agent": "antigravity", "key": "", "mode": "review", "resets": None, "windows": [], "evidence": "quota reached"}, {}, set())
+finally:
+    routing.route = orig
+assert "antigravity" in (seen.get("exclude_agents") or set()), seen
 assert quota_switch.screen_minutes("Resets in 2h22m") == 142 and quota_switch.screen_minutes("resets in 103 hours") == 6180
 assert quota_switch.screen_minutes("Resets in 45 min") == 45 and quota_switch.screen_minutes("no time here") == 120
 print("QUOTA-OK")
@@ -2977,6 +2991,24 @@ check "launch --retry: 보류(hold) 중인 작업에는 보완을 내지 않는�
 cp "$W/k57-tasks.yaml" orchestration/tasks.yaml; rm -f orchestration/state/advance/k57.md
 eo=$(KIT_REVIEW_AGENT=claude KIT_REVIEW_MODEL=haiku KIT_REVIEW_EFFORT=high python3 $T/launch.py --dry-run --review --force X-DOC 2>&1)
 check "launch: 고른 모델이 받지 않는 effort는 뺀다(review.effort가 라우팅·지정 모델과 안 맞는 경우)" bash -c 'grep -q "claude-haiku는 effort를 받지 않는다" <<<"$0" && grep -q "worker-start.*--model haiku" <<<"$0" && ! grep -q "worker-start.*--effort" <<<"$0"' "$eo"
+# 체계 작업(L0, sys/<ID> → main) 관문: main 체크아웃에 도구가 쓴 상태 파일 변경이 남아 있어도 겹치지 않으면 반영한다
+cp orchestration/tasks.yaml "$W/k57-tasks2.yaml"; cp orchestration/kit.yaml "$W/k57-kit2.yaml"; k57_main=$(git rev-parse main); k57_cur=$(git branch --show-current)
+git branch -f sys/X-SYS main >/dev/null; git worktree add -q "$W/wt-x-sys" sys/X-SYS
+mkdir -p "$W/wt-x-sys/system"; echo ok > "$W/wt-x-sys/system/e2e.txt"; git -C "$W/wt-x-sys" add -A; git -C "$W/wt-x-sys" commit -qm "[S] X-SYS 종단"
+git worktree remove --force "$W/wt-x-sys"
+python3 - <<'PY'
+import yaml
+p = "orchestration/tasks.yaml"; d = yaml.safe_load(open(p))
+d["tasks"].append({"id": "X-SYS", "title": "체계 통합 시험", "layer": "L0", "module": "system", "branch": "sys/X-SYS", "base": "main",
+                   "deps": [], "write_scope": ["system/"], "acceptance": "종단", "status": "review", "review": False})
+yaml.safe_dump(d, open(p, "w"), allow_unicode=True, sort_keys=False)
+p = "orchestration/kit.yaml"; d = yaml.safe_load(open(p))
+d["project"]["build_cmd"] = "true"; d["project"]["test_cmd"] = "test -f system/e2e.txt"; d.setdefault("flow", {}).setdefault("gate", {})["smoke_cmd"] = ""
+yaml.safe_dump(d, open(p, "w"), allow_unicode=True, sort_keys=False)
+PY
+so=$(python3 $T/gate.py --no-push X-SYS 2>&1); src=$?
+check "gate: 체계 작업(sys/<ID> → main)을 병합하고, main 체크아웃의 겹치지 않는 미커밋 변경(tasks.yaml)은 막지 않는다" bash -c 'test "$1" = 0 && test "$2" = main && git merge-base --is-ancestor sys/X-SYS main && test -f system/e2e.txt && grep -A12 "id: X-SYS" orchestration/tasks.yaml | grep -q "status: merged"' "$so" "$src" "$k57_cur"
+git reset -q --hard "$k57_main" 2>/dev/null; cp "$W/k57-tasks2.yaml" orchestration/tasks.yaml; cp "$W/k57-kit2.yaml" orchestration/kit.yaml; git branch -D sys/X-SYS >/dev/null 2>&1
 # kit.py bootstrap --step manager: Orca에 등록되지 않은 저장소면 등록하고 한 번 더 띄운다
 cat > "$W/fake-orca-reg" <<'SH'
 #!/bin/sh

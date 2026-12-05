@@ -400,6 +400,8 @@ def _run_advance(repo, cfg, wr, flow, max_age, lim, a):
                 note("판단", tid, f"구현 통과 → 보류 중(hold: {held_reason(tid)})이라 검토를 내지 않았다. 보류를 풀고 tools/launch.sh --review {tid}", message=mid, did=did)
             elif pretest_blocks(tid, r, mid, did):
                 pass   # 사전 시험이 떨어졌다: 검토를 내지 않는다(보완 투입 또는 [판단]은 pretest_blocks가 했다)
+            elif held_reason(tid):   # 사전 시험이 도는 동안 걸린 보류
+                note("판단", tid, f"구현 통과·사전 시험 뒤 보류가 걸렸다(hold: {held_reason(tid)}) → 검토를 내지 않았다. 보류를 풀고 tools/launch.sh --review {tid}", message=mid, did=did)
             else:
                 prior = sum(1 for x in rows if x["kit_id"] == tid and x["mode"] == "review")
                 args = [str(T / "launch.sh"), "--review"] + (["--suffix", next_suffix(rows, tid, "review", repo, "review")] if prior else []) + [tid]
