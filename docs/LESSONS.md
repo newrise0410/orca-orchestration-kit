@@ -161,9 +161,15 @@ v0.1의 교훈 요약은 [`README.md`](../README.md) 4장, 일반화 판단과 �
 - **규칙:** (1) 다음 단계가 보고 내용만으로 정해지는 전이는 도구가 한다. 매니저는 도구가 남긴 판단 거리만 처리한다. (2) 도구가 읽을 수 있게 보고 첫 줄을 고정한다. 형식이 없으면 추측하지 않고 판단으로 넘긴다. (3) 전이는 현재 상태만이 아니라 이력으로 남긴다. (4) 같은 전이가 두 번 일어나지 않게(처리한 메일, 기대한 상태, 뒤따른 투입) 막는다.
 - **반영 위치:** `tools/advance.py`(kit.yaml `flow.*`), worker-spec·review-spec '종료'의 첫 줄 꼴, `task_status.set_field`(hold), `kitlib.log_event` → `state/events.jsonl`(launch·task_status·models feedback·quota_switch·advance), MANAGER.md 2·3장, procedures/review.md 2, DESIGN-NOTES 12장.
 
+## L-25. 시험 환경과 현장 환경이 다르면 시험은 통과하고 현장은 멈춘다 (2026-12-03, macOS 현장 적용)
+- **현상:** v0.3.0에서 v0.20.1로 올린 macOS 프로젝트에서 drive.py가 돌지 못했다. 원인 넷이 모두 '시험이 돈 환경'과 '현장'의 차이였다. (1) 기본 `/bin/bash` 3.2는 UTF-8 로캘에서 `$pid에`의 한글 첫 바이트를 변수 이름으로 읽어 `set -u`로 죽는다. `run_logged.sh`가 시간 제한 때 명령을 죽이기 전에 rc 1로 끝나 명령이 계속 돌았다. (2) `/usr/bin/python3` 3.9에서는 f-string 식 안의 역슬래시가 SyntaxError라 `drive.py`가 뜨지도 않았다. (3) 키트가 연결된 워크트리(dev 줄기)에 있으면 `orca worktree list --repo path:<그 워크트리>`가 repo_not_found였다(Orca는 메인 체크아웃 경로만 안다). (4) drive 상태가 없으면 시작점이 0이라 지난 메일 282건이 첫 판단 안건이 될 뻔했다. 게다가 Orca `inbox --full`은 `created_at`(ISO)·`read`를 주는데 도구는 `createdAt`(숫자)·`handled`만 읽어, 나이 검사가 v0.12부터 한 번도 걸리지 않았다. 시험의 가짜 메일이 도구가 기대하는 꼴로 지어져 있어 이것을 못 잡았다. 시험(`tests/smoke.sh`)도 `cp --parents`·`sed -i`·`date -d`·`${x^^}`(GNU·bash 4 전용)를 써서 macOS에서는 처음부터 돌지 않았다.
+- **규칙:** (1) 지원하는 가장 낮은 환경(셸·파이썬 판)을 정해 적고, 그 환경에서 컴파일·문법을 기계로 확인한다. 셸은 비ASCII 앞의 변수를 늘 `${이름}`으로 쓴다. (2) 시험의 가짜 외부 데이터는 실제 출력에서 떠 온 꼴로 만든다(필드 이름·형식 그대로). 기대하는 꼴로 지어낸 가짜는 형식 결함을 가린다. (3) 외부 도구에 저장소를 가리킬 때는 '지금 디렉터리'가 아니라 그 도구가 아는 이름(설정된 ID, 없으면 메인 체크아웃)을 쓰고, 상태 파일은 도는 워크트리에 둔다. (4) 메일함을 읽어 행동하는 루프는 처음 돌 때 시작점을 지금으로 잡고, 지난 일을 다시 볼 때는 명시적인 플래그를 쓴다. (5) 필수 도구가 없어 기능을 조용히 끄는 경우는 현황·정지 점검에 드러낸다.
+- **반영 위치:** `tests/compat.py`(셸 `$이름`+비ASCII·bash 4 기능·`bash -n`·최소 판 Python 컴파일·3.9 긴 줄, smoke에서도 돈다), `kitlib.MIN_PYTHON`, `kitlib.msg_epoch`·`msg_handled`, `kitlib.orca_repo_selector`(`worktree_sweep`·`status`), `drive.py` 시작점·`--replay`, `advance.py --since`, `status.py` '슬롯 제한 꺼짐', `tests/smoke.sh`의 `sedi`·`ago`.
+
 ## 개정이력
 | 판 | 일자 | 내용 |
 |---|---|---|
+| v0.23.1 | 2026-12-05 | L-25 추가 |
 | v0.12.0 | 2026-11-28 | L-24 추가 |
 | v0.11.0 | 2026-11-26 | L-23 추가 |
 | v0.9.0 | 2026-11-25 | L-22 추가 |

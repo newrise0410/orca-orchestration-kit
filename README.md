@@ -11,7 +11,7 @@ AI 에이전트 다중 세션으로 소프트웨어를 개발하는 **오케스�
 - 단일 HTML 대시보드(오프라인, 작업 보드), 실행 격리 모듈(선택), 검토 단계 모듈(선택), 10작업 대칭 A/B 실증 스위트(`benchmarks/ab_prove/`)
 - 배포: Claude Code 플러그인 마켓플레이스(자동 업데이트) 또는 심볼릭 링크
 
-버전: **v0.23.0** (2026-12-05) · 라이선스: [Apache-2.0](LICENSE) · 회귀 시험: `tests/smoke.sh` (361건)
+버전: **v0.23.1** (2026-12-05) · 라이선스: [Apache-2.0](LICENSE) · 회귀 시험: `tests/smoke.sh` (373건 · macOS에서는 Linux /proc 전용 4건을 빼고 369건) · 이식성 점검: `tests/compat.py`
 
 ---
 
@@ -85,7 +85,7 @@ Claude Code 2.1.275 이전이면 두 단계로 한다:
 ```
 링크라서 이 저장소를 `git pull`하면 스킬도 바로 최신이 된다.
 
-필요: Python 3 + PyYAML, git, (실행 격리) docker·rsync·ssh. 모델 자동 라우팅은 쓸 구독 CLI(claude·codex·agy·grok), JEV 난이도 판정(선택)은 `TYPESAFE_API_KEY`.
+필요: Python 3.9 이상 + PyYAML, git, flock(`slot.sh` 동시 실행 제한 — Linux는 util-linux, macOS는 `brew install flock`. 없으면 제한 없이 돌고 정지 점검이 알린다), (실행 격리) docker·rsync·ssh. macOS 기본 `/bin/bash` 3.2·`/usr/bin/python3` 3.9에서 돈다(`tests/compat.py`가 확인). 모델 자동 라우팅은 쓸 구독 CLI(claude·codex·agy·grok), JEV 난이도 판정(선택)은 `TYPESAFE_API_KEY`.
 
 ### 2.2 새 프로젝트에 적용
 Claude Code(마스터가 될 세션)에서: **"새 프로젝트를 오케스트레이션으로 시작"**, **"orchestration kit init"**, **"3계층 세션으로 개발"**.
@@ -252,7 +252,7 @@ tools/
   dashboard/      build.py serve.sh snapshot.sh dashboard.example.yaml README.md systemd/
   run/            run.sh run.conf.example cleanup_hook.sh metrics.sh README.md profiles/ros2/
 skills/orca-orchestration-kit/   SKILL.md  references/{init,upgrade}.md  scripts/kit.py
-tests/                           smoke.sh (키트 회귀 시험 309건)
+tests/                           smoke.sh (키트 회귀 시험 373건) · compat.py (bash 3.2·Python 3.9 이식성 점검)
 benchmarks/ab_prove/             seed_project.py setup_ab.py hidden_eval.py compare_ab.py README.md RESULTS.md
 examples/demo-project/           answers.yaml tasks·RTM·TBD·증적, specs/, dashboard/index.html, make_demo.sh
 docs/                            VERIFY.md  DESIGN-NOTES.md  LESSONS.md  UPGRADE-NOTES.md
@@ -264,6 +264,7 @@ docs/                            VERIFY.md  DESIGN-NOTES.md  LESSONS.md  UPGRADE
 
 | 버전 | 일자 | 내용 |
 |---|---|---|
+| v0.23.1 | 2026-12-05 | **macOS 현장 결함 넷(v0.3.0 → v0.20.1 적용에서 drive.py가 돌지 못함).** (1) bash 3.2 + UTF-8 로캘에서 중괄호 없는 `$pid에`·`$n개`의 한글 첫 바이트가 변수 이름으로 읽혀 `set -u`로 죽던 것 — `run_logged.sh`가 시간 제한 때 명령을 죽이기 전에 rc 1로 끝나 명령이 계속 돌았다. `slot.sh`·`sync_main.sh`·`cleanup_worker.sh`까지 `${이름}`으로. (2) `drive.py`의 f-string 식 안 역슬래시가 Python 3.12 전에서 SyntaxError. 최소 판을 **Python 3.9**(macOS 기본)로 정했다(`kitlib.MIN_PYTHON`). (3) `worktree_sweep.py`·launch 한 시간 정리가 연결된 워크트리에서 `--repo path:<그 워크트리>`로 물어 repo_not_found — kit.yaml `orca.repo`, 없으면 메인 체크아웃 경로로 묻는다(상태는 도는 워크트리에). (4) drive 첫 실행이 시작점 0으로 지난 메일 전부를 판단 안건으로 올리던 것 — 첫 바퀴 시각을 시작점으로 잡고 `--dry-run`이 건너뛴 수를 보인다(`--replay`로 되살림, advance에는 `--since`). 원인을 찾다 드러난 것: Orca `inbox --full`의 `created_at`(ISO)·`read`를 읽지 못해 메일 나이 검사가 늘 꺼져 있었다(`kitlib.msg_epoch`·`msg_handled`). flock이 없으면 정지 점검에 '슬롯 제한 꺼짐'(`brew install flock`). 새 `tests/compat.py`(셸 `$이름`+비ASCII·bash 4 기능·`bash -n`·3.9 컴파일·3.9 긴 줄). `tests/smoke.sh`가 macOS에서도 돈다(GNU 전용 `cp --parents`·`sed -i`·`date -d`·`${x^^}`·`wc` 공백). v0.22.0·v0.23.0 위에 합치며 그쪽 새 시험의 GNU 전용 `sed -i`·`wc` 공백·bash 3.2가 못 읽는 `$( )` 안 heredoc의 백틱도 고치고 compat이 GNU 전용 옵션을 찾게 했다. 회귀 시험 373건(macOS에서는 Linux /proc 전용 4건을 빼고 369건) |
 | v0.23.0 | 2026-12-05 | **문맥(토큰) 절감.** 비용은 호출 수 × 그때의 문맥이다. `launch.py`: `tasks.yaml`에 merged 작업이 `cleanup.auto_archive`(기본 15)만큼 쌓이면 보관 파일로 옮긴다(모의 실행: 112KB → 6KB). `status.py`: 저장소 루트의 상시 세션(매니저)의 지금 문맥이 `status.manager_context_warn_k`(기본 200)천 토큰을 넘으면 정지 점검이 '매니저 문맥 큼'으로 알린다(모의 실행의 매니저: 호출 1,680회, 호출당 평균 23만 토큰). `advance.py`: 보완 지시에 검토 보고서 전문 대신 판정·지적·재현과 충족이 아닌 대조 줄만 붙인다(`flow.retry_report: full`로 되돌림, 실제 보고서 38건에서 21% 감소). `usage.py --baseline`: 세션이 일을 시작하기 전에 깔리는 문맥(첫 호출)과 그것 × 호출 수가 합계에서 차지하는 몫 |
 | v0.22.0 | 2026-12-05 | **독립 채점 단계.** `tools/grade.py`: 기준 커밋에서 자체 판정·증적·검토 기록·`orchestration/`·세션 지시문을 뺀 사본 브랜치(`grade/<시각>`, 부모 없는 커밋)를 만들고, 구현에 쓰지 않은 구독 가운데 라우팅이 한도 여유를 보고 고른 세션에 원 요구 문서와 그 사본만 주어 요구사항별로 판정하게 한다(충족·모의 충족·부분·미충족). 독립 구독이 없으면 멈춘다(`--allow-used`로 띄우면 '독립성 약함'이 남는다). `grade.py compare`가 채점 보고서와 자체 충족표를 번호로 맞춰 자체 기호가 더 높은 행이 있으면 종료코드 1. 절차 `procedures/grade.md`, 명세 `grade-spec.md`, 설정 `kit.yaml grade:`. 검토·구현 명세에 '원 요구 문장과 대조하고 쓰는 자리에서 켜 본다', 매니저 명세에 '보장을 좁히면 그 차이를 충족표 한계에 적는다'를 넣었다. 계기: 모의 실행에서 검토 121회를 거친 자체 충족표(충족 21)와 독립 채점(충족 5 · 부분 8)의 차이 |
 | v0.21.0 | 2026-12-05 | **공고 모의 실행(작업 69건·투입 276회)에서 자동화를 멈추게 한 결함.** `gate.py`: 관문 워크트리를 저장소 `.git` 밖으로(기본 `~/.cache/orca-kit/gate/<저장소>-<해시>`, `flow.gate.worktree_root`·`KIT_GATE_ROOT`) — `.git` 아래에서는 vite가 모듈을 내주지 않아 web 시험이 항상 떨어져 병합 85건이 전부 수동이었다 · 체계 작업(`layer: L0`, `sys/<ID>` → main)을 관문 대상으로, 초기 `S-01`의 branch를 `sys/S-01`로. `advance.py`·`launch.py`: 보류(`hold`) 중인 작업에는 보완·검토를 자동으로 내지 않고 `--retry`도 막는다 · 투입 실패 원인(Orca가 거절한 이유)을 `[판단]` 줄과 `state/advance/launch-fail-<ID>.log`에 남긴다 · 사전 시험 명령을 실행하지 못하면(rc 126·127) 검토를 막지 않는다. `launch.py`: 고른 모델이 받지 않는 effort를 맞추거나 빼고, Orca가 거절하면 effort 없이 한 번 더(`claude-haiku`의 efforts를 비움). `status.py`·`quota_switch.py`: 사용량 조회에 안 나오는 한도(화면 문구로만 보이는 개인 한도)를 한도 정지로 넘기고 그 구독을 쿨다운 · merged 작업의 옛 오류 중단은 알리지 않는다. `kit.py bootstrap --step manager`: Orca에 등록되지 않은 저장소면 `orca repo add` 뒤 다시 띄운다 |

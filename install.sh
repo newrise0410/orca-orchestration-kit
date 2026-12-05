@@ -21,7 +21,10 @@ if [ -z "$DIR" ]; then
 fi
 DST="$DIR/orca-orchestration-kit"
 do_() { if [ $DRY = 1 ]; then echo "[dry-run] $*"; else "$@"; fi; }
-python3 -c 'import yaml' 2>/dev/null || echo "참고: PyYAML이 없다. 도구를 쓰려면 설치한다 (sudo apt install python3-yaml)" >&2
+# 도구가 기대하는 환경(README 2.1): Python 3.9 이상 + PyYAML, 병합 관문·전체 시험 슬롯용 flock
+python3 -c 'import sys; sys.exit(sys.version_info < (3, 9))' 2>/dev/null || echo "참고: python3가 3.9보다 낮다. 도구는 Python 3.9 이상에서 돈다" >&2
+python3 -c 'import yaml' 2>/dev/null || echo "참고: PyYAML이 없다. 도구를 쓰려면 설치한다 (Linux: sudo apt install python3-yaml · macOS: python3 -m pip install --user pyyaml)" >&2
+command -v flock >/dev/null || echo "참고: flock이 없다. slot.sh가 동시 실행을 제한하지 못한다 (macOS: brew install flock · Linux: util-linux)" >&2
 if [ $UN = 1 ]; then
   if [ -L "$DST" ]; then do_ rm "$DST"; echo "제거: $DST"; else echo "링크가 없다: $DST"; fi
   exit 0

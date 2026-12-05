@@ -13,6 +13,8 @@
               → quota_switch.py (진행분 보존 → 다른 구독으로 이어받기, 그 모델은 이 작업 후보에서 뺀다)
   오류 중단   errored escalation인데 한도도 차단 문구도 아님 → 메일의 Last output·worker-read로 직접 확인
   attention   Orca가 워커에 주의 표시(입력 대기 프롬프트 등) → worker-show / worker-read로 원인 확인
+  슬롯 제한 꺼짐 이 기계에 flock이 없어 slot.sh가 제한 없이 돈다(병합 관문·전체 시험이 한꺼번에 돈다)
+              → macOS `brew install flock`, Linux util-linux(대개 기본 설치)
   슬롯 대기   워커가 slot.sh 줄에서 기다린다(전체 시험 동시 수 제한). 일하지 않는 것이 아니라 차례를 기다리는 중이라 '커밋 없음' 대신
               이것을 보인다. 줄이 길면(대기 ≥ 슬롯 수 또는 10분 넘게) '슬롯 줄' 한 줄과 이 기계 기준 제안 슬롯 수를 같이 보인다
   긴 명령     진행 중 워커의 워크트리에서 시험·빌드 명령(watch.long_cmd_pattern)이 시간 제한 없이 watch.long_cmd_min(기본 30)분 넘게
@@ -154,9 +156,18 @@ def _same_tree(a, b):
         return False
 
 
+def flock_missing():
+    """slot.sh가 쓰는 flock(1)이 PATH에 없는가. 없으면 slot.sh는 경고 한 줄만 남기고 제한 없이 실행한다(macOS에는 기본으로 없다)."""
+    import shutil
+    return shutil.which("flock") is None
+
+
 def slot_lines(s):
-    """정지 점검의 '슬롯 줄' — 대기가 슬롯 수 이상이거나 오래 기다리는 이름마다 한 줄."""
+    """정지 점검의 '슬롯 줄' — 대기가 슬롯 수 이상이거나 오래 기다리는 이름마다 한 줄. flock이 없으면 '슬롯 제한 꺼짐'을 먼저."""
     lines, now = [], time.time()
+    if s.get("flock_missing"):
+        lines.append("슬롯 제한 꺼짐: flock이 없어 slot.sh가 제한 없이 돈다(병합 관문·전체 시험이 동시에 돌 수 있다) → "
+                     "macOS `brew install flock`, Linux util-linux. 워커·drive가 도는 셸의 PATH에서도 보여야 한다")
     for name, g in sorted((s.get("slots") or {}).items()):
         ws = g["waiters"]
         if not ws:
@@ -203,6 +214,7 @@ def collect(repo, cfg, a):
         out["scope_flags"] = scope_flags(repo, cfg, tasks)
     except Exception:  # noqa: BLE001 — 현황은 기록이 깨져도 나와야 한다
         out["scope_flags"] = []
+    out["flock_missing"] = flock_missing()
     try:
         out["slots"] = slot_state(repo, cfg)
         if out["slots"]:
@@ -220,7 +232,7 @@ def collect(repo, cfg, a):
         mb = orca_json(["orchestration", "inbox", "--terminal", f"run:{rid}", "--limit", "100", "--full"])
         msgs = (mb.get("result") or {}).get("messages") or []
         o["mail"][label] = {"run": rid, "error": None if mb.get("ok", False) else (mb.get("error") or {}).get("message"),
-                            "unhandled": [m for m in msgs if m.get("handled") is False]}
+                            "unhandled": [m for m in msgs if kitlib.msg_handled(m) is False]}
         if rid == kitlib.cfg_get(cfg, "orca.work_run", ""):
             o["escalations"] = [m for m in msgs if m.get("type") == "escalation"]
     wr = kitlib.cfg_get(cfg, "orca.work_run", "")
@@ -269,7 +281,7 @@ def collect(repo, cfg, a):
         out["quota_stalls"] = quota_stalls(repo, catalog, pol, o["workers"])
         try:
             import worktree_sweep
-            wts, werr = worktree_sweep.orca_worktrees(repo)
+            wts, werr = worktree_sweep.orca_worktrees(repo, cfg)
             if not werr:
                 allw = [dict(w, dispatchId=w["dispatch"]) for w in (o.get("by_dispatch") or {}).values()]
                 res = worktree_sweep.classify(repo, cfg, tasks, allw, wts)
@@ -459,12 +471,12 @@ def turn_stops(repo, o, rows, skip, tasks=None):
             if line:
                 found[did] = dict(info(did), kind="quota_screen", evidence=line[:160], source="메일 Last output", message=m.get("id"))
             else:   # 한도 낱말은 있지만 CLI의 한도 안내 문장은 아니다(시험 출력 등) → 사람이 본다
-                errs[did] = dict(info(did), message=m.get("id"), handled=m.get("handled"))
+                errs[did] = dict(info(did), message=m.get("id"), handled=kitlib.msg_handled(m))
             continue
         if ev:
             found[did] = dict(info(did), kind="filter", evidence=ev, source="메일 Last output", message=m.get("id"))
         else:
-            errs[did] = dict(info(did), message=m.get("id"), handled=m.get("handled"))
+            errs[did] = dict(info(did), message=m.get("id"), handled=kitlib.msg_handled(m))
     for did in live:
         if did in done or did in found:
             continue
@@ -607,7 +619,7 @@ def approval_id(o, did):
         return None
     for m in reversed(o.get("escalations") or []):
         pl = kitlib.msg_payload(m)
-        if pl.get("dispatchId") == did and m.get("handled") is not True:
+        if pl.get("dispatchId") == did and kitlib.msg_handled(m) is not True:
             aid = walk(pl)
             if aid:
                 return aid, " ".join(_strings(pl)) + " " + str(m.get("body") or "")

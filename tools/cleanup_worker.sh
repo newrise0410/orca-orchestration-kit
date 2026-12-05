@@ -20,8 +20,8 @@ d=$(git worktree list --porcelain | awk -v n="$n" '/^worktree /{p=substr($0,10);
 [ -n "$d" ] || { echo "보류 $n: 워크트리를 찾지 못했다 (git worktree list)"; exit 1; }
 [ -n "$REM" ] && git fetch -q "$REM"
 head=$(git -C "$d" rev-parse HEAD)
-[ "$head" = "$(git rev-parse -q --verify "$P$rb" || true)" ] || { echo "보류 $n: $P$rb와 HEAD가 다르다(미푸시)"; exit 1; }
-git merge-base --is-ancestor "$head" "$P$up" || { echo "보류 $n: $P$up에 머지되지 않았다"; exit 1; }
+[ "$head" = "$(git rev-parse -q --verify "$P$rb" || true)" ] || { echo "보류 $n: $P${rb}와 HEAD가 다르다(미푸시)"; exit 1; }
+git merge-base --is-ancestor "$head" "$P$up" || { echo "보류 $n: $P${up}에 머지되지 않았다"; exit 1; }
 [ -z "$(git -C "$d" status --porcelain)" ] || { echo "보류 $n: 작업 트리에 변경이 있다"; exit 1; }
 # 워커가 100개를 넘는 Run도 있으므로 페이지를 넘겨 전부 읽는다(status.all_workers)
 wl=$(python3 -c "

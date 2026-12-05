@@ -37,7 +37,7 @@ timed_out=0
 while kill -0 "$pid" 2>/dev/null; do
   if [ $(( $(date +%s) - start )) -ge "$limit" ]; then
     timed_out=1
-    { echo; echo "[run_logged] 시간 제한 ${limit}초: 프로세스 묶음 $pid에 SIGABRT(스택), ${grace}초 뒤 SIGKILL"; } >> "$log"
+    { echo; echo "[run_logged] 시간 제한 ${limit}초: 프로세스 묶음 ${pid}에 SIGABRT(스택), ${grace}초 뒤 SIGKILL"; } >> "$log"
     killgrp ABRT
     for _ in $(seq 1 "$grace"); do kill -0 "$pid" 2>/dev/null || break; sleep 1; done
     killgrp KILL

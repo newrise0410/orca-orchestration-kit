@@ -54,8 +54,10 @@ def contained(repo, head, r):
     return bool(r) and git(repo, "merge-base", "--is-ancestor", head, r)[0] == 0
 
 
-def orca_worktrees(repo):
-    d = status.orca_json(["worktree", "list", "--repo", f"path:{repo}", "--limit", "1000"])
+def orca_worktrees(repo, cfg=None):
+    """Orca가 아는 이 저장소의 워크트리. 저장소는 kit.yaml orca.repo 또는 메인 체크아웃 경로로 찾는다(kitlib.orca_repo_selector) —
+    키트가 연결된 워크트리(dev 줄기 등)에 있어도 repo_not_found가 나지 않게."""
+    d = status.orca_json(["worktree", "list", "--repo", kitlib.orca_repo_selector(repo, cfg), "--limit", "1000"])
     if not d.get("ok", False):
         return None, (d.get("error") or {}).get("message", "worktree list 실패")
     return (d.get("result") or {}).get("worktrees") or [], None
@@ -77,6 +79,7 @@ def classify(repo, cfg, tasks, workers, wts, idle_min=60, now=None):
     for w in workers:
         by_path.setdefault(kitlib.workspace_path(w.get("workspace")).rstrip("/"), []).append(w)
     ids = set(tasks)
+    here, main_wt = Path(repo).resolve(), kitlib.main_repo_root(repo)   # 도구가 도는 워크트리(연결된 것일 수 있다)와 메인 체크아웃은 지우지 않는다
     ev_pat = str(kitlib.cfg_get(cfg, "paths.evidence", "docs/06_evidence/{id}/report.md"))
     out = []
     for wt in wts:
@@ -84,7 +87,7 @@ def classify(repo, cfg, tasks, workers, wts, idle_min=60, now=None):
         name = os.path.basename(path)
         info = {"path": path, "name": name, "branch": str(wt.get("branch") or "").replace("refs/heads/", ""), "kit_id": None, "mode": None,
                 "dispatches": []}
-        if wt.get("isMainWorktree") or Path(path).resolve() == Path(repo).resolve():
+        if wt.get("isMainWorktree") or Path(path).resolve() in (here, main_wt):
             continue
         if wt.get("isPinned"):
             out.append((KEEP, "사용자가 고정함", info))
@@ -178,7 +181,7 @@ def remove(repo, cfg, info, log):
 
 def sweep(repo, cfg, apply=False, orphans=False, idle_min=60, quiet=False):
     _, tasks = kitlib.all_tasks(repo, cfg)
-    wts, err = orca_worktrees(repo)
+    wts, err = orca_worktrees(repo, cfg)
     if err:
         return None, err
     run = kitlib.cfg_get(cfg, "orca.work_run", "")

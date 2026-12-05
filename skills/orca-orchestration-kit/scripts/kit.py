@@ -31,7 +31,7 @@ from pathlib import Path
 try:
     import yaml
 except ImportError:  # pragma: no cover
-    sys.exit("오류: PyYAML이 필요하다 (sudo apt install python3-yaml 또는 pip install pyyaml)")
+    sys.exit("오류: PyYAML이 필요하다 (Linux: sudo apt install python3-yaml · macOS: python3 -m pip install --user pyyaml)")
 
 KIT_ROOT = Path(__file__).resolve().parents[3]          # <키트>/skills/orca-orchestration-kit/scripts/kit.py
 MANIFEST = KIT_ROOT / "kit-manifest.yaml"

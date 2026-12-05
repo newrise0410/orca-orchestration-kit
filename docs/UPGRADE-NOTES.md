@@ -6,7 +6,7 @@
 적용 절차는 `skills/orca-orchestration-kit/references/upgrade.md`(적용 직전·끝에 매니저에게 알리고, 키트가 바꾼 경로만 커밋).
 아래는 매니저가 **한 번만 다시 익히면 되게** 묶음마다 바뀐 운영을 모은 것이다.
 
-## 다음 묶음: v0.8.4 → v0.20.1 (v0.8.5 · v0.9.0 · v0.9.1 · v0.10.0 · v0.10.1 · v0.11.0 · v0.12.0 · v0.12.1 · v0.12.2 · v0.12.3 · v0.13.0 · v0.14.0 · v0.14.1 · v0.14.2 · v0.15.0 · v0.16.0 · v0.16.1 · v0.16.2 · v0.16.3 · v0.16.4 · v0.16.5 · v0.16.6 · v0.17.0 · v0.18.0 · v0.18.1 · v0.18.2 · v0.18.3 · v0.18.4 · v0.18.5 · v0.19.0 · v0.19.1 · v0.20.0 · v0.20.1)
+## 다음 묶음: v0.8.4 → v0.23.1 (v0.8.5 · v0.9.0 · v0.9.1 · v0.10.0 · v0.10.1 · v0.11.0 · v0.12.0 · v0.12.1 · v0.12.2 · v0.12.3 · v0.13.0 · v0.14.0 · v0.14.1 · v0.14.2 · v0.15.0 · v0.16.0 · v0.16.1 · v0.16.2 · v0.16.3 · v0.16.4 · v0.16.5 · v0.16.6 · v0.17.0 · v0.18.0 · v0.18.1 · v0.18.2 · v0.18.3 · v0.18.4 · v0.18.5 · v0.19.0 · v0.19.1 · v0.20.0 · v0.20.1 · v0.21.0 · v0.22.0 · v0.23.0 · v0.23.1)
 
 ### 매니저가 새로 할 일
 1. **투입 전에 약속과 반례를 닫는다.** L1·L2 작업에 `guarantees`(보장하는 것)와 `out_of_scope`(범위 밖)를 적고, 판정·차단·가림·폴트 작업은 정상 입력에서 오판하지 않는 조건을 `counterexamples`(또는 `guarantees`)에 적는다. `validate_dag.py`가 빠진 항목과 열린·모호한 약속('언제나', '적절히' 등)을 경고한다(v0.9.0 · v0.16.0). 이미 돌고 있는 작업은 다음 차수(보완·이어받기)를 낼 때 적는다.
@@ -45,6 +45,7 @@
 - `python3 orchestration/tools/metrics.py --since 14d` — 처리 시간·겹침 배수·재작업 절이 나오면 된다
 - `orca automations runs --id <예약 ID>` — 설치 뒤 첫 실행이 `skipped_precheck`이고 예약이 켜져 있으면 된다(v0.12.2 전에는 첫 실행에 스스로 꺼졌다)
 - `python3 orchestration/tools/gate.py --dry-run <review 상태 작업>` — 병합 계획(브랜치·명령·기록 경로)이 나오면 된다. kit.yaml에 `flow.auto_gate`·`flow.gate` 키를 손으로 더한다(upgrade는 kit.yaml을 덮어쓰지 않는다). L1 통합 세션을 쓰는 동안은 `auto_gate: false`로 두고, L1 세션 없이 가는 모듈부터 켠다(v0.13.0)
+- (v0.23.1, macOS) `python3 orchestration/tools/status.py --stall`에 '슬롯 제한 꺼짐'이 없으면 된다(flock이 PATH에 있다). `/bin/bash orchestration/tools/run_logged.sh 2 /tmp/t.log -- sleep 7`이 한국어 로캘에서도 rc 124로 끝나고 `sleep`이 남지 않으면 된다
 - `python3 orchestration/tools/drive.py --dry-run` — 한 바퀴에 할 일(전이·투입·판단 세션에 넘길 것)이 나오면 된다. kit.yaml에 `drive:` 절을 손으로 더한다. **현장은 벤치에서 확인된 뒤에만 drive로 바꾼다** — 그 전에는 지금의 매니저 운영을 그대로 둔다(v0.14.0)
 - models.yaml `routing:`에 `pool: {work: [claude-opus, codex-sol, codex-terra, agy-gemini-neon, grok]}`와 `min_effort: {work: medium}`(v0.16.6부터 기본값. 그 전 안내는 high)를 손으로 더한다(upgrade는 models.yaml을 덮어쓰지 않는다). `python3 orchestration/tools/models.py route <ID>`의 선택이 묶음 안·effort high 이상이고 제외 사유에 `routing.pool.work 밖`이 보이면 된다. grok은 Orca 설정에서 에이전트가 켜져 있어야 후보가 된다(v0.15.0)
 - `python3 orchestration/tools/gate.py --plan` — `review` 상태 작업들의 파일 겹침·3방향 병합 가능 여부와 추천 병합 순서가 나오면 된다. `drive.py`를 쓰는 프로젝트는 `drive.{reconcile: true, watch_s: 180}`이 기본값으로 켜져 무응답 종료 고아와 주기 한도·멈춤 점검을 함께 돈다(v0.16.0)
@@ -74,4 +75,9 @@
 - (v0.23.0) 정지 점검에 '매니저 문맥 큼'이 생긴다(기준 20만 토큰, `status.manager_context_warn_k`). 나오면 진행 중인 일을 기록하고 `kit.py bootstrap --step manager`로 새 매니저 세션을 띄운다. 저장소 루트에서 마스터 세션도 같이 돌면 그 세션의 문맥이 잡힐 수 있다.
 - (v0.23.0) 보완 지시의 검토 보고서가 줄어든다(판정·지적·재현·충족이 아닌 대조 줄). 전문이 필요하면 지시 끝의 `git show …` 줄로 읽는다. 전처럼 전문을 붙이려면 `kit.yaml flow.retry_report: full`.
 - (v0.23.0) 작업 세션이 시작할 때 깔리는 문맥은 키트가 아니라 그 세션이 쓰는 프로필(플러그인·스킬·MCP 서버)에서 대부분 온다. `python3 orchestration/tools/usage.py --baseline`으로 재고, 작업 세션용 프로필에서 안 쓰는 것을 끈다.
-- 커밋: `[L0] orchestration kit v0.23.0 upgrade`(apply 출력의 경로만)
+- (v0.23.1) macOS(기본 `/bin/bash` 3.2 · `/usr/bin/python3` 3.9)에서 도구가 돈다. 키트가 약속하는 가장 낮은 판은 **Python 3.9**다. 고친 것: `run_logged.sh`가 UTF-8 로캘에서 시간 제한 때 명령을 죽이기 전에 rc 1로 끝나 명령이 계속 돌던 것(`slot.sh`·`sync_main.sh`·`cleanup_worker.sh`의 같은 꼴 포함), `drive.py`가 Python 3.12 전에서 SyntaxError로 뜨지 않던 것.
+- (v0.23.1) **macOS는 `brew install flock`.** flock이 없으면 `slot.sh`가 제한 없이 돌아 병합 관문·전체 시험이 한꺼번에 돈다. 이제 `status.py --stall`이 '슬롯 제한 꺼짐'으로 알린다. 워커·drive가 도는 셸의 PATH(`/opt/homebrew/bin`)에서 보여야 한다.
+- (v0.23.1) 키트를 연결된 워크트리(예: `dev` 줄기 워크트리)에 둔 프로젝트: `worktree_sweep.py`와 launch의 한 시간 정리가 `repo_not_found`로 돌지 않던 것이 풀린다. Orca에는 kit.yaml `orca.repo`(예: `id:<repoId>`)가 있으면 그것, 없으면 메인 체크아웃 경로로 묻는다. `sweep.json`·`kit.db`는 전처럼 도구가 도는 워크트리에 쓴다.
+- (v0.23.1) **drive를 처음 돌리는 프로젝트**(`state/drive.json`이 없던 곳)는 첫 바퀴 시각이 시작점이 된다: 그 전에 온 질문·escalation·status·reply와 worker_done은 판단 안건·전이로 올리지 않는다. `drive.py --dry-run`의 `[시작점]` 줄이 건너뛴 메일 수(종류별·읽지 않음)를 보인다. 지난 메일까지 처리하려면 `drive.py --replay`(worker_done은 그래도 `flow.max_age_hours` 안의 것만, 하나씩은 `advance.py --message <ID>`). 이미 drive를 돌리던 프로젝트는 그대로다.
+- (v0.23.1) 메일 시각을 이제 실제로 읽는다. Orca `inbox --full`은 `created_at`(ISO 문자열)·`read`(0·1)를 주는데 도구는 `createdAt`·`handled`만 읽어, 시각이 늘 0이라 나이 검사가 꺼져 있었다. 그래서 `advance.py`의 `flow.max_age_hours`(기본 24시간)가 처음으로 효과를 낸다: 하루 넘은 worker_done은 건너뛴다(필요하면 `advance.py --message <ID>`). 정지 점검의 '미처리' 메일 수도 실제 값(읽지 않음)이 된다.
+- 커밋: `[L0] orchestration kit v0.23.1 upgrade`(apply 출력의 경로만)
