@@ -50,6 +50,16 @@ spec_templates:
 cleanup:
   auto_sweep: true             # launch.sh가 한 시간에 한 번 끝난 워커 워크트리를 정리한다(작업 merged·변경 없음·진행 중 디스패치 없음·1시간 넘게 쉼·고정 안 됨). 미리 보기: worktree_sweep.py
 
+# 독립 채점(tools/grade.py · procedures/grade.md): 원 요구 문서와 저장소만으로, 구현에 쓰지 않은 구독이 요구사항별로 판정한다
+grade:
+  source: ""                   # 원 요구 문서(제안요청서·과업내용서·요구 명세). 채점자의 유일한 기준. 우리가 다시 풀어 쓴 문서를 넣지 않는다
+  table: ""                    # 자체 충족표(와일드카드 가능). 첫 칸이 번호, 판정 칸은 기호(● ◎ ◐ ○) 또는 낱말(충족·모의 충족·부분·미충족) 하나만
+  table_column: ""             # 자체 충족표에서 판정으로 읽을 열의 머리글(비우면 머리글에 '판정'이 든 열)
+  ids: []                      # 판정 대상 요구사항 번호(충족률의 분모). 비우면 요구 문서의 번호 전부
+  run_hint: ""                 # 기동 절차가 적힌 곳(비우면 README·시연 문서)
+  hide: []                     # 기본(orchestration/·AGENTS.md·증적·05_reports·07_process·추적표·충족표) 밖에 더 가릴 경로
+  report: GRADE.md             # 채점자가 쓰는 보고서 파일
+
 review:
   agent: ""
   model: ""
@@ -72,6 +82,7 @@ flow:
     smoke_cmd: ""              # 있으면 전체 시험 뒤에 돈다
     scope: warn                # 쓰기 범위 밖 변경: warn(기록에 적고 진행) | block(멈춤)
     evidence: true             # 관문 기록(<증적 폴더>/<L1 ID>/merge_<ID>.md)을 통합 브랜치에 커밋
+    worktree_root: ""          # 관문 워크트리를 둘 루트(그 아래 <저장소>-<해시> 폴더가 생긴다). 비우면 ~/.cache/orca-kit/gate(저장소 .git 밖 — 웹 빌드 도구가 .git 아래 경로의 모듈을 내주지 않는다). /tmp처럼 할당량이 걸린 곳·긴 경로는 피한다. 환경 변수 KIT_GATE_ROOT가 먼저다
     baseline_check: true       # 사전 시험이 떨어지면 통합 브랜치 단독으로 같은 단계를 한 번 더 돌린다. 거기서도 떨어지면 구현 실패로 적지 않고 [판단](rc 5)
 
 # 메일함 대기 루프(tools/drive.py): 상주 매니저 세션 없이 정해진 전이를 돌리고 판단만 짧은 새 세션에 넘긴다(DESIGN-NOTES 13.4)

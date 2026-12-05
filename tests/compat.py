@@ -24,6 +24,9 @@ VAR_NONASCII = re.compile(rb"(?<![\\$])\$([A-Za-z_][A-Za-z0-9_]*)(?=[\x80-\xff])
 # /bin/bash 3.2(macOS)에 없는 bash 4+ 기능. `bash -n`은 확장을 실행하지 않아 못 잡는다(${x^^}는 실행할 때 bad substitution)
 BASH4 = re.compile(rb"\$\{[A-Za-z_][A-Za-z0-9_]*(\^\^?|,,?)\}|\$\{[A-Za-z_][A-Za-z0-9_]*@[QEPAa]\}|\b(declare|local|typeset) -A\b|\b(mapfile|readarray|coproc)\b"
                    rb"|&>>|\|&|;;&|\bwait -n\b|\[\[ -v |shopt -s (globstar|lastpipe)|\$EPOCH(SECONDS|REALTIME)")
+# GNU 전용 옵션(macOS BSD 도구에 없다). sed -i 뒤에 빈 접미사('')가 없으면 GNU 꼴. GNU·BSD를 가르는 줄(sed --version)은 뺀다
+GNU_ONLY = re.compile(rb"\bsed -i(?!\s*(''|\"\"))|\bdate -d\b|\bcp --parents\b|\breadlink -f\b|\bstat -c\b")
+TRAIL_COMMENT = re.compile(rb"\s#\s.*$")
 LONG_LINE = 1000   # 바이트. 3.9 파일 토크나이저가 한 번에 읽는 약 1 KiB보다 조금 작게
 SHEBANG_SH = re.compile(rb"#!.*\b(ba)?sh\b")
 
@@ -108,6 +111,10 @@ def main(argv):
             if not ln.lstrip().startswith(b"#"):
                 for m in BASH4.finditer(ln):
                     problems.append("%s:%d: bash 4+ 기능 %r — macOS /bin/bash 3.2에 없다" % (f.relative_to(root), i, m.group(0).decode("utf-8", "replace")))
+                code = TRAIL_COMMENT.sub(b"", ln)
+                if b"sed --version" not in code:
+                    for m in GNU_ONLY.finditer(code):
+                        problems.append("%s:%d: GNU 전용 %r — macOS(BSD)에서 다르게 돈다" % (f.relative_to(root), i, m.group(0).decode("utf-8", "replace")))
     bash = "/bin/bash" if os.access("/bin/bash", os.X_OK) else shutil.which("bash")
     if bash:
         for f in shs:

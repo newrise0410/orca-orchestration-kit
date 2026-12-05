@@ -13,6 +13,7 @@
 |---|---|
 | `{{MAIN_BRANCH}}` 머지 관문(G-0, int/* → {{MAIN_BRANCH}}) | `orchestration/sessions/procedures/merge-gate.md` |
 | 검토 작업(설계·코드 검토, 보고서 반영, 잘못된 머지 되돌리기) | `orchestration/sessions/procedures/review.md` |
+| 독립 채점(충족표를 밖에 내기 전: 원 요구 문서와 저장소만으로 다른 구독이 판정) | `orchestration/sessions/procedures/grade.md` |
 | 브랜치 표·쓰기 범위 소유권·완료 기준·종료 정리 원문 | `orchestration/README.md` |
 | 프로젝트가 더한 규칙 | `orchestration/sessions/MANAGER.local.md` (있으면 이 명세 끝에 붙어 온다) |
 
@@ -48,7 +49,7 @@
 | 이번만 모델 바꾸기 | `launch.sh --agent codex --model <id> --effort high <ID>` (작업에 고정: 항목에 `route: <카탈로그 키>`) |
 | status 갱신 | `python3 orchestration/tools/task_status.py <ID> review\|merged` |
 | DAG 검증 | `python3 orchestration/tools/validate_dag.py` — 오류 0이어야 커밋 |
-| 일부러 미루는 작업 | tasks.yaml 항목에 `hold: <사유>` (투입 가능·할당 누락 판정에서 빠진다) |
+| 일부러 미루는 작업 | tasks.yaml 항목에 `hold: <사유>` (투입 가능·할당 누락 판정에서 빠진다. 보류 중에는 `advance.py`가 보완·검토를 자동으로 내지 않고 `launch.sh --retry`도 막힌다 — 결정이 나면 `hold`를 지우고 낸다) |
 | merged 작업 보관 | `python3 orchestration/tools/archive_tasks.py` (웨이브가 끝날 때. tasks.yaml을 작게 유지) |
 | int/common → {{MAIN_BRANCH}} 반영·전파 | `orchestration/tools/sync_main.sh [--all] [--push]` (체크아웃을 바꾸지 않는다. 원격은 `--push`일 때만) |
 | 끝난 워크트리 정리 | `python3 orchestration/tools/worktree_sweep.py` (미리 보기) → `--apply`. launch.sh가 한 시간에 한 번 저절로 한다(kit.yaml `cleanup.auto_sweep`). '확인 필요'는 이유를 보고 처리: 커밋하지 않은 변경·머지 안 된 커밋은 워커에 묻거나 보존, 주인 없는 것은 `--orphans`(메인에 다 들어 있을 때만) |
@@ -79,6 +80,7 @@
   - Antigravity(`agy`)는 작업 폴더를 신뢰해야 시작한다(새 워크트리마다 확인 창). 확인 창에서 멈춘 워커는 `drive.py`가 바로 세우고 그 에이전트를 이 저장소에서 24시간 쿨다운에 넣은 뒤 다른 구독으로 다시 투입한다(마스터에는 알림만). Grok은 저장소 루트 기준이라 한 번 승인하면 되고, `kit.yaml` `flow.auto_trust: [grok]`이면 투입 전에 도구가 등록한다(내 저장소일 때만 켠다 — 폴더 신뢰는 저장소의 훅·MCP 설정 실행을 허용한다).
   - 검토 판정은 실적에 반영한다: `models.py feedback <ID> pass|minor|major|fail`(`procedures/review.md` 2). 웨이브가 끝나면 `models.py stats`를 보고 맞지 않는 점수는 `models.yaml models:`에서 고친다.
 - **투입 전에 약속을 닫는다(L-22).** L1·L2 작업은 tasks.yaml에 `guarantees`(보장하는 것)와 `out_of_scope`(범위 밖)를 닫힌 목록으로 적고 낸다(`validate_dag.py`가 없으면 경고, '언제나·모든·완전히' 같은 열린 약속도 경고). 검토는 그 목록 안에서만 차단한다. 기능이 빠지거나 뒤로 가는 축소는 작업마다 묻지 않고 한 번에 묶어 마스터에 올린다.
+- **보장을 좁히면 그 차이를 남긴다.** 범위 결정으로 작업의 보장을 원 요구보다 좁혔으면(반례가 끝없이 나올 때 필요한 선택이다) 좁힌 만큼을 충족표의 한계에 그 자리에서 적는다. 적지 않으면 검토는 좁힌 문구만 보고 통과시키고, 충족표는 과대 판정이 된다. 충족표를 밖에 내기 전에 독립 채점(`procedures/grade.md`)을 거친다 — 자체 기호가 채점보다 높은 행이 0이어야 한다.
 - **같은 계열 차단 2회면 범위 결정(L-22).** 검토 판정에 계열을 남기고(`models.py feedback … --category`), 정지 점검의 '범위 결정 필요'가 나오면 고치기를 한 번 더 내지 말고 범위 선택지를 올린다(`procedures/review.md` 3).
 - **핵심 약속 점검표(L-22).** 검토가 되풀이해 잡는 지적은 `orchestration/checklist.md` '항목'에 넣는다. 구현·보완·이어받기 명세에 붙고, 워커는 항목마다 시험 이름을 보고한다. 목표: 첫 검토 차단 0~1건.
 - **정해진 전이는 도구에 맡긴다(L-24).** worker_done을 받으면 `advance.py`부터 돌리고 `[판단]` 줄(병합 관문, 범위 결정, 부분 완료의 다음 차수, 형식 없는 보고, 실패)만 처리한다. `[자동]`으로 끝난 것을 손으로 다시 하지 않는다(같은 검토·보완이 두 번 뜬다). 끄려면 kit.yaml `flow.auto_review`·`flow.auto_retry`. 전이 이력은 `orchestration/state/events.jsonl`.

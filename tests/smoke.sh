@@ -29,7 +29,8 @@ case "$1" in
   *) echo "Available models:"; echo "  * grok-4.7 (default)"; echo "  - grok-4.7-build-fast"; echo "  - grok-4.6" ;;
 esac
 SH
-chmod +x "$B"/*; export PATH="$B:$PATH" KIT_ORCA_HOME="$W/orca-home"
+chmod +x "$B"/*; export PATH="$B:$PATH" KIT_ORCA_HOME="$W/orca-home" XDG_CACHE_HOME="$W/cache"
+unset KIT_GATE_ROOT
 pass=0; fail=0
 ok()  { pass=$((pass+1)); echo "  ok   $1"; }
 bad() { fail=$((fail+1)); echo "  FAIL $1"; }
@@ -175,19 +176,19 @@ check "run_logged: 시간 제한 뒤 남은 프로세스 없음" bash -c '! pgre
 o=$($T/run_logged.sh 20 "$W/rl/ok.log" -- bash -c 'echo hi; (sleep 300; :) & exit 3'); rc=$?
 check "run_logged: 명령 종료코드 그대로 · 출력은 로그로만 · 남은 묶음 정리" bash -c 'test "$2" = 3 && grep -q "rc=3" <<<"$0" && grep -q "^hi$" "$1" && grep -Eq "남은 프로세스 [0-9]+개를 정리" "$1" && ! pgrep -f "[s]leep 300" >/dev/null' "$o" "$W/rl/ok.log" "$rc"
 check "run_logged: 끝나면 실행 표시 파일 없음" bash -c 'test -z "$(ls "$(git rev-parse --git-common-dir)/orca-kit/runs/" 2>/dev/null)"'
-# v0.20.2 이식성(macOS 기본 /bin/bash 3.2 · /usr/bin/python3 3.9): bash 3.2는 UTF-8 로캘에서 중괄호 없는 `$이름` 바로 뒤 한글의 첫 바이트를
+# v0.22.1 이식성(macOS 기본 /bin/bash 3.2 · /usr/bin/python3 3.9): bash 3.2는 UTF-8 로캘에서 중괄호 없는 `$이름` 바로 뒤 한글의 첫 바이트를
 # 이름으로 읽어 set -u로 죽는다(현장: run_logged.sh가 시간 제한 때 명령을 죽이기 전에 rc 1로 끝나 명령이 계속 돌았다)
 co=$(python3 "$K/tests/compat.py" "$K" 2>&1); crc=$?
 check "compat: 셸 \$이름 뒤 비ASCII 없음 · bash 4 기능 없음 · bash -n · 최소 Python 컴파일" test "$crc" = 0
 [ "$crc" = 0 ] || printf '%s\n' "$co" | sed 's/^/       /'
 mkdir -p "$W/compat-neg/tools"; cp "$K/tools/kitlib.py" "$W/compat-neg/tools/"
-printf '#!/usr/bin/env bash\nset -u\npid=1; echo "묶음 \044pid에"\necho "\044{x^^}"\n' > "$W/compat-neg/t.sh"   # \044 = $ (이 파일이 compat에 걸리지 않게)
+printf '#!/usr/bin/env bash\nset -u\npid=1; echo "묶음 \044pid에"\necho "\044{x^^}"\nsed \055i "s/a/b/" t.txt\n' > "$W/compat-neg/t.sh"   # \044 = $ (이 파일이 compat에 걸리지 않게)
 cat > "$W/compat-neg/tools/fs.py" <<'PY'
 x = None
 print(f"{x or 'kit.yaml에 \"\" 줄'}")
 PY
 co=$(python3 "$K/tests/compat.py" "$W/compat-neg" 2>&1); crc=$?
-check "compat: 중괄호 없는 \$pid 뒤 한글 · bash 4 대문자 확장을 잡는다" bash -c 'test "$1" = 1 && grep -q "t.sh:3: \$pid 바로 뒤에 비ASCII" <<<"$0" && grep -q "t.sh:4: bash 4+ 기능" <<<"$0"' "$co" "$crc"
+check "compat: 중괄호 없는 \$pid 뒤 한글 · bash 4 대문자 확장 · GNU 전용 옵션을 잡는다" bash -c 'test "$1" = 1 && grep -q "t.sh:3: \$pid 바로 뒤에 비ASCII" <<<"$0" && grep -q "t.sh:4: bash 4+ 기능" <<<"$0" && grep -q "t.sh:5: GNU 전용" <<<"$0"' "$co" "$crc"
 if grep -q "인터프리터를 못 찾아" <<<"$co"; then echo "  skip compat: 최소 판 Python이 없어 f-string 역슬래시 컴파일 확인 생략(KIT_MIN_PYTHON)"
 else check "compat: 최소 판 Python에서 f-string 식 안 역슬래시를 잡는다" bash -c 'grep -q "컴파일 실패 .*fs.py:2" <<<"$0"' "$co"; fi
 U8=$(locale -a 2>/dev/null | grep -iE '^(ko_KR|en_US|C)\.utf-?8$' | head -1); U8=${U8:-C.UTF-8}
@@ -954,7 +955,7 @@ json.dump(ms, open(p, "w"), ensure_ascii=False)
 PY
 }
 done_msg msg_v1 ctx_nowhere2 "결과: 통과"; add_msg msg_q1 question ctx_ad1 "임계값을 설정으로 빼도 되나"
-# drive 첫 실행은 시작점을 지금으로 잡아 그 전 메일을 건너뛴다(v0.20.2, 아래 '첫 실행' 시험). 여기서는 방금 온 메일을 묶는 것을 보므로 --replay
+# drive 첫 실행은 시작점을 지금으로 잡아 그 전 메일을 건너뛴다(v0.22.1, 아래 '첫 실행' 시험). 여기서는 방금 온 메일을 묶는 것을 보므로 --replay
 o=$($AD $SW python3 $T/drive.py --once --replay 2>&1)
 jd=$(python3 -c 'import json; print(json.load(open("orchestration/state/drive.json"))["active"])')
 check "drive: [판단] 줄과 워커 질문을 판단 세션 하나에(메인 체크아웃, 명세에 두 건)" bash -c 'grep -q "\[판단 세션\] 1번(ctx_u[0-9]*)에 2건" <<<"$0" && grep -q "dispatch.tsv에 없는 투입" orchestration/state/drive/judge-1.md && grep -q "메시지 msg_q1(question" orchestration/state/drive/judge-1.md && ! grep -q "{items}\|{n}\|{master_run}" orchestration/state/drive/judge-1.md && grep "worker-start" "$1/sw/calls.log" | tail -1 | grep -q -- "--worktree path:.* --agent claude"' "$o" "$W"
@@ -1184,7 +1185,7 @@ check "launch 자동 정리는 한 시간에 한 번(sweep_due) · cleanup.auto_
 import sys,json,time; sys.path.insert(0,'$T'); import worktree_sweep as w, kitlib
 cfg=kitlib.load_config('.'); assert not w.sweep_due('.',cfg)
 cfg['cleanup']={'auto_sweep': False}; assert not w.sweep_due('.',cfg)"
-# v0.20.2: 키트가 연결된 워크트리(예: dev 줄기)에 있어도 Orca에는 메인 체크아웃 경로(또는 kit.yaml orca.repo)로 묻는다.
+# v0.22.1: 키트가 연결된 워크트리(예: dev 줄기)에 있어도 Orca에는 메인 체크아웃 경로(또는 kit.yaml orca.repo)로 묻는다.
 # 예전에는 path:<연결된 워크트리>로 물어 repo_not_found(현장). 상태(sweep.json·kit.db)는 도구가 도는 워크트리에 쓴다
 DEV="$W/swp-dev"; git worktree add -q -b swp-dev "$DEV" HEAD
 rm -f orchestration/state/sweep.json; : > "$W/swp.log"
@@ -1948,7 +1949,7 @@ jo10=$($V161 FAKE_INBOX=v163-inbox.json FAKE_NEW_DID=ctx_j91 python3 $T/drive.py
 check "drive: 0.16 전 상태에서 올라올 때 처리 표시 없는 옛 답장은 버리지 않고 판단 안건으로 올린다" bash -c '
 grep -q "\[판단 세션\] 91번(ctx_j91)에 1건" <<<"$0" && grep -q "msg_old_open" orchestration/state/drive/judge-91.md && ! grep -q "msg_old_done" orchestration/state/drive/judge-91.md' "$jo10"
 rm -f v163-inbox.json
-# v0.20.2: drive를 처음 돌리는 프로젝트(상태 없음) — 시작점을 지금으로 잡아 그 전 메일(질문·status·worker_done)을 첫 판단 안건으로 올리지 않는다.
+# v0.22.1: drive를 처음 돌리는 프로젝트(상태 없음) — 시작점을 지금으로 잡아 그 전 메일(질문·status·worker_done)을 첫 판단 안건으로 올리지 않는다.
 # 메일은 Orca `inbox --full`의 실제 꼴(created_at ISO 문자열 · read 0/1 · handled 없음)로 만든다(예전 시험은 createdAt 숫자·handled만 썼다)
 cp orchestration/state/drive.json "$W/drive.json.pre-seed"; rm -f orchestration/state/drive.json
 python3 - <<'PY'
@@ -2113,7 +2114,7 @@ assert new == old == ((False, ["f.txt"]), (True, [])), (new, old)
 assert cnt() == c0
 print("OLDGIT-OK")
 
-# (4) 작성 시각: createdAt 숫자(밀리초·초) · inbox --full의 created_at ISO 문자열(v0.20.2 — 전에는 0이 나와 나이 검사가 꺼졌다) · 못 읽으면 0
+# (4) 작성 시각: createdAt 숫자(밀리초·초) · inbox --full의 created_at ISO 문자열(v0.22.1 — 전에는 0이 나와 나이 검사가 꺼졌다) · 못 읽으면 0
 assert kitlib.msg_epoch({"createdAt": 1764500000000}) == 1764500000.0 and kitlib.msg_epoch({}) == 0.0 and kitlib.msg_epoch({"createdAt": "어제"}) == 0.0
 assert kitlib.msg_epoch({"created_at": "2025-11-30T10:53:20Z"}) == 1764500000.0 == kitlib.msg_epoch({"createdAt": "2025-11-30T10:53:20Z"})
 assert abs(kitlib.msg_epoch({"created_at": "2025-11-30T19:53:20.123456789+09:00"}) - 1764500000.123) < 0.01 and kitlib.msg_epoch({"created_at": "2025-11-30 10:53:20"}) == 1764500000.0
@@ -2224,7 +2225,9 @@ ptmsg ctx_pte msg_pt3
 echo '[{"dispatchId": "ctx_pte", "state": "succeeded", "terminal": "term_pt2", "terminalState": "retained"}]' > "$W/v161-workers.json"
 fb0=$(wc -l < orchestration/state/route_feedback.tsv); dp0=$(wc -l < orchestration/state/dispatch.tsv)
 ao3=$($V161 FAKE_INBOX=v17-inbox.json FAKE_NEW_DID=ctx_ptx python3 $T/advance.py 2>&1)
-check "advance: 사전 시험 명령을 실행하지 못한 것(rc 127)은 환경 문제 — 실적에 실패로 적지 않고 보완도 내지 않는다" bash -c 'grep -q "^\[판단\] X-PT: 사전 시험 명령을 실행하지 못했다" <<<"$0" && test "$(wc -l < orchestration/state/route_feedback.tsv)" = "$1" && test "$(wc -l < orchestration/state/dispatch.tsv)" = "$2"' "$ao3" "$fb0" "$dp0"
+check "advance: 사전 시험 명령을 실행하지 못한 것(rc 127)은 환경 문제 — 실적에 실패로 적지 않고 보완도 내지 않고, 검토는 막지 않는다" bash -c 'grep -q "^\[참고\] X-PT: 사전 시험 명령을 실행하지 못했다.*사전 시험 없이 검토로" <<<"$0" && grep -q "^\[자동\] X-PT: 구현 통과 → status review · 검토 투입" <<<"$0" && test "$(wc -l < orchestration/state/route_feedback.tsv)" = "$1" && test "$(wc -l < orchestration/state/dispatch.tsv)" -eq "$(($2 + 1))" && tail -1 orchestration/state/dispatch.tsv | grep -q "ctx_ptx"' "$ao3" "$fb0" "$dp0"
+# 뒤 시험은 '검토가 나가지 않은 상태'에서 이어진다 — 방금 나간 검토 투입을 되돌린다
+sedi '$d' orchestration/state/dispatch.tsv; python3 $T/task_status.py X-PT running >/dev/null
 python3 - <<'PY'
 import yaml
 p = "orchestration/kit.yaml"; d = yaml.safe_load(open(p))
@@ -2285,7 +2288,8 @@ with shared.open("r") as held, patch.object(kitlib, "locked", probe):
     else:
         raise AssertionError("gate did not take the shared lock")
 PYLOCK
-gate_wt="$(git rev-parse --absolute-git-dir)/orca-kit/gate/int-api"
+gate_wt="$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import kitlib; print(kitlib.gate_root(".") / "int-api")' "$T")"
+check "gate: 관문 워크트리는 저장소 .git 밖에 둔다(웹 빌드 도구가 .git 아래 모듈을 내주지 않는다)" bash -c 'case "$0" in "$(git rev-parse --absolute-git-dir)"/*) exit 1;; esac; test -e "$0/.git"' "$gate_wt"
 check "gate: 저장된 기준 결과를 쓸 때도 관문 워크트리를 통합 브랜치 끝으로 되돌린다" test "$(git -C "$gate_wt" rev-parse HEAD)" = "$pt_api"
 ptmsg ctx_pte msg_pt5
 ao5=$($V161 FAKE_INBOX=v17-inbox.json FAKE_NEW_DID=ctx_ptb python3 $T/advance.py 2>&1)
@@ -3006,6 +3010,234 @@ mv orchestration/models.yaml "$W/models.yaml.bak"
 python3 $T/dashboard/build.py --out $W/dash3.html >/dev/null 2>&1
 check "대시보드: models.yaml 없어도 보드는 나오고 구독 칩은 없음" bash -c 'grep -q "id=\"ov-board\"" $0 && ! grep -q "class=\"subs\"" $0' "$W/dash3.html"
 mv "$W/models.yaml.bak" orchestration/models.yaml
+
+# ─── v0.21.0: 공고 모의 실행(2026-12)에서 자동화를 멈추게 한 결함 ───
+k57=$(KIT_GATE_ROOT= python3 - "$T" "$W" <<'PY' 2>&1
+import json, os, sys, time
+from pathlib import Path
+sys.path.insert(0, sys.argv[1]); W = Path(sys.argv[2])
+import advance, kitlib, quota_switch, routing, status
+repo = kitlib.repo_root(None); cfg = kitlib.load_config(repo)
+
+# (1) 관문 워크트리 자리: 저장소 .git 밖 · 환경 변수 · 설정 · 저장소마다 다른 폴더
+gd = kitlib.slots_dir(repo).parent.parent
+root = kitlib.gate_root(repo, cfg)
+assert gd not in root.parents and root != gd, root
+assert str(root).startswith(os.environ["XDG_CACHE_HOME"]), root
+os.environ["KIT_GATE_ROOT"] = str(W / "gate-env")
+ge = kitlib.gate_root(repo, cfg)
+assert ge.parent == (W / "gate-env").resolve() and ge.name == root.name, ge   # 같은 루트를 줘도 저장소마다 다른 폴더
+del os.environ["KIT_GATE_ROOT"]
+assert kitlib.gate_root(repo, {"flow": {"gate": {"worktree_root": str(W / "gate-cfg")}}}).parent == (W / "gate-cfg").resolve()
+print("ROOT-OK")
+
+# (2) 관문 대상: 체계 작업(L0, sys/<ID> → main)은 관문으로. 통합 브랜치·main에서 직접 하는 작업과 req → main은 아니다
+mk = lambda **k: dict({"id": "Z", "layer": "L0", "branch": "sys/Z", "base": "main", "status": "review"}, **k)
+assert kitlib.is_gate_target(mk(), cfg)
+assert not kitlib.is_gate_target(mk(branch="main"), cfg) and not kitlib.is_gate_target(mk(branch="int/common"), cfg)
+assert not kitlib.is_gate_target(mk(layer="L2", branch="req/Z"), cfg) and not kitlib.is_gate_target(mk(layer="L1"), cfg)
+print("SYS-OK")
+
+# (3) 투입 실패 원인: 마지막 줄('취소로 닫았다')이 아니라 Orca가 거절한 이유를 고르고 전체 출력을 남긴다
+out = "  worker-start 실패(task_1). 다시 실행하지 말고 failedStage를 확인하라:\n" \
+      '{"ok":false,"error":{"code":"invalid_argument","message":"Agent claude model haiku does not support effort high"}}\n' \
+      "  Orca Task task_1: 취소로 닫았다(worker-start 실패)"
+why = advance.launch_why(repo, "X-WHY", out)
+assert "does not support effort high" in why and "launch-fail-X-WHY.log" in why, why
+assert (routing.state_dir(repo) / "advance" / "launch-fail-X-WHY.log").read_text(encoding="utf-8") == out
+assert advance.launch_why(repo, "X-WHY", "") == "?"
+print("WHY-OK")
+
+# (4) 화면 문구로만 잡힌 한도: 사용량 조회에 안 나와도 한도 정지로 넘긴다 · 조회로 이미 잡힌 것은 건너뛴다 · 끝난 작업의 옛 오류 중단은 알리지 않는다
+esc = lambda did, body: {"id": "m_" + did, "subject": "Worker stopped on an error", "body": body, "payload": json.dumps({"dispatchId": did, "stopReason": "errored"})}
+rows = {d: {"did": d, "kit_id": k, "ts": "2026-12-05 01:00:0%d" % i, "agent": "antigravity", "key": "agy-gemini-neon", "mode": "review", "model": "gemini-4-neon-high", "title": k}
+        for i, (d, k) in enumerate([("ctx_q1", "A-1"), ("ctx_q2", "A-2"), ("ctx_q3", "A-3"), ("ctx_q4", "A-4")])}
+o = {"workers": [], "by_dispatch": {}, "escalations": [
+    esc("ctx_q1", "x\nLast output:\n⚠ Individual quota reached. Resets in 103h 5m"),
+    esc("ctx_q2", "x\nLast output:\nYou've hit your usage limit"),
+    esc("ctx_q3", "x\nLast output:\nTraceback: boom"),
+    esc("ctx_q4", "x\nLast output:\nTraceback: boom"),
+    esc("ctx_q5", "x\nLast output:\nAssertionError: rate limit must return 429")]}
+rows["ctx_q5"] = dict(rows["ctx_q3"], did="ctx_q5", kit_id="A-5", title="A-5")
+tasks = {"A-1": {"status": "review"}, "A-2": {"status": "review"}, "A-3": {"status": "running"}, "A-4": {"status": "merged"}, "A-5": {"status": "running"}}
+found, errs = status.turn_stops(repo, o, rows, {"ctx_q2"}, tasks)
+assert [(x["dispatch"], x["kind"]) for x in found] == [("ctx_q1", "quota_screen")], found
+assert "Individual quota reached" in found[0]["evidence"]
+assert [x["dispatch"] for x in errs] == ["ctx_q3", "ctx_q5"], errs   # 시험 출력 속 'rate limit'은 한도 정지가 아니다 → 오류 중단으로 사람이 본다
+# 검토 독립성이 model 단위여도 한도가 찬 구독은 후보에서 빠진다
+seen = {}
+orig = routing.route
+routing.route = lambda *a, **k: (seen.update(k), {"key": ""})[1]
+try:
+    pol2 = {"routing": {"cross_review": "model"}}
+    quota_switch.decide(repo, cfg, {"A-1": {"id": "A-1"}}, {"models": {}, "agents": {}}, pol2,
+                        {"kit_id": "A-1", "kind": "quota_screen", "agent": "antigravity", "key": "", "mode": "review", "resets": None, "windows": [], "evidence": "quota reached"}, {}, set())
+finally:
+    routing.route = orig
+assert "antigravity" in (seen.get("exclude_agents") or set()), seen
+assert quota_switch.screen_minutes("Resets in 2h22m") == 142 and quota_switch.screen_minutes("resets in 103 hours") == 6180
+assert quota_switch.screen_minutes("Resets in 45 min") == 45 and quota_switch.screen_minutes("no time here") == 120
+print("QUOTA-OK")
+PY
+)
+check "v0.21.0 단위: 관문 워크트리는 .git 밖(환경 변수·설정으로 바꿈) · 체계 작업(sys/<ID> → main)은 관문 대상" bash -c 'grep -q ROOT-OK <<<"$0" && grep -q SYS-OK <<<"$0"' "$k57"
+check "v0.21.0 단위: 투입 실패 원인은 Orca가 거절한 이유를 남긴다 · 화면 문구로만 잡힌 한도는 한도 정지로 · 끝난 작업의 옛 오류 중단은 알리지 않는다" bash -c 'grep -q WHY-OK <<<"$0" && grep -q QUOTA-OK <<<"$0"' "$k57"
+cp orchestration/tasks.yaml "$W/k57-tasks.yaml"
+python3 - <<'PY'
+import yaml
+p = "orchestration/tasks.yaml"; d = yaml.safe_load(open(p))
+for x in d["tasks"]:
+    if x["id"] == "X-DOC":
+        x["status"] = "review"; x["hold"] = "범위 결정 필요: 마스터 결정 대기"
+yaml.safe_dump(d, open(p, "w"), allow_unicode=True, sort_keys=False)
+PY
+mkdir -p orchestration/state/advance; echo "# 지적" > orchestration/state/advance/k57.md
+ho=$(python3 $T/launch.py --dry-run --retry orchestration/state/advance/k57.md --suffix r1 X-DOC 2>&1); hrc=$?
+hf=$(python3 $T/launch.py --dry-run --force --retry orchestration/state/advance/k57.md --suffix r1 X-DOC 2>&1); hfrc=$?
+check "launch --retry: 보류(hold) 중인 작업에는 보완을 내지 않는다(--force로만)" bash -c 'test "$2" != 0 && grep -q "보류 중: 범위 결정 필요" <<<"$0" && ! grep -q "보류 중" <<<"$1"' "$ho" "$hf" "$hrc"
+cp "$W/k57-tasks.yaml" orchestration/tasks.yaml; rm -f orchestration/state/advance/k57.md
+eo=$(KIT_REVIEW_AGENT=claude KIT_REVIEW_MODEL=haiku KIT_REVIEW_EFFORT=high python3 $T/launch.py --dry-run --review --force X-DOC 2>&1)
+check "launch: 고른 모델이 받지 않는 effort는 뺀다(review.effort가 라우팅·지정 모델과 안 맞는 경우)" bash -c 'grep -q "claude-haiku는 effort를 받지 않는다" <<<"$0" && grep -q "worker-start.*--model haiku" <<<"$0" && ! grep -q "worker-start.*--effort" <<<"$0"' "$eo"
+# 체계 작업(L0, sys/<ID> → main) 관문: main 체크아웃에 도구가 쓴 상태 파일 변경이 남아 있어도 겹치지 않으면 반영한다
+cp orchestration/tasks.yaml "$W/k57-tasks2.yaml"; cp orchestration/kit.yaml "$W/k57-kit2.yaml"; k57_main=$(git rev-parse main); k57_cur=$(git branch --show-current)
+git branch -f sys/X-SYS main >/dev/null; git worktree add -q "$W/wt-x-sys" sys/X-SYS
+mkdir -p "$W/wt-x-sys/system"; echo ok > "$W/wt-x-sys/system/e2e.txt"; git -C "$W/wt-x-sys" add -A; git -C "$W/wt-x-sys" commit -qm "[S] X-SYS 종단"
+git worktree remove --force "$W/wt-x-sys"
+python3 - <<'PY'
+import yaml
+p = "orchestration/tasks.yaml"; d = yaml.safe_load(open(p))
+d["tasks"].append({"id": "X-SYS", "title": "체계 통합 시험", "layer": "L0", "module": "system", "branch": "sys/X-SYS", "base": "main",
+                   "deps": [], "write_scope": ["system/"], "acceptance": "종단", "status": "review", "review": False})
+yaml.safe_dump(d, open(p, "w"), allow_unicode=True, sort_keys=False)
+p = "orchestration/kit.yaml"; d = yaml.safe_load(open(p))
+d["project"]["build_cmd"] = "true"; d["project"]["test_cmd"] = "test -f system/e2e.txt"; d.setdefault("flow", {}).setdefault("gate", {})["smoke_cmd"] = ""
+yaml.safe_dump(d, open(p, "w"), allow_unicode=True, sort_keys=False)
+PY
+so=$(python3 $T/gate.py --no-push X-SYS 2>&1); src=$?
+check "gate: 체계 작업(sys/<ID> → main)을 병합하고, main 체크아웃의 겹치지 않는 미커밋 변경(tasks.yaml)은 막지 않는다" bash -c 'test "$1" = 0 && test "$2" = main && git merge-base --is-ancestor sys/X-SYS main && test -f system/e2e.txt && grep -A12 "id: X-SYS" orchestration/tasks.yaml | grep -q "status: merged"' "$so" "$src" "$k57_cur"
+git reset -q --hard "$k57_main" 2>/dev/null; cp "$W/k57-tasks2.yaml" orchestration/tasks.yaml; cp "$W/k57-kit2.yaml" orchestration/kit.yaml; git branch -D sys/X-SYS >/dev/null 2>&1
+# kit.py bootstrap --step manager: Orca에 등록되지 않은 저장소면 등록하고 한 번 더 띄운다
+cat > "$W/fake-orca-reg" <<'SH'
+#!/bin/sh
+echo "$*" >> "$FAKE_REG_LOG"
+case "$*" in
+  "repo add"*) touch "$FAKE_REG_LOG.added"; echo '{"ok":true}'; exit 0 ;;
+  *worker-start*) if [ -f "$FAKE_REG_LOG.added" ]; then echo '{"ok":true,"result":{"dispatchId":"ctx_ab12cd34"}}'; exit 0; fi
+     echo '{"ok":false,"error":{"code":"selector_not_found","message":"No workspace matches --worktree"}}' >&2; exit 1 ;;
+esac
+echo '{"ok":true}'
+SH
+chmod +x "$W/fake-orca-reg"; : > "$W/reg.log"; rm -f "$W/reg.log.added"
+cp orchestration/kit.yaml "$W/k57-kit.yaml"
+python3 - <<'PY'
+import re
+p = "orchestration/kit.yaml"; t = open(p).read()
+t = re.sub(r"(?m)^(\s*)master_run:.*$", r'\1master_run: "run_aa11bb22"', t, 1)
+open(p, "w").write(t)
+PY
+ro=$(ORCA_CLI_COMMAND="$W/fake-orca-reg" FAKE_REG_LOG="$W/reg.log" $KIT bootstrap --target . --step manager 2>&1); rrc=$?
+check "kit.py bootstrap --step manager: 등록되지 않은 저장소면 orca repo add 뒤 다시 띄운다" bash -c 'test "$1" = 0 && grep -q "Orca에 등록돼 있지 않다" <<<"$0" && test "$(grep -c worker-start "$2")" = 2 && grep -q "^repo add --path" "$2" && grep -q "ctx_ab12cd34" orchestration/kit.yaml' "$ro" "$rrc" "$W/reg.log"
+cp "$W/k57-kit.yaml" orchestration/kit.yaml
+
+# ─── v0.22.0: 독립 채점(grade.py) ───
+cp orchestration/kit.yaml "$W/k58-kit.yaml"; k58_head=$(git rev-parse HEAD)
+mkdir -p docs/05_reports docs/01_requirements docs/06_evidence/X-G custom/reports/deep
+printf '# 요구\n\n| 번호 | 내용 |\n|---|---|\n| R-1 | 가 |\n| R-2 | 나 |\n| R-3 | 다 |\n| R-4 | 라 |\n' > docs/05_reports/00_원요구.md
+printf '# 충족표\n\n| 번호 | 명칭 | 근거 | 판정 |\n|---|---|---|---|\n| R-1 | 가 | 충족하는 근거 | ● |\n| R-2 | 나 | x | ● |\n| R-3 | 다 | x | ◎ |\n| R-4 | 라 | x | ◐ |\n' > docs/05_reports/01_요구사항충족표_20261205.md
+echo secret > docs/06_evidence/X-G/report.md; echo a > custom/reports/a.md; echo b > custom/reports/deep/b.md; echo old > GRADE.md
+python3 - <<'PY'
+import yaml
+p = "orchestration/kit.yaml"; d = yaml.safe_load(open(p))
+d["grade"] = {"source": "docs/05_reports/00_원요구.md", "table": "docs/05_reports/01_요구사항충족표_*.md", "ids": ["R-1", "R-2", "R-3", "R-4"],
+              "report": "GRADE.md", "hide": ["custom/reports/*.md"]}
+d.setdefault("orca", {})["work_run"] = "run_k58"
+yaml.safe_dump(d, open(p, "w"), allow_unicode=True, sort_keys=False)
+PY
+git add -A >/dev/null; git commit -qm "[L0] k58 fixture" >/dev/null
+echo staged > k58-staged.txt; git add k58-staged.txt; k58_before="$(git rev-parse HEAD) $(git diff --cached --name-only | tr '\n' ' ')"
+gp=$(python3 $T/grade.py prepare 2>&1); gb=$(sed -n 's/^가린 사본: \(grade\/[0-9-]*\) .*/\1/p' <<<"$gp")
+k58_after="$(git rev-parse HEAD) $(git diff --cached --name-only | tr '\n' ' ')"
+check "grade prepare: 자체 판정·증적·세션 지시문·지난 채점 보고서를 뺀 부모 없는 사본 브랜치(가린 폴더 안에 있어도 원 요구 문서는 남긴다, 무늬는 구간 단위)" bash -c 'b=$1; test -n "$b" && test "$(git rev-list --count "$b")" = 1 && for f in orchestration/kit.yaml AGENTS.md GRADE.md docs/05_reports/01_요구사항충족표_20261205.md docs/06_evidence/X-G/report.md custom/reports/a.md; do ! git cat-file -e "$b:$f" 2>/dev/null || exit 1; done; git cat-file -e "$b:docs/05_reports/00_원요구.md" && git cat-file -e "$b:custom/reports/deep/b.md"' _ "$gb"
+check "grade prepare: 작업 트리·HEAD·준비해 둔 변경(staged)을 건드리지 않는다" bash -c 'test "$0" = "$1" && test -f k58-staged.txt && git diff --quiet HEAD -- docs custom' "$k58_before" "$k58_after"
+git reset -q HEAD k58-staged.txt; rm -f k58-staged.txt
+k58=$(python3 - "$T" <<'PY' 2>&1
+import sys
+sys.path.insert(0, sys.argv[1])
+import grade, kitlib, routing
+repo = kitlib.repo_root(None); cfg = kitlib.load_config(repo)
+_, tasks = kitlib.all_tasks(repo, cfg)
+orig = grade.impl_agents
+used = {"claude": 9, "codex": 7}
+grade.impl_agents = lambda r, t: used
+try:
+    dec, indep, why = grade.pick_grader(repo, cfg, tasks)
+    assert dec and indep and dec["agent"] not in used, (used, why)
+    print("PICK-OK", dec["agent"])
+    grade.impl_agents = lambda r, t: {a: 5 for a in ("claude", "codex", "antigravity", "grok")}
+    dec2, indep2, why2 = grade.pick_grader(repo, cfg, tasks)
+    assert dec2 and not indep2 and "독립성 약함" in why2 and "구현에 쓰지 않은 구독이 없다" in why2, why2
+    print("WEAK-OK")
+finally:
+    grade.impl_agents = orig
+# 경로 무늬: 구간 단위(* 는 '/'를 넘지 않는다) · 폴더 무늬는 그 아래 전부
+hit = grade.path_hit
+assert hit("custom/reports/*.md", "custom/reports/a.md") and not hit("custom/reports/*.md", "custom/reports/deep/b.md")
+assert hit("custom/*/", "custom/reports/deep/b.md") and hit("docs/05_reports", "docs/05_reports/x/y.md") and not hit("docs/05", "docs/05_reports/x.md")
+assert hit("문서/*표.md", "문서/충족표.md")
+print("PATH-OK")
+# 표 읽기: 판정 열은 머리글로 정한다(근거 칸의 '충족…' 문장을 판정으로 읽지 않는다) · 낱말·기호는 정확히 · 번호 꼴을 가리지 않는다
+tb, bad = grade.parse_table("## 판정\n| 번호 | 근거 | 판정 |\n|---|---|---|\n| R-1 | 충족하지 못함 | 미충족 |\n| SFR 001 | 충족 | 부분 |\n| 1.2.3 | x | **모의 충족** |\n| 요구-001 | x | ● 충족 |\n")
+assert tb == {"R-1": 0, "SFR 001": 1, "1.2.3": 2, "요구-001": 3} and not bad, (tb, bad)
+tb, bad = grade.parse_table("| 번호 | 판정 |\n|---|---|\n| R-1 | 충족(조건부) |\n| R-2 | 충족 |\n| R-2 | 부분 |\n", ["R-1", "R-2"])
+assert tb == {"R-2": 3} and len(bad) == 2 and "읽지 못했다" in bad[0] and "두 번" in bad[1], (tb, bad)
+tb, bad = grade.parse_table("# r\n| 번호 | 판정 |\n|---|---|\n| R-1 | 부분 |\n\n## 판정\n| 번호 | 판정 |\n|---|---|\n| R-1 | 충족 |\n\n## 집계\n| 번호 | 판정 |\n|---|---|\n| R-1 | 미충족 |\n")
+assert tb == {"R-1": 3}, tb
+print("TABLE-OK")
+PY
+)
+check "grade 단위: 구현에 쓰지 않은 구독 고르기 · 경로 무늬(구간 단위) · 판정 표 읽기(머리글로 판정 열, 근거 문장·'충족(조건부)'을 판정으로 읽지 않음, 번호 꼴 무관, 중복 번호)" bash -c 'for k in PICK-OK WEAK-OK PATH-OK TABLE-OK; do grep -q "$k" <<<"$0" || exit 1; done' "$k58"
+# 이 시험 저장소는 네 구독을 모두 구현에 썼다 → 독립 구독이 없다
+gd0=$(python3 $T/grade.py launch --dry-run 2>&1); gd0rc=$?
+gda=$(python3 $T/grade.py launch --dry-run --agent codex 2>&1); gdarc=$?
+gd=$(python3 $T/grade.py launch --dry-run --allow-used 2>&1); gdrc=$?
+check "grade launch: 구현에 쓴 구독으로는 멈춘다(자동으로 고른 것도, --agent로 직접 고른 것도 --allow-used가 있어야), --dry-run은 명세와 명령만" bash -c 'test "$3" = 1 && grep -q "독립성 약함" <<<"$0" && ! grep -q "worker-start" <<<"$0" && test "$4" = 1 && grep -q -- "--allow-used" <<<"$1" && ! grep -q "worker-start" <<<"$1" && test "$5" = 0 && grep -q "worker-start.*--base-branch grade/.*--run run_k58" <<<"$2" && grep -q "이 세션의 구독은 이 저장소의 구현에도 쓰였다" <<<"$2" && test "$(git branch --list "grade/*" | wc -l | tr -d " ")" = 1' "$gd0" "$gda" "$gd" "$gd0rc" "$gdarc" "$gdrc"
+# 실제 투입(Orca 대역): 명세는 표준 입력으로, 회차 기록·dispatch 기록이 남는다. dispatch가 만들어진 채 실패해도 기록은 남고 다시 띄우라고 하지 않는다
+cat > "$W/fake-orca-grade" <<'SH'
+#!/bin/sh
+echo "$*" >> "$FAKE_G_LOG"
+case "$*" in *worker-start*) cat > "$FAKE_G_LOG.spec"; echo "{\"ok\":${FAKE_G_OK:-true},\"result\":{\"dispatchId\":\"${FAKE_G_DID:-ctx_g1}\"}}"; test "${FAKE_G_OK:-true}" = true; exit $? ;; esac
+echo '{"ok":true}'
+SH
+chmod +x "$W/fake-orca-grade"; : > "$W/g.log"
+gl=$(ORCA_CLI_COMMAND="$W/fake-orca-grade" FAKE_G_LOG="$W/g.log" python3 $T/grade.py launch --allow-used 2>&1); glrc=$?
+gl2=$(ORCA_CLI_COMMAND="$W/fake-orca-grade" FAKE_G_LOG="$W/g.log" FAKE_G_OK=false FAKE_G_DID=ctx_g2 python3 $T/grade.py launch --allow-used 2>&1); gl2rc=$?
+check "grade launch: 명세를 표준 입력으로 넘기고 회차·dispatch를 기록한다 · dispatch가 만들어진 채 실패하면 기록을 남기고 다시 띄우라고 하지 않는다" bash -c 'test "$2" = 0 && grep -q "compare --dispatch ctx_g1" <<<"$0" && grep -q "원 요구 문서: .docs/05_reports/00_원요구.md" "$4.spec" && grep -q "R-1, R-2, R-3, R-4" "$4.spec" && grep -q "worker-start --spec-file - " "$4" && test "$3" = 1 && grep -q "ctx_g2는 만들어졌지만" <<<"$1" && grep -q "다시 내지 말고" <<<"$1" && python3 orchestration/tools/grade.py status | grep -c "dispatch ctx_g" | grep -qx 2 && grep -q "GRADE .*ctx_g1" orchestration/state/dispatch.tsv' "$gl" "$gl2" "$glrc" "$gl2rc" "$W/g.log"
+# 보고서 찾기: 그 회차 워커의 워크트리 브랜치에서(가린 사본 뒤에 커밋된 것만). advance는 어느 회차의 보고든 채점 보고로 알아본다
+g1_branch=$(python3 -c 'import sys,json; sys.path.insert(0,sys.argv[1]); import store,kitlib,grade; r=grade.find_run(store.kv_get(kitlib.repo_root(None),"grade",{}),"ctx_g1"); print(r["branch"], r["name"])' "$T")
+git worktree add -q -b "wk/${g1_branch#* }" "$W/${g1_branch#* }" "${g1_branch% *}"
+printf '# 독립 채점 보고서\n\n## 판정\n| 번호 | 판정 | 근거 | 빠진 것 |\n|---|---|---|---|\n| R-1 | 충족 | a | |\n| R-2 | 부분 | 충족된다고 적혀 있으나 연결 안 됨 | 연결 |\n| R-3 | 모의 충족 | c | |\n| R-4 | 충족 | d | |\n' > "$W/${g1_branch#* }/GRADE.md"
+git -C "$W/${g1_branch#* }" add GRADE.md; git -C "$W/${g1_branch#* }" commit -qm "채점 보고서"
+gc=$(python3 $T/grade.py compare --dispatch ctx_g1 2>&1); gcrc=$?
+check "grade compare: 그 회차 워커 브랜치의 보고서를 찾아 대조하고, 자체 기호가 채점보다 높은 행이 있으면 종료코드 1(낮은 행은 알리기만)" bash -c 'test "$1" = 1 && grep -q "채점 보고서: wk/grade-.*:GRADE.md" <<<"$0" && grep -q "\[과대\] R-2: 자체 충족 > 채점 부분" <<<"$0" && grep -q "\[낮음\] R-4: 자체 부분 < 채점 충족" <<<"$0" && ! grep -q "\[과대\] R-[134]" <<<"$0"' "$gc" "$gcrc"
+sedi 's/| R-2 | 나 | x | ● |/| R-2 | 나 | x | ◐ |/' docs/05_reports/01_요구사항충족표_20261205.md
+gc2=$(python3 $T/grade.py compare --dispatch ctx_g1 2>&1); gc2rc=$?
+sedi '/^| R-3 /d' "$W/${g1_branch#* }/GRADE.md"; git -C "$W/${g1_branch#* }" commit -qam "한 줄 빠짐"
+gc3=$(python3 $T/grade.py compare --dispatch ctx_g1 2>&1); gc3rc=$?
+check "grade compare: 과대 행을 내리면 통과하고, 채점 보고서가 대상 번호를 빠뜨리면 통과시키지 않는다" bash -c 'test "$2" = 0 && grep -q "높은 행 0건" <<<"$0" && test "$3" = 1 && grep -q "\[채점 없음\].*R-3" <<<"$1"' "$gc2" "$gc3" "$gc2rc" "$gc3rc"
+ga=$(python3 - "$T" <<'PY' 2>&1
+import sys
+sys.path.insert(0, sys.argv[1])
+import grade, kitlib, store
+st = store.kv_get(kitlib.repo_root(None), "grade", {})
+assert [r["dispatch"] for r in grade.runs_of(st)] == ["ctx_g1", "ctx_g2"] and grade.find_run(st)["dispatch"] == "ctx_g2"
+assert grade.find_run(st, "ctx_g1")["started"] and not grade.find_run(st, "ctx_g2")["started"]
+print("RUNS-OK")
+PY
+)
+check "grade: 회차마다 기록을 따로 두어 앞 회차의 보고도 찾는다" grep -q RUNS-OK <<<"$ga"
+git worktree remove --force "$W/${g1_branch#* }" 2>/dev/null; git branch -D "wk/${g1_branch#* }" >/dev/null 2>&1
+for b in $(git branch --list "grade/*" --format='%(refname:short)'); do git branch -D "$b" >/dev/null 2>&1; done
+git reset -q --hard "$k58_head"; cp "$W/k58-kit.yaml" orchestration/kit.yaml; rm -rf custom orchestration/state/grade.json
 
 echo
 echo "결과: 통과 $pass · 실패 $fail  (작업 폴더 $W)"
