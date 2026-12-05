@@ -50,6 +50,16 @@ spec_templates:
 cleanup:
   auto_sweep: true             # launch.sh가 한 시간에 한 번 끝난 워커 워크트리를 정리한다(작업 merged·변경 없음·진행 중 디스패치 없음·1시간 넘게 쉼·고정 안 됨). 미리 보기: worktree_sweep.py
 
+# 독립 채점(tools/grade.py · procedures/grade.md): 원 요구 문서와 저장소만으로, 구현에 쓰지 않은 구독이 요구사항별로 판정한다
+grade:
+  source: ""                   # 원 요구 문서(제안요청서·과업내용서·요구 명세). 채점자의 유일한 기준. 우리가 다시 풀어 쓴 문서를 넣지 않는다
+  table: ""                    # 자체 충족표(와일드카드 가능). 첫 칸이 번호, 판정 칸은 기호(● ◎ ◐ ○) 또는 낱말(충족·모의 충족·부분·미충족) 하나만
+  table_column: ""             # 자체 충족표에서 판정으로 읽을 열의 머리글(비우면 머리글에 '판정'이 든 열)
+  ids: []                      # 판정 대상 요구사항 번호(충족률의 분모). 비우면 요구 문서의 번호 전부
+  run_hint: ""                 # 기동 절차가 적힌 곳(비우면 README·시연 문서)
+  hide: []                     # 기본(orchestration/·AGENTS.md·증적·05_reports·07_process·추적표·충족표) 밖에 더 가릴 경로
+  report: GRADE.md             # 채점자가 쓰는 보고서 파일
+
 review:
   agent: ""
   model: ""

@@ -3032,6 +3032,106 @@ ro=$(ORCA_CLI_COMMAND="$W/fake-orca-reg" FAKE_REG_LOG="$W/reg.log" $KIT bootstra
 check "kit.py bootstrap --step manager: 등록되지 않은 저장소면 orca repo add 뒤 다시 띄운다" bash -c 'test "$1" = 0 && grep -q "Orca에 등록돼 있지 않다" <<<"$0" && test "$(grep -c worker-start "$2")" = 2 && grep -q "^repo add --path" "$2" && grep -q "ctx_ab12cd34" orchestration/kit.yaml' "$ro" "$rrc" "$W/reg.log"
 cp "$W/k57-kit.yaml" orchestration/kit.yaml
 
+# ─── v0.22.0: 독립 채점(grade.py) ───
+cp orchestration/kit.yaml "$W/k58-kit.yaml"; k58_head=$(git rev-parse HEAD)
+mkdir -p docs/05_reports docs/01_requirements docs/06_evidence/X-G custom/reports/deep
+printf '# 요구\n\n| 번호 | 내용 |\n|---|---|\n| R-1 | 가 |\n| R-2 | 나 |\n| R-3 | 다 |\n| R-4 | 라 |\n' > docs/05_reports/00_원요구.md
+printf '# 충족표\n\n| 번호 | 명칭 | 근거 | 판정 |\n|---|---|---|---|\n| R-1 | 가 | 충족하는 근거 | ● |\n| R-2 | 나 | x | ● |\n| R-3 | 다 | x | ◎ |\n| R-4 | 라 | x | ◐ |\n' > docs/05_reports/01_요구사항충족표_20261205.md
+echo secret > docs/06_evidence/X-G/report.md; echo a > custom/reports/a.md; echo b > custom/reports/deep/b.md; echo old > GRADE.md
+python3 - <<'PY'
+import yaml
+p = "orchestration/kit.yaml"; d = yaml.safe_load(open(p))
+d["grade"] = {"source": "docs/05_reports/00_원요구.md", "table": "docs/05_reports/01_요구사항충족표_*.md", "ids": ["R-1", "R-2", "R-3", "R-4"],
+              "report": "GRADE.md", "hide": ["custom/reports/*.md"]}
+d.setdefault("orca", {})["work_run"] = "run_k58"
+yaml.safe_dump(d, open(p, "w"), allow_unicode=True, sort_keys=False)
+PY
+git add -A >/dev/null; git commit -qm "[L0] k58 fixture" >/dev/null
+echo staged > k58-staged.txt; git add k58-staged.txt; k58_before="$(git rev-parse HEAD) $(git diff --cached --name-only | tr '\n' ' ')"
+gp=$(python3 $T/grade.py prepare 2>&1); gb=$(sed -n 's/^가린 사본: \(grade\/[0-9-]*\) .*/\1/p' <<<"$gp")
+k58_after="$(git rev-parse HEAD) $(git diff --cached --name-only | tr '\n' ' ')"
+check "grade prepare: 자체 판정·증적·세션 지시문·지난 채점 보고서를 뺀 부모 없는 사본 브랜치(가린 폴더 안에 있어도 원 요구 문서는 남긴다, 무늬는 구간 단위)" bash -c 'b=$1; test -n "$b" && test "$(git rev-list --count "$b")" = 1 && for f in orchestration/kit.yaml AGENTS.md GRADE.md docs/05_reports/01_요구사항충족표_20261205.md docs/06_evidence/X-G/report.md custom/reports/a.md; do ! git cat-file -e "$b:$f" 2>/dev/null || exit 1; done; git cat-file -e "$b:docs/05_reports/00_원요구.md" && git cat-file -e "$b:custom/reports/deep/b.md"' _ "$gb"
+check "grade prepare: 작업 트리·HEAD·준비해 둔 변경(staged)을 건드리지 않는다" bash -c 'test "$0" = "$1" && test -f k58-staged.txt && git diff --quiet HEAD -- docs custom' "$k58_before" "$k58_after"
+git reset -q HEAD k58-staged.txt; rm -f k58-staged.txt
+k58=$(python3 - "$T" <<'PY' 2>&1
+import sys
+sys.path.insert(0, sys.argv[1])
+import grade, kitlib, routing
+repo = kitlib.repo_root(None); cfg = kitlib.load_config(repo)
+_, tasks = kitlib.all_tasks(repo, cfg)
+orig = grade.impl_agents
+used = {"claude": 9, "codex": 7}
+grade.impl_agents = lambda r, t: used
+try:
+    dec, indep, why = grade.pick_grader(repo, cfg, tasks)
+    assert dec and indep and dec["agent"] not in used, (used, why)
+    print("PICK-OK", dec["agent"])
+    grade.impl_agents = lambda r, t: {a: 5 for a in ("claude", "codex", "antigravity", "grok")}
+    dec2, indep2, why2 = grade.pick_grader(repo, cfg, tasks)
+    assert dec2 and not indep2 and "독립성 약함" in why2 and "구현에 쓰지 않은 구독이 없다" in why2, why2
+    print("WEAK-OK")
+finally:
+    grade.impl_agents = orig
+# 경로 무늬: 구간 단위(* 는 '/'를 넘지 않는다) · 폴더 무늬는 그 아래 전부
+hit = grade.path_hit
+assert hit("custom/reports/*.md", "custom/reports/a.md") and not hit("custom/reports/*.md", "custom/reports/deep/b.md")
+assert hit("custom/*/", "custom/reports/deep/b.md") and hit("docs/05_reports", "docs/05_reports/x/y.md") and not hit("docs/05", "docs/05_reports/x.md")
+assert hit("문서/*표.md", "문서/충족표.md")
+print("PATH-OK")
+# 표 읽기: 판정 열은 머리글로 정한다(근거 칸의 '충족…' 문장을 판정으로 읽지 않는다) · 낱말·기호는 정확히 · 번호 꼴을 가리지 않는다
+tb, bad = grade.parse_table("## 판정\n| 번호 | 근거 | 판정 |\n|---|---|---|\n| R-1 | 충족하지 못함 | 미충족 |\n| SFR 001 | 충족 | 부분 |\n| 1.2.3 | x | **모의 충족** |\n| 요구-001 | x | ● 충족 |\n")
+assert tb == {"R-1": 0, "SFR 001": 1, "1.2.3": 2, "요구-001": 3} and not bad, (tb, bad)
+tb, bad = grade.parse_table("| 번호 | 판정 |\n|---|---|\n| R-1 | 충족(조건부) |\n| R-2 | 충족 |\n| R-2 | 부분 |\n", ["R-1", "R-2"])
+assert tb == {"R-2": 3} and len(bad) == 2 and "읽지 못했다" in bad[0] and "두 번" in bad[1], (tb, bad)
+tb, bad = grade.parse_table("# r\n| 번호 | 판정 |\n|---|---|\n| R-1 | 부분 |\n\n## 판정\n| 번호 | 판정 |\n|---|---|\n| R-1 | 충족 |\n\n## 집계\n| 번호 | 판정 |\n|---|---|\n| R-1 | 미충족 |\n")
+assert tb == {"R-1": 3}, tb
+print("TABLE-OK")
+PY
+)
+check "grade 단위: 구현에 쓰지 않은 구독 고르기 · 경로 무늬(구간 단위) · 판정 표 읽기(머리글로 판정 열, 근거 문장·'충족(조건부)'을 판정으로 읽지 않음, 번호 꼴 무관, 중복 번호)" bash -c 'for k in PICK-OK WEAK-OK PATH-OK TABLE-OK; do grep -q "$k" <<<"$0" || exit 1; done' "$k58"
+# 이 시험 저장소는 네 구독을 모두 구현에 썼다 → 독립 구독이 없다
+gd0=$(python3 $T/grade.py launch --dry-run 2>&1); gd0rc=$?
+gda=$(python3 $T/grade.py launch --dry-run --agent codex 2>&1); gdarc=$?
+gd=$(python3 $T/grade.py launch --dry-run --allow-used 2>&1); gdrc=$?
+check "grade launch: 구현에 쓴 구독으로는 멈춘다(자동으로 고른 것도, --agent로 직접 고른 것도 --allow-used가 있어야), --dry-run은 명세와 명령만" bash -c 'test "$3" = 1 && grep -q "독립성 약함" <<<"$0" && ! grep -q "worker-start" <<<"$0" && test "$4" = 1 && grep -q -- "--allow-used" <<<"$1" && ! grep -q "worker-start" <<<"$1" && test "$5" = 0 && grep -q "worker-start.*--base-branch grade/.*--run run_k58" <<<"$2" && grep -q "이 세션의 구독은 이 저장소의 구현에도 쓰였다" <<<"$2" && test "$(git branch --list "grade/*" | wc -l)" = 1' "$gd0" "$gda" "$gd" "$gd0rc" "$gdarc" "$gdrc"
+# 실제 투입(Orca 대역): 명세는 표준 입력으로, 회차 기록·dispatch 기록이 남는다. dispatch가 만들어진 채 실패해도 기록은 남고 다시 띄우라고 하지 않는다
+cat > "$W/fake-orca-grade" <<'SH'
+#!/bin/sh
+echo "$*" >> "$FAKE_G_LOG"
+case "$*" in *worker-start*) cat > "$FAKE_G_LOG.spec"; echo "{\"ok\":${FAKE_G_OK:-true},\"result\":{\"dispatchId\":\"${FAKE_G_DID:-ctx_g1}\"}}"; test "${FAKE_G_OK:-true}" = true; exit $? ;; esac
+echo '{"ok":true}'
+SH
+chmod +x "$W/fake-orca-grade"; : > "$W/g.log"
+gl=$(ORCA_CLI_COMMAND="$W/fake-orca-grade" FAKE_G_LOG="$W/g.log" python3 $T/grade.py launch --allow-used 2>&1); glrc=$?
+gl2=$(ORCA_CLI_COMMAND="$W/fake-orca-grade" FAKE_G_LOG="$W/g.log" FAKE_G_OK=false FAKE_G_DID=ctx_g2 python3 $T/grade.py launch --allow-used 2>&1); gl2rc=$?
+check "grade launch: 명세를 표준 입력으로 넘기고 회차·dispatch를 기록한다 · dispatch가 만들어진 채 실패하면 기록을 남기고 다시 띄우라고 하지 않는다" bash -c 'test "$2" = 0 && grep -q "compare --dispatch ctx_g1" <<<"$0" && grep -q "원 요구 문서: .docs/05_reports/00_원요구.md" "$4.spec" && grep -q "R-1, R-2, R-3, R-4" "$4.spec" && grep -q "worker-start --spec-file - " "$4" && test "$3" = 1 && grep -q "ctx_g2는 만들어졌지만" <<<"$1" && grep -q "다시 내지 말고" <<<"$1" && python3 orchestration/tools/grade.py status | grep -c "dispatch ctx_g" | grep -qx 2 && grep -q "GRADE .*ctx_g1" orchestration/state/dispatch.tsv' "$gl" "$gl2" "$glrc" "$gl2rc" "$W/g.log"
+# 보고서 찾기: 그 회차 워커의 워크트리 브랜치에서(가린 사본 뒤에 커밋된 것만). advance는 어느 회차의 보고든 채점 보고로 알아본다
+g1_branch=$(python3 -c 'import sys,json; sys.path.insert(0,sys.argv[1]); import store,kitlib,grade; r=grade.find_run(store.kv_get(kitlib.repo_root(None),"grade",{}),"ctx_g1"); print(r["branch"], r["name"])' "$T")
+git worktree add -q -b "wk/${g1_branch#* }" "$W/${g1_branch#* }" "${g1_branch% *}"
+printf '# 독립 채점 보고서\n\n## 판정\n| 번호 | 판정 | 근거 | 빠진 것 |\n|---|---|---|---|\n| R-1 | 충족 | a | |\n| R-2 | 부분 | 충족된다고 적혀 있으나 연결 안 됨 | 연결 |\n| R-3 | 모의 충족 | c | |\n| R-4 | 충족 | d | |\n' > "$W/${g1_branch#* }/GRADE.md"
+git -C "$W/${g1_branch#* }" add GRADE.md; git -C "$W/${g1_branch#* }" commit -qm "채점 보고서"
+gc=$(python3 $T/grade.py compare --dispatch ctx_g1 2>&1); gcrc=$?
+check "grade compare: 그 회차 워커 브랜치의 보고서를 찾아 대조하고, 자체 기호가 채점보다 높은 행이 있으면 종료코드 1(낮은 행은 알리기만)" bash -c 'test "$1" = 1 && grep -q "채점 보고서: wk/grade-.*:GRADE.md" <<<"$0" && grep -q "\[과대\] R-2: 자체 충족 > 채점 부분" <<<"$0" && grep -q "\[낮음\] R-4: 자체 부분 < 채점 충족" <<<"$0" && ! grep -q "\[과대\] R-[134]" <<<"$0"' "$gc" "$gcrc"
+sed -i 's/| R-2 | 나 | x | ● |/| R-2 | 나 | x | ◐ |/' docs/05_reports/01_요구사항충족표_20261205.md
+gc2=$(python3 $T/grade.py compare --dispatch ctx_g1 2>&1); gc2rc=$?
+sed -i '/^| R-3 /d' "$W/${g1_branch#* }/GRADE.md"; git -C "$W/${g1_branch#* }" commit -qam "한 줄 빠짐"
+gc3=$(python3 $T/grade.py compare --dispatch ctx_g1 2>&1); gc3rc=$?
+check "grade compare: 과대 행을 내리면 통과하고, 채점 보고서가 대상 번호를 빠뜨리면 통과시키지 않는다" bash -c 'test "$2" = 0 && grep -q "높은 행 0건" <<<"$0" && test "$3" = 1 && grep -q "\[채점 없음\].*R-3" <<<"$1"' "$gc2" "$gc3" "$gc2rc" "$gc3rc"
+ga=$(python3 - "$T" <<'PY' 2>&1
+import sys
+sys.path.insert(0, sys.argv[1])
+import grade, kitlib, store
+st = store.kv_get(kitlib.repo_root(None), "grade", {})
+assert [r["dispatch"] for r in grade.runs_of(st)] == ["ctx_g1", "ctx_g2"] and grade.find_run(st)["dispatch"] == "ctx_g2"
+assert grade.find_run(st, "ctx_g1")["started"] and not grade.find_run(st, "ctx_g2")["started"]
+print("RUNS-OK")
+PY
+)
+check "grade: 회차마다 기록을 따로 두어 앞 회차의 보고도 찾는다" grep -q RUNS-OK <<<"$ga"
+git worktree remove --force "$W/${g1_branch#* }" 2>/dev/null; git branch -D "wk/${g1_branch#* }" >/dev/null 2>&1
+for b in $(git branch --list "grade/*" --format='%(refname:short)'); do git branch -D "$b" >/dev/null 2>&1; done
+git reset -q --hard "$k58_head"; cp "$W/k58-kit.yaml" orchestration/kit.yaml; rm -rf custom orchestration/state/grade.json
+
 echo
 echo "결과: 통과 $pass · 실패 $fail  (작업 폴더 $W)"
 [ $fail -eq 0 ]
