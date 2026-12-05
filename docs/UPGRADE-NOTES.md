@@ -70,4 +70,8 @@
 - (v0.21.0) `models.yaml`에서 `claude-haiku`를 `exclude`로 빼 두었다면 지워도 된다(effort를 붙이지 않는다).
 - (v0.22.0) 독립 채점을 쓰려면 프로젝트 소유 `kit.yaml`에 `grade:` 절을 손으로 더한다(`source` 원 요구 문서 · `table` 자체 충족표 · `ids` 판정 대상). 절이 없어도 다른 도구는 그대로 돈다. 채점 한 번은 구독 한도를 많이 쓰고, 구현에 쓰지 않은 구독이 있어야 독립 채점이 된다 — 채점에 쓸 구독 하나를 `models.yaml routing.pool`의 구현(`work`) 묶음에서 빼 두는 것을 권한다. 절차: `orchestration/sessions/procedures/grade.md`.
 - (v0.22.0) 명세 템플릿(`worker-spec.md`·`review-spec.md`)에 '원 요구 대조' 항목이 생긴다. 적용 뒤에 내는 작업부터다.
-- 커밋: `[L0] orchestration kit v0.22.0 upgrade`(apply 출력의 경로만)
+- (v0.23.0) `launch.sh`가 `tasks.yaml`의 merged 작업이 15건을 넘으면 보관 파일(`tasks.archive.yaml`)로 옮긴다. 도구는 보관 파일도 읽으므로 동작은 같다. `tasks.yaml`이 바뀌니 다음 `[L0]` 커밋에 `tasks.archive.yaml`을 같이 넣는다. merged 작업을 `tasks.yaml`에 남겨 두고 직접 읽는 스크립트가 있으면 `cleanup.auto_archive: 0`(프로젝트 소유 `kit.yaml`에 손으로 더한다).
+- (v0.23.0) 정지 점검에 '매니저 문맥 큼'이 생긴다(기준 20만 토큰, `status.manager_context_warn_k`). 나오면 진행 중인 일을 기록하고 `kit.py bootstrap --step manager`로 새 매니저 세션을 띄운다. 저장소 루트에서 마스터 세션도 같이 돌면 그 세션의 문맥이 잡힐 수 있다.
+- (v0.23.0) 보완 지시의 검토 보고서가 줄어든다(판정·지적·재현·충족이 아닌 대조 줄). 전문이 필요하면 지시 끝의 `git show …` 줄로 읽는다. 전처럼 전문을 붙이려면 `kit.yaml flow.retry_report: full`.
+- (v0.23.0) 작업 세션이 시작할 때 깔리는 문맥은 키트가 아니라 그 세션이 쓰는 프로필(플러그인·스킬·MCP 서버)에서 대부분 온다. `python3 orchestration/tools/usage.py --baseline`으로 재고, 작업 세션용 프로필에서 안 쓰는 것을 끈다.
+- 커밋: `[L0] orchestration kit v0.23.0 upgrade`(apply 출력의 경로만)

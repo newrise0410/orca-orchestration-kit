@@ -104,6 +104,89 @@ def report_text(repo, cfg, rid, rep_path, workspace):
     return None
 
 
+TRIM_DROP = re.compile(r"(?:\d+[.)]\s*)?(?:검토 범위(?:와 방법)?|검토 방법|핵심 약속 점검표?|실행한 시험|실행 환경|대상과 브랜치|개정이력)(?:\s*\(.*\))?")
+TRIM_ROWS = re.compile(r"명세 대조|보장 항목 대조|완료 판정 대조")
+TRIM_PASS = {"충족", "통과", "해당 없음", "해소", "✓", "✔", "o", "ok", "pass", "passed", "met"}
+
+
+def _sections(text):
+    """'## ' 머리글로 나눈다. 코드 펜스(``` · ~~~) 안의 '## ' 줄은 머리글이 아니다."""
+    parts, cur, fence = [], [], None
+    for ln in text.split("\n"):
+        s = ln.lstrip()
+        m = re.match(r"(`{3,}|~{3,})", s)
+        if m:
+            if fence is None:
+                fence = m.group(1)[0]
+            elif m.group(1)[0] == fence:
+                fence = None
+        if fence is None and ln.startswith("## ") and not m:
+            parts.append("\n".join(cur))
+            cur = []
+        cur.append(ln)
+    parts.append("\n".join(cur))
+    return parts
+
+
+def _drop_passed_rows(sec):
+    """대조 절의 표에서 판정이 명시적으로 '충족'인 줄만 뺀다 → (본문, 뺀 줄 수, 남은 내용이 있나).
+    표가 아닌 줄(설명·목록)과 판정을 읽지 못한 줄은 남긴다. 표마다 머리글·구분선은 그대로 둔다."""
+    out, cut, i, lines = [], 0, 0, sec.split("\n")
+    body_left = False
+    while i < len(lines):
+        if lines[i].lstrip().startswith("|") and i + 1 < len(lines) and re.fullmatch(r"\s*\|?[\s:|-]+\|?\s*", lines[i + 1]) and "-" in lines[i + 1]:
+            head, sep = lines[i], lines[i + 1]
+            j = i + 2
+            rows = []
+            while j < len(lines) and lines[j].lstrip().startswith("|"):
+                cells = [c.strip().strip("*` ").lower() for c in lines[j].strip().strip("|").split("|")]
+                if any(c in TRIM_PASS for c in cells[1:]) and not any(re.search(r"미충족|부분|불일치|미해소|확인 불가", c) for c in cells[1:]):
+                    cut += 1
+                else:
+                    rows.append(lines[j])
+                j += 1
+            if rows:
+                out += [head, sep] + rows
+                body_left = True
+            i = j
+            continue
+        if i and lines[i].strip() and not lines[i].startswith("## "):
+            body_left = True
+        out.append(lines[i])
+        i += 1
+    return "\n".join(out), cut, body_left
+
+
+def trim_report(text, where=""):
+    """검토 보고서에서 보완 워커가 고칠 때 필요한 것만 남긴다: 판정·지적·재현·해소 판정은 그대로,
+    검토 범위·점검표·실행한 시험 목록 절(머리글이 그 이름 그대로인 것만)은 빼고, 대조 표는 판정이 명시적으로 충족인 줄만 뺀다.
+    모르는 절·읽지 못한 줄은 남긴다(빼는 쪽이 아니라 남기는 쪽으로 틀린다).
+    보완 지시에 보고서 전문을 붙이면 작업마다 수 KB씩, 보완 횟수만큼 되풀이해 문맥에 들어간다(모의 실행: 보완 지시 중앙값 23.6KB)."""
+    parts = _sections(text)
+    kept, dropped = [], []
+    for n, sec in enumerate(parts):
+        if n == 0 and not sec.startswith("## "):
+            kept.append(sec)
+            continue
+        title = sec.split("\n", 1)[0][3:].strip()
+        if TRIM_DROP.fullmatch(title):
+            dropped.append(title)
+            continue
+        if TRIM_ROWS.search(title):
+            body, cut, left = _drop_passed_rows(sec)
+            if cut and not left:
+                dropped.append(f"{title}(모두 충족)")
+                continue
+            if cut:
+                dropped.append(f"{title}(충족 {cut}줄)")
+                sec = body
+        kept.append(sec)
+    if not dropped:
+        return text
+    out = "\n".join(kept).rstrip() + "\n"
+    return out + f"\n> 보고서에서 뺀 것: {', '.join(dropped)}." + (f" 전문: `{where}`" if where else "") + "\n"
+
+
 def run_tool(args, dry):
     if dry:
         return 0, "(dry-run) " + " ".join(args)
@@ -380,6 +463,9 @@ def _run_advance(repo, cfg, wr, flow, max_age, lim, a):
                     else:
                         nf = routing.state_dir(repo) / "advance" / f"{rid}.report.md"
                         sfx = next_suffix(rows, tid, "retry", repo, "retry")
+                        if str(flow("retry_report", "findings")).lower() != "full":
+                            ev_ = p["report"] or str(kitlib.cfg_get(cfg, "paths.evidence", "docs/06_evidence/{id}/report.md")).replace("{id}", rid)
+                            txt = trim_report(txt, f"git show req/{rid}:{ev_}")
                         if not a.dry_run:
                             nf.parent.mkdir(parents=True, exist_ok=True)
                             nf.write_text(txt, encoding="utf-8")

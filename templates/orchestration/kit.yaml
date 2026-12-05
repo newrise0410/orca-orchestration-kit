@@ -48,6 +48,7 @@ spec_templates:
 # 구현 검토 워커 고정값 (launch.sh --review). 비우면 모델 자동 라우팅(orchestration/models.yaml)이
 # 구현한 구독과 다른 쪽을 고른다(같은 맹점을 덜 공유한다). 라우팅이 꺼져 있으면 orca.agent.
 cleanup:
+  auto_archive: 15             # tasks.yaml에 merged 작업이 이만큼 쌓이면 launch.sh가 보관 파일(tasks.archive.yaml)로 옮긴다(도구는 보관 파일도 읽는다). tasks.yaml은 읽을 때마다 문맥에 들어간다. 0이면 끈다
   auto_sweep: true             # launch.sh가 한 시간에 한 번 끝난 워커 워크트리를 정리한다(작업 merged·변경 없음·진행 중 디스패치 없음·1시간 넘게 쉼·고정 안 됨). 미리 보기: worktree_sweep.py
 
 # 독립 채점(tools/grade.py · procedures/grade.md): 원 요구 문서와 저장소만으로, 구현에 쓰지 않은 구독이 요구사항별로 판정한다
@@ -70,6 +71,7 @@ review:
 # 정해진 전이(advance.py): worker_done → 다음 단계. 판단이 필요한 것만 매니저에게 남긴다(교훈 L-24)
 flow:
   auto_review: true            # 구현 '결과: 통과' → status review + 검토 투입(작업에 review: false면 병합 관문으로)
+  retry_report: findings       # 보완 지시에 붙이는 검토 보고서: findings(판정·지적·재현·충족이 아닌 대조 줄만) | full(전문)
   auto_retry: true             # 검토 '판정: 차단 · 계열: X' → 실적 기록 + 보완 투입(같은 계열 연속이면 hold + 범위 결정)
   test_before_review: true     # 구현 '결과: 통과' → 검토를 내기 전에 통합 브랜치에 합친 상태로 build·test(gate.py --check). 떨어지면 검토 없이 보완
   pretest_max_retries: 2       # 사전 시험 실패로 내는 보완 횟수 상한(넘으면 [판단])
@@ -106,6 +108,7 @@ watch:
 
 status:
   context_warn_k: 300          # 진행 중 워커의 지금 문맥이 이 천 토큰을 넘으면 '문맥 큼'
+  manager_context_warn_k: 200  # 저장소 루트의 상시 세션(매니저)의 지금 문맥이 이 천 토큰을 넘으면 '매니저 문맥 큼'(일을 기록하고 새 매니저 세션으로 넘긴다)
 
 # 워크트리 사이 동시 실행 슬롯 (orchestration/tools/slot.sh <이름> -- <명령>)
 slots:
