@@ -64,7 +64,7 @@ models:
     quality: 2
     speed: 5
     cost: 1
-    efforts: [low, medium, high, xhigh, max]   # TB 4.1은 max로 쟀다
+    efforts: []   # Orca가 이 모델에 effort를 받지 않는다(1.4.277: 'model haiku does not support effort high'). TB 4.1 점수는 max로 잰 값이다
     strengths: [docs, config]
   # ── Codex (ChatGPT)
   codex-astra:

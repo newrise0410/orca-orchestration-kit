@@ -278,7 +278,7 @@ def collect(repo, cfg, a):
         except Exception:  # noqa: BLE001 — 현황은 정리 판정이 깨져도 나와야 한다
             pass
         out["turn_stops"], out["error_stops"] = ([], []) if getattr(a, "no_read", False) else \
-            turn_stops(repo, o, rows, {q["dispatch"] for q in out["quota_stalls"]})
+            turn_stops(repo, o, rows, {q["dispatch"] for q in out["quota_stalls"]}, tasks)
         out["runs"] = run_marks(repo)
         out["long_cmds"] = long_cmds(cfg, o["workers"], out["runs"], out.get("slots"))
         ctx_warn = float(kitlib.cfg_get(cfg, "status.context_warn_k", 300) or 300) * 1000
@@ -404,7 +404,7 @@ def errored(m):
         re.search(r"stopReason\W{0,3}errored|stopped on an error|ended (?:its|the) turn on an error", text, re.I))
 
 
-def turn_stops(repo, o, rows, skip):
+def turn_stops(repo, o, rows, skip, tasks=None):
     """(필터 중단[], 오류 중단[]) — 진행 중 워커의 응답·화면, 그리고 errored escalation 메일의 Last output.
     이미 넘긴 dispatch(quota_switch.tsv)와 같은 작업에 더 새 투입이 있는 옛 dispatch는 뺀다."""
     done = routing.read_switches(repo) | set(skip)
@@ -422,16 +422,27 @@ def turn_stops(repo, o, rows, skip):
     def stale(did):
         r = rows.get(did)
         return bool(r and r["kit_id"] and latest.get(r["kit_id"], r)["did"] != did)
+    def closed(did):
+        """그 작업이 이미 merged면 옛 오류 중단은 끝난 일이다(같은 세션이 이어서 끝낸 경우 escalation만 남아 계속 알린다)."""
+        r = rows.get(did) or {}
+        return bool(r.get("kit_id")) and str((tasks or {}).get(r["kit_id"], {}).get("status", "")).lower() == "merged"
     found, errs = {}, {}
     live = {w["dispatch"] for w in o.get("workers") or []}
     for m in o.get("escalations") or []:
         did = kitlib.msg_payload(m).get("dispatchId")
-        if not did or did in done or did in found or stale(did) or not errored(m):
+        if not did or did in done or did in found or stale(did) or not errored(m) or closed(did):
             continue
         lo = last_output(m.get("body"))
         ev = screen_match(lo)
-        if not ev and QUOTA_SCREEN_RX.search(lo):
-            continue   # 한도로 멈춘 것 — 한도 정지·quota_switch가 맡는다
+        qm = None if ev else QUOTA_SCREEN_RX.search(lo)
+        if qm:
+            # 한도 문구로 멈췄는데 사용량 조회(quota_stalls)에는 안 잡힌 워커: 개인 한도처럼 조회에 안 나오는 한도가 있다.
+            # 여기서 버리면 '한도 정지'에도 '오류 중단'에도 안 나와 아무도 넘기지 않는다 → 화면 문구를 근거로 한도 정지로 넘긴다.
+            if did in skip:
+                continue   # 사용량 조회로 이미 잡혔다 — 한도 정지·quota_switch가 맡는다
+            line = next((ln.strip() for ln in lo.splitlines() if QUOTA_SCREEN_RX.search(ln)), qm.group(0))
+            found[did] = dict(info(did), kind="quota_screen", evidence=line[:160], source="메일 Last output", message=m.get("id"))
+            continue
         if ev:
             found[did] = dict(info(did), kind="filter", evidence=ev, source="메일 Last output", message=m.get("id"))
         else:
@@ -668,6 +679,10 @@ def stall_lines(s, stale_min):
     tsd = {x["dispatch"]: x for x in s.get("turn_stops") or []}
     for x in tsd.values():
         who_ = f"{x.get('kit_id') or x.get('title') or '?'} ({x['dispatch']})"
+        if x.get("kind") == "quota_screen":
+            lines.append(f"한도 정지 {who_}: \"{x['evidence']}\" ({x.get('source', '?')}, 사용량 조회에는 안 잡힘) · {x.get('model') or x.get('agent') or '?'} → "
+                         "python3 orchestration/tools/quota_switch.py (다른 구독으로 이어받기, 이 구독은 쿨다운)")
+            continue
         lines.append(f"필터 중단 {who_}: \"{x['evidence']}\" ({x.get('source', '?')}) · {x.get('model') or x.get('agent') or '?'} → "
                      "python3 orchestration/tools/quota_switch.py (다른 구독으로 이어받기, 이 모델은 이 작업 후보에서 뺀다)")
     for x in s.get("error_stops") or []:

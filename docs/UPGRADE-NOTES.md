@@ -64,4 +64,8 @@
 - (v0.19.1) 명세 템플릿(`worker-spec.md`·`review-spec.md`)과 증적 양식(`evidence.md`)이 바뀐다. 적용 뒤에 내는 작업부터 증적 보고서 2절에 '완료 판정 대조' 표가, 검토 보고서에 '명세 대조' 표가 들어온다. 이미 도는 워커의 명세는 그대로다. 템플릿을 프로젝트에서 고쳐 썼다면 3방향 병합 결과를 확인한다.
 - (v0.20.0) 사전 시험이 떨어지면 통합 브랜치 단독으로 한 번 더 돌린다(실패했을 때만 전체 시험 한 번이 는다). `[판단] … 통합 브랜치(…)가 원래 깨져 있다`가 나오면 워커를 다시 내지 말고 통합 브랜치를 먼저 고친 뒤 `advance.py --message <메일 ID>`로 다시 처리한다. `kit.yaml`은 프로젝트 소유라 `flow.gate.baseline_check` 줄은 저절로 생기지 않는다 — 없으면 켜진 것으로 본다.
 - (v0.20.1) 관문 잠금 파일이 `<공용 git>/orca-kit/gate/.lock`으로 옮겨 갔다. 적용 도중에 옛 판 관문이 돌고 있으면 잠금이 겹치지 않으니, 도는 관문이 없을 때 적용한다. 기준 확인용 워크트리 `<공용 git>/orca-kit/gate/<브랜치>.base`가 처음 실패 때 생긴다(통합 브랜치 체크아웃 하나만큼 디스크).
-- 커밋: `[L0] orchestration kit v0.20.1 upgrade`(apply 출력의 경로만)
+- (v0.21.0) 관문 워크트리가 저장소 `.git` 밖(`~/.cache/orca-kit/gate/<저장소>-<해시>/<브랜치>`)으로 옮겨 간다. 옛 자리(`<공용 git>/orca-kit/gate/<브랜치>`·`.base`)의 워크트리는 다음 관문이 치운다. 첫 관문은 증분 빌드 산출물이 없어 한 번 느리다. 다른 자리에 두려면 `kit.yaml` `flow.gate.worktree_root`(프로젝트 소유 파일이라 손으로 더한다) 또는 환경 변수 `KIT_GATE_ROOT`. 로그·잠금·기준 결과는 `<공용 git>/orca-kit/gate`에 그대로다.
+- (v0.21.0) 보류(`hold`)를 건 작업에는 `advance.py`가 보완·검토를 자동으로 내지 않고 `launch.sh --retry`도 거절한다. 결정이 나면 `hold`를 지우고 낸다(급하면 `--force`). 사전 시험 명령을 실행하지 못한 경우(rc 126·127)는 이제 `[참고]`만 남기고 검토로 간다.
+- (v0.21.0) 체계 작업은 `layer: L0`에 `branch: sys/<ID>`·`base: main`으로 적으면 병합 관문(`gate.py <ID>`)이 main에 반영한다. 이미 `branch: main`으로 적은 `S-01`은 프로젝트 소유 `tasks.yaml`이라 그대로다 — 투입 전에 `sys/S-01`로 고친다(main은 매니저 체크아웃이라 워커가 쓸 수 없다).
+- (v0.21.0) `models.yaml`에서 `claude-haiku`를 `exclude`로 빼 두었다면 지워도 된다(effort를 붙이지 않는다).
+- 커밋: `[L0] orchestration kit v0.21.0 upgrade`(apply 출력의 경로만)

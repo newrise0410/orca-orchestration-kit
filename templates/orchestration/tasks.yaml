@@ -198,7 +198,7 @@ tasks:
     layer: L0
     module: system
     reqs: []
-    branch: main
+    branch: sys/S-01          # main은 매니저 체크아웃이라 워커가 쓸 수 없다. 작업 브랜치에서 하고 병합 관문(gate.py)이 main에 반영한다
     base: main
     deps: [I-ALPHA, I-BETA]
     write_scope: [system/, docs/06_evidence/S-01/]

@@ -150,12 +150,23 @@ def resume(repo, waits, dids, live, dry):
             print(f"[재개 실패] {who}: {err} — 다음에 다시 시도한다", file=sys.stderr)
 
 
+def screen_minutes(text, default=120):
+    """한도 문구의 'resets in 2h22m' · 'in 103 hours' 같은 꼴에서 남은 분을 읽는다. 못 읽으면 default. 최대 7일."""
+    m = re.search(r"resets? in\s+(?:(\d+)\s*d(?:ays?)?\s*)?(?:(\d+)\s*h(?:ours?|rs?)?\s*)?(?:(\d+)\s*m(?:in(?:utes?)?)?)?", text or "", re.I)
+    if m and any(m.groups()):
+        d, h, mi = (int(x or 0) for x in m.groups())
+        return max(1, min(d * 1440 + h * 60 + mi, 7 * 1440))
+    return default
+
+
 def decide(repo, cfg, tasks, catalog, pol, q, quota, live):
     """→ (전환|대기, 이유, 결정(route 결과)|None, review 여부)."""
     qc = routing.quota_cfg(pol)
     tid = q["kit_id"]
     filt = q.get("kind") == "filter"
-    win = f"필터 중단(\"{q.get('evidence', '')[:70]}\")" if filt else ", ".join(f"{lab} {u:.0f}%" for lab, u, _ in q["windows"])
+    screen = q.get("kind") == "quota_screen"   # 화면 문구로만 잡힌 한도(사용량 조회에 안 나온다): 풀리는 시각을 모르니 '곧 풀림' 대기는 없다
+    win = (f"필터 중단(\"{q.get('evidence', '')[:70]}\")" if filt else f"한도 문구(\"{q.get('evidence', '')[:70]}\")" if screen
+           else ", ".join(f"{lab} {u:.0f}%" for lab, u, _ in q["windows"]))
     if not tid or tid not in tasks:
         return "대기", f"키트 작업이 아니다({q.get('title')}) — 손으로 처리", None, False
     if filt and str(routing.rcfg(pol, "on_filter", "switch")).lower() == "wait":
@@ -177,7 +188,7 @@ def decide(repo, cfg, tasks, catalog, pol, q, quota, live):
         impl = {r["agent"] for r in rows_}
         impl_keys = {routing.key_of_row(r, catalog["models"]) for r in rows_} - {None}
     ex_keys = ({q["key"]} if filt and q.get("key") else set())
-    ex_agents = impl
+    ex_agents = impl | ({q["agent"]} if screen and q.get("agent") else set())   # 한도가 찬 구독으로 다시 넘기지 않는다
     if review and str(xr).lower() == "model":   # 대체: 같은 구독이라도 구현한 모델만 아니면 검토할 수 있다
         ex_agents, ex_keys = set(), ex_keys | impl_keys
     dec = routing.route(repo, cfg, tid, tasks, "review" if review else "handoff", live_dids=live, catalog=catalog, pol=pol, quota=quota,
@@ -222,7 +233,7 @@ def main(argv=None):
         key = w.get("key") or (routing.key_of_row({"agent": w.get("agent", ""), "model": w.get("model_id", "")}, rcat["models"]) or "")
         stalls.append({"dispatch": w["dispatch"], "kit_id": w.get("kit_id"), "title": w.get("title"), "mode": w.get("mode") or "new",
                        "agent": w.get("agent", ""), "key": key, "workspace": w.get("workspace"), "windows": [], "resets": None,
-                       "kind": "filter", "evidence": w.get("evidence", ""), "state": w.get("state"), "liveness": w.get("liveness")})
+                       "kind": w.get("kind") or "filter", "evidence": w.get("evidence", ""), "state": w.get("state"), "liveness": w.get("liveness")})
     if a.ids:
         stalls = [x for x in stalls if x["kit_id"] in a.ids]
     live = {w["dispatch"] for w in o.get("workers") or []}
@@ -265,7 +276,9 @@ def main(argv=None):
         suffix = (f"{rv.group(1)}-h{n}" if rv else f"h{n}") if review else f"h{n}"
         base = str(t.get("base") or "")
         filt = q.get("kind") == "filter"
-        reason = f"안전 필터: {q.get('evidence', '')[:120]}" if filt else ", ".join(f"{lab} {u:.0f}%" for lab, u, _ in q["windows"])
+        screen = q.get("kind") == "quota_screen"
+        reason = (f"안전 필터: {q.get('evidence', '')[:120]}" if filt else f"한도 문구: {q.get('evidence', '')[:120]}" if screen
+                  else ", ".join(f"{lab} {u:.0f}%" for lab, u, _ in q["windows"]))
         steps = [f"worker-stop --dispatch {q['dispatch']}", f"보존: wip/{tid}-quota-<시각> (작업 트리 스냅샷)",
                  f"worker-release --dispatch {q['dispatch']}",
                  f"launch.sh --handoff <메모> --suffix {suffix} --worktree path:{ws}" + (" --review" if review else "") + f" {tid}"]
@@ -289,6 +302,11 @@ def main(argv=None):
             print(f"  보존 실패: {e} — 워커는 멈췄고 작업 트리는 그대로다. 손으로 보존한 뒤 launch.sh --handoff", file=sys.stderr)
             rc = 1
             continue
+        if screen and q.get("agent"):
+            # 사용량 조회에 안 나오는 한도라 라우팅이 모른다 → 쿨다운으로 알려 새 투입도 이 구독을 피하게 한다
+            mins = screen_minutes(q.get("evidence", ""))
+            routing.write_cooldown(repo, q["agent"], mins, f"한도 문구: {q.get('evidence', '')[:80]}")
+            print(f"  쿨다운: {q['agent']} {mins}분(화면 문구 기준, 풀렸으면 models.py cooldown {q['agent']} 0)")
         print(f"  보존: {snap['branch']} ({snap['commit']}, 기준 이후 커밋 {snap['commits'] or '?'}개, 커밋하지 않은 파일 {len(snap['dirty_files'])}개)")
         ok, err = orca("orchestration", "worker-release", "--dispatch", q["dispatch"])
         if not ok:

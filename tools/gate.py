@@ -10,7 +10,8 @@
 매니저·L1 세션이 손으로 하던 순서(관문 하나에 열 호출 안팎, DESIGN-NOTES 13.2)를 그대로 옮긴 것이다. 판단은 하지 않는다:
 충돌·빌드 실패·시험 실패·범위 밖 변경은 고치지 않고 멈춘다(통합 브랜치는 그대로). 그때부터가 사람·세션의 일이다.
 
-- 관문 전용 워크트리(<공용 git>/orca-kit/gate/<브랜치>)에서 돈다. 메인 체크아웃의 브랜치·파일을 건드리지 않는다(교훈 L-04).
+- 관문 전용 워크트리(저장소 .git 밖: kitlib.gate_root — KIT_GATE_ROOT · flow.gate.worktree_root · 기본 ~/.cache/orca-kit/gate/<저장소>-<해시>/<브랜치>)에서 돈다.
+  .git 아래에 두면 웹 빌드 도구(vite)가 그 경로의 모듈을 내주지 않아 시험이 떨어진다. 로그·잠금·기준 결과는 <공용 git>/orca-kit/gate에 둔다. 메인 체크아웃의 브랜치·파일을 건드리지 않는다(교훈 L-04).
   워크트리는 남겨 둔다(다음 관문의 증분 빌드, 원격 실행의 폴더 이름이 그대로).
 - 명령은 kit.yaml project.build_cmd · test_cmd · flow.gate.smoke_cmd. 각각 run_logged.sh(시간 제한 flow.gate.timeout_s, 기본 1500초),
   시험·스모크는 slot.sh test 안에서 돈다. 빈 명령은 건너뛴다.
@@ -206,7 +207,7 @@ def plan_order(repo, cfg, tasks, tids=None):
             skipped.append((tid, "tasks.yaml에 없음"))
             continue
         src, dst = str(t.get("branch") or ""), str(t.get("base") or "")
-        if str(t.get("layer")) == "L1" or kitlib.is_gate(t, cfg) or not src or not dst.startswith(ip):
+        if not kitlib.is_gate_target(t, cfg):
             skipped.append((tid, "통합 브랜치 병합 대상 아님"))
             continue
         try:
@@ -347,7 +348,7 @@ def run_one(repo, cfg, tasks, tid, a):
         return stop(2, "tasks.yaml에 없는 작업")
     src, dst = str(t.get("branch") or ""), str(t.get("base") or "")
     if not kitlib.is_gate_target(t, cfg):
-        return stop(2, f"req → 통합 브랜치 병합 작업이 아니다(layer {t.get('layer')}, branch {src or '?'}, base {dst or '?'})")
+        return stop(2, f"req → 통합 브랜치 병합 작업이 아니다(체계 작업은 layer L0 · sys/<ID> → main. layer {t.get('layer')}, branch {src or '?'}, base {dst or '?'})")
     stat = str(t.get("status", "")).lower()
     if stat not in ("review", "running") and not a.force:
         return stop(2, f"status가 {stat or '?'}다(review·running일 때만. 무시하려면 --force)")
@@ -374,8 +375,10 @@ def run_one(repo, cfg, tasks, tid, a):
     ev_root = str(Path(ev_pat.replace("{id}", "\0")).parent).split("\0")[0]      # docs/06_evidence/
     allow = [str(x) for x in kitlib.as_list(t.get("write_scope"))] + [f"{ev_root}{tid}/"]
     outside = outside_files(repo, d, s, allow)
-    l1 = next((str(x["id"]) for x in tasks.values() if str(x.get("layer")) == "L1" and kitlib.task_module(x) == kitlib.task_module(t)), None) \
-        or "I-" + kitlib.task_module(t).upper()
+    # 병합 기록을 둘 증적 폴더: 모듈의 L1 통합 작업. 체계 작업(L0, sys/<ID> → main)은 통합 세션이 없으니 자기 폴더에 둔다
+    l1 = tid if str(t.get("layer")) == "L0" else (next((str(x["id"]) for x in tasks.values() if str(x.get("layer")) == "L1"
+                                                        and kitlib.task_module(x) == kitlib.task_module(t)), None)
+                                                  or "I-" + kitlib.task_module(t).upper())
     rec = Path(ev_pat.replace("{id}", l1)).parent / f"merge_{tid}.md"
     if a.dry_run:
         print(f"(dry-run) {src}({s[:9]}) → {dst}({d[:9]})" + (" · 이미 포함됨 → status merged만" if merged_already else ""))
@@ -411,7 +414,9 @@ def run_one(repo, cfg, tasks, tid, a):
     if outside and scope_block:
         return stop(1, f"범위 밖 변경 {len(outside)}개: " + ", ".join(outside[:8]))
     common = kitlib.slots_dir(repo).parent                     # <공용 git>/orca-kit
-    wt = common / "gate" / re.sub(r"[^A-Za-z0-9._-]+", "-", dst)
+    slug = re.sub(r"[^A-Za-z0-9._-]+", "-", dst)
+    wt = kitlib.gate_root(repo, cfg) / slug
+    old_wt = common / "gate" / slug                            # v0.20.1까지의 자리(.git 아래). 남아 있으면 치운다
     logdir = common / "gate" / "logs" / tid
     logdir.mkdir(parents=True, exist_ok=True)
     trailer = os.environ.get("KIT_TRAILER", "").strip()
@@ -432,7 +437,11 @@ def run_one(repo, cfg, tasks, tid, a):
         outside = outside_files(repo, d, s, allow)
         if outside and scope_block:
             return stop(1, f"범위 밖 변경 {len(outside)}개: " + ", ".join(outside[:8]))
+        for stale in (old_wt, old_wt.with_name(old_wt.name + ".base")):
+            if stale != wt and (stale / ".git").exists():
+                git(repo, "worktree", "remove", "--force", str(stale), check=False)
         if not (wt / ".git").exists():
+            wt.parent.mkdir(parents=True, exist_ok=True)
             git(repo, "worktree", "prune")
             git(repo, "worktree", "add", "-q", "--detach", str(wt), d)
         else:

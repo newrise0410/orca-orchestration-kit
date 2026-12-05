@@ -17,7 +17,7 @@
   --keep-open          끝난 뒤에도 워커를 연다 (L1 통합 작업은 항상)
 설정(orchestration/kit.yaml): orca.work_run, orca.repo, orca.agent, review.{agent,model,effort}
 환경변수: KIT_RUN, KIT_REPO, KIT_AGENT, KIT_WORKTREE, KIT_REVIEW_AGENT/MODEL/EFFORT
-투입 조건(--force로 끔): status todo/ready, hold 없음, 게이트(G-*) 아님, 선행 작업 merged(L1은 L2 선행을 기다리지 않는다), 기준 브랜치가 있음.
+투입 조건(--force로 끔): status todo/ready, hold 없음(hold는 보완 투입 --retry도 막는다), 게이트(G-*) 아님, 선행 작업 merged(L1은 L2 선행을 기다리지 않는다), 기준 브랜치가 있음.
 worker-start가 실패하면 다시 실행하지 말고 출력의 failedStage를 본다(Orca 오케스트레이션 가이드 recovery-and-cleanup).
 """
 import argparse
@@ -250,6 +250,12 @@ def main(argv=None):
                 print("  보류: " + " / ".join(why) + "  (무시하려면 --force)", file=sys.stderr)
                 rc = 1
                 continue
+        if mode == "retry" and not a.force and t.get("hold"):
+            # 보류를 건 작업에는 보완을 더 내지 않는다(보류를 건 뒤 advance가 보완을 자동으로 낸 일이 있었다).
+            # 검토·이어받기는 막지 않는다: 이미 나온 결과를 보는 것, 멈춘 워커를 잇는 것이라 새 시도가 아니다
+            print(f"  보류: 보류 중: {t['hold']} — 결정 뒤 보류를 풀고(hold 지움) 다시 낸다  (무시하려면 --force)", file=sys.stderr)
+            rc = 1
+            continue
         if mode in ("review", "retry") and not a.force and not a.handoff:   # (이어받기는 멈춘 워커를 잇는 것이라 제외) 같은 작업에 같은 종류의 워커가 아직 돌고 있으면 또 내지 않는다(요청이 두 번 온 경우)
             prev = [r for r in routing.read_dispatch(repo, set(tasks)) if r["kit_id"] == tid]
             if prev and prev[-1]["mode"] == mode:
@@ -345,11 +351,25 @@ def main(argv=None):
         if mode == "review" and effort in routing.EFFORTS and step > 0 and not (a.effort or os.environ.get("KIT_REVIEW_EFFORT")):
             prior = sum(1 for r in routing.read_dispatch(repo, set(tasks)) if r["kit_id"] == tid and r["mode"] == "review")
             if prior:
-                allowed = [e for e in ((catalog["models"].get(rkey) or {}).get("efforts") or routing.EFFORTS) if e in routing.EFFORTS]
+                rm_ = catalog["models"].get(rkey) or {}
+                allowed = [e for e in (rm_["efforts"] if "efforts" in rm_ else routing.EFFORTS) if e in routing.EFFORTS]
                 lower = [e for e in allowed if routing.EFFORTS.index(e) <= routing.EFFORTS.index(effort) - step]
                 if lower:
                     print(f"  검토 {prior + 1}회차: 좁은 확인이라 effort {effort} → {lower[-1]} (kit.yaml review.recheck_effort_step)")
                     effort = lower[-1]
+        # 고른 모델이 받는 effort에 맞춘다: review.effort·작업 항목 effort가 라우팅이 고른 모델과 안 맞을 수 있다(예: effort를 받지 않는 모델에 high)
+        fkey = rkey or routing.key_of_row({"agent": agent, "model": model or ""}, catalog["models"]) or ""
+        fm = catalog["models"].get(fkey) if fkey else None
+        if effort and fm is not None and "efforts" in fm and not fm.get("model_by_effort"):
+            okv = [e for e in (fm.get("efforts") or []) if e in routing.EFFORTS]
+            if str(effort) not in okv:
+                if okv and str(effort) in routing.EFFORTS:
+                    near = min(okv, key=lambda e: abs(routing.EFFORTS.index(e) - routing.EFFORTS.index(str(effort))))
+                    print(f"  참고: {fkey}는 effort {effort}를 받지 않는다 → {near}", file=sys.stderr)
+                    effort = near
+                else:
+                    print(f"  참고: {fkey}는 effort를 받지 않는다 → effort {effort}를 뺀다", file=sys.stderr)
+                    effort = None
         if effort and not model:
             print("  참고: model 없이 effort는 쓸 수 없어 effort를 뺀다", file=sys.stderr)
             effort = None
@@ -395,6 +415,12 @@ def main(argv=None):
             ws += (["--keep-open"] if keep else []) + ["--json"]
             code, out = run(ws, a.dry_run)
             did = orca_id(out, ("dispatchId", "dispatch", "id"), r"ctx_[0-9A-Za-z]+") or ("<dispatch>" if a.dry_run else "")
+            # Orca가 그 모델에 effort를 받지 않는다(카탈로그가 실제와 어긋난 경우): 워커를 만들기 전에 거부된다 → effort를 빼고 한 번 더
+            if code != 0 and not did and effort and attempt == 1 and re.search(r"does not support effort", out or ""):
+                print(f"  {agent} {model}: Orca가 effort {effort}를 받지 않는다 → effort 없이 다시 띄운다 "
+                      f"(model_catalog.yaml의 efforts를 고친다)", file=sys.stderr)
+                effort = None
+                continue
             # Orca에서 꺼진 에이전트: 워커를 만들기 전에 거부된다. 자동 라우팅이었으면 그 구독을 빼고 한 번 더 고른다.
             if code != 0 and not did and "agent_unconfigured" in out:
                 routing.write_cooldown(repo, agent, 24 * 60, "Orca에서 꺼진 에이전트(Orca 설정에서 켠 뒤 models.py cooldown --clear)")
