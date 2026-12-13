@@ -446,7 +446,18 @@ v0.4.1(10장)에서 snap 설치본은 작업 폴더 신뢰 확인 창에 막혔�
 - 시험 361/361(이전 356 + 5): 보고서 줄이기(판정·지적·재현은 그대로, 대조 표는 명시적으로 충족인 줄만, 모르는 절·읽지 못한 줄·코드 블록·표 밖 설명은 남김, 전문 위치)·매니저 문맥 알림 문구 / dry-run·`KIT_NO_SWEEP`은 보관하지 않음 / 기준만큼 쌓이면 보관하고 보관된 작업을 선행으로 둔 작업이 실제로 투입돼 running / `--keep`·전부 옮긴 뒤 빈 목록 / 깔린 문맥(조회 기간으로 앞이 잘려도 세션의 첫 호출).
 - 확인하지 못한 것: 매니저 문맥 알림은 저장소 루트의 가장 최근 세션을 본다 — 마스터 세션이 같은 폴더에서 돌면 그 세션이 잡힌다(가르지 못한다). 알림이 나온 뒤 새 매니저로 넘기는 절차를 실제로 돌려 보지는 않았다. 프로필에서 플러그인·MCP를 끄면 얼마가 줄어드는지는 재지 않았다(세션당 3만 토큰 안팎으로 어림).
 
-## 55. v0.24.0: 3차 실사용 프로젝트 피드백 (2026-12-12)
+## 55. v0.23.1: macOS 현장 결함 넷 (2026-12-05)
+- 계기: macOS 프로젝트를 v0.3.0에서 v0.20.1로 올렸더니 drive.py가 돌지 못했다. 환경: `/bin/bash` 3.2.57, 로캘 UTF-8(ko_KR), `/usr/bin/python3` 3.9.6, Homebrew python 3.14(PyYAML 없음), flock 없음(그 뒤 Homebrew flock 0.4.0 설치).
+- 재현(고치기 전 파일): `LC_ALL=ko_KR.UTF-8 /bin/bash run_logged.sh 2 <로그> -- sleep 7.1` → rc 1, `sleep`이 살아 있음(`$pid에`가 변수 `pid에`로 읽혀 set -u). 고친 뒤 rc 124와 요약, 남은 프로세스 없음. `slot.sh`는 슬롯이 다 찼을 때 `n<깨진 바이트>: unbound variable`로 죽었다. 고친 뒤 기다렸다 슬롯 1/1을 잡는다. `drive.py`는 3.9에서 853행 SyntaxError(f-string 식 안 역슬래시). 실제 Orca에서 `orca worktree list --repo path:<연결된 워크트리>` → `repo_not_found`, `path:<메인 체크아웃>` → ok.
+- 원인을 찾다 드러난 것: 실제 Orca `inbox --full` 메일은 `created_at`(ISO 문자열)·`read`(0·1)이고 `createdAt`·`handled`가 없다(짧은 보기는 `handled`만, 시각 없음). 메일 300통에서 `handled` ↔ `read`가 모두 일치했다. 도구는 `createdAt`만 읽어 시각이 늘 0이었고, 그래서 advance의 `flow.max_age_hours`와 drive의 `msg_since`가 한 번도 걸리지 않았다(지난 worker_done 282건이 안건이 된 직접 원인).
+- 변경: 셸 9곳을 `${이름}`으로(`run_logged.sh` 1·`slot.sh` 1·`sync_main.sh` 5·`cleanup_worker.sh` 2). `drive.py` f-string 정리, `kitlib.MIN_PYTHON = (3, 9)`. `kitlib.orca_repo_selector`(kit.yaml `orca.repo`·`KIT_REPO` → `path:<git-common-dir의 부모>`)를 `worktree_sweep`·`status`가 쓴다. 자기 워크트리·메인 체크아웃은 정리 판정에서 뺀다. `main_repo_root`가 `--path-format`(git 2.31+) 없이 돈다. `kitlib.msg_epoch`가 `created_at`·ISO(Z·시간대·9자리 소수 초)를, `msg_handled`가 `read`를 읽는다. drive 첫 실행은 시작점을 지금으로(`since_all`), `[시작점]` 줄, `--replay`. advance `--since`(건너뛰되 처리했다고 적지 않는다). status '슬롯 제한 꺼짐'(예약 점검을 깨우지는 않는다). install.sh가 Python 판·PyYAML·flock을 알린다.
+- 새 점검 `tests/compat.py`: 셸 `$이름`+비ASCII, bash 4 기능, `/bin/bash -n`, 3.9 인터프리터로 모든 .py 컴파일, 비ASCII가 든 1000바이트 넘는 .py 줄. 고치기 전 파일에 돌리면 `run_logged.sh:40`·`drive.py:853`·smoke의 `${x^^}`를 잡는다. 3.9의 긴 줄 결함은 이번에 따로 찾았다: 3.9는 스크립트 파일을 직접 실행할 때 한 줄에 한글이 약 1 KiB를 넘으면 'Non-UTF-8 code'로 거절한다(`compile()`·import로는 재현되지 않는다). 지금 키트 파일에는 그런 줄이 없다.
+- 시험: smoke가 macOS에서 처음으로 돈다. 고치기 전에는 `cp --parents`(GNU 전용)에서 키트 사본이 비어 통과 41 · 실패 296이었다. `sedi`·`ago` 도우미, `tar`로 사본, `${x^^}` → `tr`, BSD `wc` 공백을 고쳤다. 결과: 이 Mac(bash 3.2 · python 3.9.6 · flock 0.4.0)에서 369/369(v0.23.0의 361 + 새 12, Linux /proc 전용 4건은 macOS에서 돌지 않는다 — Linux에서는 373). 새 시험: compat(실제 트리 · 음성 픽스처 2) · UTF-8 로캘의 `/bin/bash`로 run_logged 시간 제한 · slot.sh 대기 · flock 없을 때의 정지 점검 줄 · 연결된 워크트리의 sweep(메인 체크아웃 경로로 묻고 상태는 그 워크트리에) · `orca.repo` id · drive 첫 실행 dry-run/실행/--replay(Orca `--full` 실제 꼴의 메일) · advance `--since`와 ISO 나이 검사 · msg_epoch·msg_handled 단위. 기존 drive 시험 하나는 방금 온 메일을 묶는 것을 보므로 `--replay`로 돌린다.
+- v0.22.0 위에 합치기(처음에는 v0.20.1 위의 v0.20.2로 만들었다. 그사이 main이 v0.21.0·v0.22.0으로, 다시 v0.23.0으로 나아가 v0.22.1을 거쳐 v0.23.1로 옮겼다): 겹친 코드는 `status.py`의 새 한도 화면 판정 한 줄이 `handled`를 직접 읽던 것뿐이라 `kitlib.msg_handled`로 바꿨다. `msg_epoch`·drive 시작점과 겹치는 새 코드는 없다(v0.21.0·v0.22.0은 메일 시각을 읽지 않는다). 그쪽 새 시험을 macOS에서 돌리니 7건이 떨어졌다: 인자 없는 `sed -i` 3곳(뒤따르는 advance·launch 시험 넷과 grade compare가 함께 떨어짐), BSD `wc` 앞 공백을 문자열로 비교한 2곳. 고치고 `tests/compat.py`가 GNU 전용 옵션(인자 없는 `sed -i`, `date -d`, `cp --parents`, `readlink -f`, `stat -c`)을 찾게 했다(음성 픽스처 한 줄 추가). 그러다 걸린 `examples/demo-project/make_demo.sh`의 `sed -i`도 고쳤다.
+- v0.23.0 위에 다시 합치기: 겹친 코드 없음(v0.23.0의 보고서 줄이기·매니저 문맥 알림·자동 보관은 메일 시각·처리 표시·drive 상태를 읽지 않는다). compat의 `/bin/bash -n`이 v0.23.0 단위 시험을 잡았다: `$( )` 안 heredoc 본문의 백틱(```` ``` ```` 펜스)을 bash 3.2가 짝 맞추려다 smoke.sh 전체가 문법 오류가 된다. 본문을 파일로 쓰고 따로 돌리게 고쳤다.
+- 확인하지 못한 것: Linux에서 smoke를 다시 돌리지 않았다(이 기계에 Linux·docker 없음). GNU sed 쪽 `sedi`는 원래 `sed -i` 그대로라 동작은 같을 것으로 본다. 현장 프로젝트에서 drive를 다시 돌려 보지 않았다. drive가 판단 세션을 띄울 때 쓰는 `--worktree path:<도는 워크트리>`와 quota_watch 예약의 `--workspace path:<…>`는 Orca가 그 워크트리를 알 때만 된다(Orca가 만든 워크트리면 된다는 것만 확인). 연결된 dev 워크트리를 Orca 밖에서 만들었다면 같은 repo_not_found가 날 수 있다.
+
+## 56. v0.24.0: 3차 실사용 프로젝트 피드백 (2026-12-12)
 - 계기: v0.20.1로 3주 운영한 프로젝트가 피드백 두 묶음을 보냈다(운영 9건, v0.23.0 코드에서 재현되는 결함 6건, 교훈 후보 4건).
 - 재현하고 고친 것(각각 고치기 전 코드에서 실패를 확인한 사례를 시험에 넣었다): 원격에만 있는 기준 브랜치 · 심볼릭 링크 저장소의 `repo_not_found` · 키트 이전 커밋 워크트리의 pre-push · `id@1.1.3`·`mAP@0.5` 이메일 오탐 · `while read` 루프 안의 `cleanup_worker.sh`(표준 입력을 읽는 orca 대역으로 재현).
 - 조사하다 찾은 것: 이 장비의 Orca(1.4.287)에서 `orchestration inbox --full`의 메시지에는 `handled`·`createdAt`이 없고 `read`·`created_at`·`sequence`가 온다(기본 목록에는 `handled`가 있다). `status.py`의 미처리 메일이 항상 0이었고 `advance.py`는 메일을 ID 순으로 처리했다. 실제 메일함으로 두 목록을 대조해 확인했다.
@@ -462,7 +473,7 @@ v0.4.1(10장)에서 snap 설치본은 작업 폴더 신뢰 확인 창에 막혔�
   - 실제로 돌려 본 것: v0.23.0을 깐 저장소에 upgrade 적용(새 파일 3개 생김, seed인 AGENTS.md·kit.yaml은 그대로) · 설치한 훅으로 실제 `git push`(키트 이전 브랜치 워크트리에서 통과, 보호 브랜치는 막음, 메인 체크아웃에도 설정이 없으면 막음) · 실제 메일함 4개 1,420건의 두 목록 대조.
 - 확인하지 못한 것: 실제 메일함 1,420건은 `read`와 `handled`가 모두 같았지만 전부 처리된 메일이었다 — 안 읽힌 메일에서 두 값이 어떻게 나오는지는 못 봤다. `handled`는 '답했다'가 아니라 '읽혔다'에 가까워 보인다(질문 193건이 전부 True) — 현황의 '미답 질문'은 '안 읽힌 질문'으로 읽어야 한다. `launch.py`가 만든 로컬 기준 브랜치는 그 뒤 원격이 앞서가도 따라가지 않는다(다른 장비에서 그 브랜치에 push하는 구성이면 낡은 기준에서 시작할 수 있다). 계정 전환 뒤 절차(`MASTER.md` 2.2)와 잠정 중단·재개 절차는 문서만 썼고 실제 세션으로 돌려 보지 않았다. 원격 기준 브랜치는 가짜 Orca로 확인했다 — 실제 Orca에서 로컬 브랜치가 있으면 워커 기동이 되는지는 피드백의 관찰(손으로 만들면 됐다)에 기댄다. Codex 검토는 하지 않았다.
 
-## 56. v0.25.0: 운영 효율 피드백 (2026-12-14)
+## 57. v0.25.0: 운영 효율 피드백 (2026-12-14)
 - 계기: v0.24.0 작업본으로 새 프로젝트를 시작한 현장이 첫 이틀 동안 피드백 18건을 보냈다(기동·대시보드·정지 점검·매니저 문맥·교체·정리·명세). 기준은 왕복·수동 단계·오탐·문맥 비용이다.
 - 원인을 실제 기록으로 확인한 것:
   - '고아' 오탐: 현황을 워커 보고 44초 뒤, 검토 워커가 뜨기 전에 돌렸다(제목 해석 문제가 아니라 전이 틈). 작업 Run 메일의 `worker_done` payload(`dispatchId`)와 `created_at`으로 보고 시각을 알 수 있다.
@@ -475,3 +486,9 @@ v0.4.1(10장)에서 snap 설치본은 작업 폴더 신뢰 확인 창에 막혔�
 - 벤치 점수(`tools/bench_scores.yaml`)를 12-14에 다시 받았다: 새 줄은 Codex · GPT-6.3 Astra max 68.18% 하나, 나머지는 같다. Codex CLI 0.177.4가 `gpt-6.3-astra`를 목록에 내고, `models.py discover`에서 `codex-astra`가 그 판과 그 점수(q5.0)로 잡히는 것을 이 장비에서 확인했다. 최고 점수가 바뀌어 다른 모델의 품질 값이 0.1~0.2씩 내려간다(Fable·Opus 5.0 → 4.8). 0.172.0은 6.3을 목록에 내지 않는다.
 - 대역으로만 본 것(실제로 돌리지 않았다): `--persist`의 systemd 유닛 설치·linger, `--tailnet`의 `tailscale serve`, `hosts probe`의 ssh 접속(닿지 않는 호스트의 오류 경로만 실제로 봤다).
 - 확인하지 못한 것: 터미널 해제가 Orca의 열린 터미널 수를 실제로 줄이는지(호출이 나가는 것까지만 본다). 워커 문맥 기준(절반)이 부분 완료를 가르는 데 맞는 값인지는 운영 기록이 더 필요하다.
+- v0.23.1과 합치기(같은 날): 이 묶음은 v0.23.0 위에서 만들었는데 그사이 원격 main이 v0.23.1(macOS 결함 넷, 55절)로 나아가 있었다. 15개 파일이 충돌했다.
+  - 두 쪽이 같은 결함을 따로 고친 곳: 메일 시각·처리 표시(`kitlib.msg_epoch`·`msg_handled`)는 v0.23.1 쪽을 썼다(소수 초·공백 구분·문자열 값까지 읽는다). 저장소 선택자는 둘을 이었다 — `orca.repo` → 메인 체크아웃 경로(v0.23.1: 연결된 워크트리) → 도는 경로 → 등록 목록에서 실경로가 같은 것(v0.24.0: 심볼릭 링크).
+  - 번호: 먼저 나간 v0.23.1의 번호를 그대로 두고 이 묶음 쪽을 뒤로 밀었다(교훈 L-26 ~ L-40, 설계 노트 17 ~ 19, 이 문서 56 ~ 57).
+  - `tests/compat.py`가 이 묶음의 새 코드에서 잡은 것: 시험 스크립트의 GNU 전용 `sed -i` 17곳·`readlink -f` 1곳, 한글 앞의 중괄호 없는 변수 2곳(`cleanup_worker.sh`·`serve.sh`). 고친 뒤 0건.
+  - 합친 뒤 시험 488/488(Linux). **macOS·Python 3.9에서는 돌려 보지 못했다**: 이 장비의 가장 낮은 판인 3.10으로 컴파일하고 3.9 문법 검사(`ast`)만 했다. 이 묶음의 새 시험([fb]·[hosts]·[kf])과 대시보드 기동(`setsid`)·`hosts probe`가 macOS에서 도는지는 현장 확인이 남았다.
+

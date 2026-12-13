@@ -32,7 +32,7 @@ s = socket.socket(); s.settimeout(0.5)
 sys.exit(0 if s.connect_ex((sys.argv[1], int(sys.argv[2]))) == 0 else 1)
 PY
 then
-  echo "포트 $PORT를 다른 프로세스가 쓰고 있다 → 다른 포트(-p 또는 kit.yaml dashboard.port). kit.py bootstrap --step dashboard는 빈 포트를 스스로 고른다" >&2
+  echo "포트 ${PORT}를 다른 프로세스가 쓰고 있다 → 다른 포트(-p 또는 kit.yaml dashboard.port). kit.py bootstrap --step dashboard는 빈 포트를 스스로 고른다" >&2
   exit 3
 fi
 GITDIR="$(cd "$REPO" && git rev-parse --git-common-dir)"; [[ "$GITDIR" = /* ]] || GITDIR="$REPO/$GITDIR"

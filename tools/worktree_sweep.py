@@ -83,15 +83,17 @@ def merged_into(repo, head, r):
 
 
 def repo_selectors(repo, cfg=None):
-    """Orca 저장소 선택자 후보(차례로 시도한다): kit.yaml orca.repo → path:<경로> → Orca 등록 목록에서 실경로가 같은 것.
+    """Orca 저장소 선택자 후보(차례로 시도한다): kit.yaml orca.repo → path:<메인 체크아웃> → path:<경로> → Orca 등록 목록에서 실경로가 같은 것.
     저장소를 다른 디스크로 옮기고 원래 자리에 심볼릭 링크를 두면 Orca에 등록된 경로(링크 쪽)와 git이 주는 경로(실경로)가 달라
     path:<경로>가 repo_not_found로 끝난다(현장)."""
     if cfg is None:
         cfg = kitlib.load_config(repo)
     sel = os.environ.get("KIT_REPO") or kitlib.cfg_get(cfg, "orca.repo", "") or ""
-    for s in ([str(sel)] if sel else []) + [f"path:{repo}"]:
+    # Orca는 저장소를 메인 체크아웃 경로로 안다: 키트가 연결된 워크트리(dev 줄기 등)에 있으면 그 워크트리 경로로는 못 찾는다
+    main = kitlib.main_repo_root(repo)
+    for s in ([str(sel)] if sel else []) + [f"path:{main}", f"path:{repo}"]:
         yield s
-    real = os.path.realpath(str(repo))
+    real = os.path.realpath(str(main))
     d = status.orca_json(["repo", "list"])
     for r in (d.get("result") or {}).get("repos") or []:
         p = str(r.get("path") or "")
@@ -128,6 +130,7 @@ def classify(repo, cfg, tasks, workers, wts, idle_min=60, now=None):
     for w in workers:
         by_path.setdefault(kitlib.workspace_path(w.get("workspace")).rstrip("/"), []).append(w)
     ids = set(tasks)
+    here, main_wt = Path(repo).resolve(), kitlib.main_repo_root(repo)   # 도구가 도는 워크트리(연결된 것일 수 있다)와 메인 체크아웃은 지우지 않는다
     ev_pat = str(kitlib.cfg_get(cfg, "paths.evidence", "docs/06_evidence/{id}/report.md"))
     out = []
     for wt in wts:
@@ -135,7 +138,7 @@ def classify(repo, cfg, tasks, workers, wts, idle_min=60, now=None):
         name = os.path.basename(path)
         info = {"path": path, "name": name, "branch": str(wt.get("branch") or "").replace("refs/heads/", ""), "kit_id": None, "mode": None,
                 "dispatches": []}
-        if wt.get("isMainWorktree") or Path(path).resolve() == Path(repo).resolve():
+        if wt.get("isMainWorktree") or Path(path).resolve() in (here, main_wt):
             continue
         if wt.get("isPinned"):
             out.append((KEEP, "사용자가 고정함", info))

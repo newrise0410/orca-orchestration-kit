@@ -22,14 +22,14 @@ tip() {  # 브랜치 최신 커밋: 로컬과 원격 중 앞선 것. 갈라졌�
   if [ -z "$l" ]; then echo "$r"; return 0; fi
   if [ -z "$r" ] || git merge-base --is-ancestor "$r" "$l"; then echo "$l"; return 0; fi
   if git merge-base --is-ancestor "$l" "$r"; then echo "$r"; return 0; fi
-  echo "중단: 로컬 $b와 $REM/$b가 갈라졌다. 먼저 맞춘다" >&2; return 1
+  echo "중단: 로컬 ${b}와 $REM/${b}가 갈라졌다. 먼저 맞춘다" >&2; return 1
 }
 wt_of() { git worktree list --porcelain | awk -v b="branch refs/heads/$1" '/^worktree /{p=substr($0,10)} $0==b {print p}' | head -1; }
 publish() {  # publish <브랜치> <새 커밋>: 로컬 브랜치를 옮기고(--push면 원격도)
   local b=$1 new=$2 w old
   w=$(wt_of "$b"); old=$(git rev-parse -q --verify "refs/heads/$b" || true)
   if [ -n "$w" ]; then
-    [ -z "$(git -C "$w" status --porcelain --untracked-files=no)" ] || { echo "중단: $b가 체크아웃된 $w에 커밋 안 된 변경이 있다(새 커밋 ${new:0:9}는 버려진다)" >&2; return 1; }
+    [ -z "$(git -C "$w" status --porcelain --untracked-files=no)" ] || { echo "중단: ${b}가 체크아웃된 ${w}에 커밋 안 된 변경이 있다(새 커밋 ${new:0:9}는 버려진다)" >&2; return 1; }
     [ "$old" = "$new" ] || git -C "$w" merge -q --ff-only "$new"
   elif [ "$old" != "$new" ]; then
     git update-ref "refs/heads/$b" "$new" ${old:+"$old"}
@@ -41,7 +41,7 @@ merge_into() {  # merge_into <대상> <원천> <메시지>
   d=$(tip "$dst") || return 1; s=$(tip "$src") || return 1
   [ -n "$d" ] || { echo "건너뜀: $dst 없음"; return 0; }
   [ -n "$s" ] || { echo "중단: $src 없음" >&2; return 1; }
-  if git merge-base --is-ancestor "$s" "$d"; then publish "$dst" "$d"; echo "$dst: 이미 $src를 포함"; return 0; fi
+  if git merge-base --is-ancestor "$s" "$d"; then publish "$dst" "$d"; echo "$dst: 이미 ${src}를 포함"; return 0; fi
   tmp=$(mktemp -d)
   git worktree add -q --detach "$tmp/m" "$d"
   if git -C "$tmp/m" merge -q --no-ff "$s" -m "$msg$CO"; then

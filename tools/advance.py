@@ -4,6 +4,7 @@
   python3 orchestration/tools/advance.py              # 작업 Run 메일함의 새 worker_done을 처리한다
   python3 orchestration/tools/advance.py --dry-run    # 할 일만 보인다(아무것도 바꾸지 않는다)
   python3 orchestration/tools/advance.py --message <메일 ID>
+  python3 orchestration/tools/advance.py --since <epoch 초>   # 이 시각 전의 메일은 지난 일로 본다(drive.py가 시작점을 넘긴다)
 
 매니저는 worker_done이 오면 먼저 이것을 돌리고 '[판단]' 줄만 처리한다(전이마다 상태 확인·명령을 손으로 부르지 않는다).
 
@@ -225,6 +226,7 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description="worker_done → 정해진 다음 단계(판단이 필요한 것만 남긴다)")
     ap.add_argument("--dry-run", dest="dry_run", action="store_true")
     ap.add_argument("--message", help="이 메일 하나만")
+    ap.add_argument("--since", type=float, default=0, help="이 시각(epoch 초) 전에 온 메일은 건너뛴다(처리했다고 적지 않는다)")
     ap.add_argument("--repo"), ap.add_argument("--config")
     a = ap.parse_args(argv)
     kitlib.set_dry(a.dry_run)
@@ -398,13 +400,15 @@ def _run_advance(repo, cfg, wr, flow, max_age, lim, a):
         pl = kitlib.msg_payload(m)
         did = pl.get("dispatchId")
         r = by_did.get(did)
-        ts = kitlib.msg_epoch(m)   # 시각을 모르면 0 → 나이 검사만 건너뛴다
+        ts = kitlib.msg_epoch(m)   # created_at(ISO)·createdAt(숫자). 못 읽으면 0 → 나이 검사만 건너뛴다
         mark = lambda: done.add(mid)  # noqa: E731
         # 오래된 메일은 건너뛴다(처음 돌릴 때 예전 메일로 다시 투입하지 않게). 단, 지난 실행 뒤에 온 메일은 오래됐어도 처리한다:
         # 잠정 중단·사용자 결정 대기로 하루 넘게 advance를 돌리지 않은 사이의 보고를 조용히 버리면 그 작업이 끝내 진행되지 않는다
         if not a.message and ts and now - ts > max_age and not (last_run and ts > last_run - 300):
             mark()
             aged.append(mid)
+            continue
+        if not a.message and ts and ts < (a.since or 0):   # 시작점 전(drive 첫 실행): 처리했다고 적지 않는다 — drive --replay로 되살린다
             continue
         if did in judges:
             mark()

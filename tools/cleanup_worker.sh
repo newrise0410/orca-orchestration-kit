@@ -27,7 +27,7 @@ d=$(git worktree list --porcelain | awk -v n="$n" '/^worktree /{p=substr($0,10);
 head=$(git -C "$d" rev-parse HEAD)
 wb=$(git -C "$d" symbolic-ref --short -q HEAD || true)
 upr="$P$up"; git rev-parse -q --verify "$upr" >/dev/null || upr="$up"     # 원격에 올리지 않은 상위 브랜치면 로컬 것으로 본다
-how=$(python3 $T/worktree_sweep.py --merged "$head" "$upr") || { echo "보류 $n: $upr에 들어 있지 않다(조상이 아니고, 내용도 다 들어 있지 않다)"; exit 1; }
+how=$(python3 $T/worktree_sweep.py --merged "$head" "$upr") || { echo "보류 $n: ${upr}에 들어 있지 않다(조상이 아니고, 내용도 다 들어 있지 않다)"; exit 1; }
 [ -z "$(git -C "$d" status --porcelain)" ] || { echo "보류 $n: 작업 트리에 변경이 있다"; exit 1; }
 # 워커가 100개를 넘는 Run도 있으므로 페이지를 넘겨 전부 읽는다(status.all_workers)
 wl=$(python3 -c "
@@ -49,7 +49,7 @@ import json,sys
 for w in json.load(sys.stdin).get('result',{}).get('workers',[]):
   if str(w.get('workspace') or '').split('::',1)[-1].rstrip('/').endswith('/$n') and w.get('terminalState')!='released': print(w['dispatchId'])")
 if [ $DRY = 1 ]; then
-  echo "[dry-run] 조건 충족: $n ($d)$([ "$how" = content ] && echo " — 내용이 $upr에 다 들어 있다(커밋 해시는 다름)")"
+  echo "[dry-run] 조건 충족: $n ($d)$([ "$how" = content ] && echo " — 내용이 ${upr}에 다 들어 있다(커밋 해시는 다름)")"
   for dsp in $dsps; do echo "[dry-run] $ORCA orchestration worker-release --dispatch $dsp"; done
   echo "[dry-run] $ORCA worktree rm --worktree path:$d --delete-branch"
   [ -n "$HOOK" ] && echo "[dry-run] $HOOK $n"
