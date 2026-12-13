@@ -253,7 +253,8 @@ def main(argv=None):
     if a.hold is not None or a.unhold:
         kitlib.log_event(repo, "hold" if a.hold else "unhold", a.id, hold=a.hold or "")
     parts = ([f"status {a.status}"] if a.status else []) + ([f"hold {a.hold!r}"] if a.hold else (["unhold"] if (a.unhold or a.hold == "") else []))
-    print(f"{a.id}: {' · '.join(parts)}")
+    rel = kitlib.release_merged_terminals(repo, cfg, a.id) if a.status == "merged" and not a.tasks else 0
+    print(f"{a.id}: {' · '.join(parts)}" + (f" · 끝난 워커 터미널 {rel}개 해제" if rel else ""))
     return 0
 
 

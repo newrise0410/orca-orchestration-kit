@@ -13,6 +13,8 @@ launch.sh가 kit.yaml cleanup.auto_sweep(기본 true)이면 투입 전에 한 �
   - 커밋하지 않은 변경이 없다
   - 마지막 활동이 idle-min보다 오래됐다
   - 일이 끝났다: 구현(new·retry·handoff)은 작업이 merged이고 HEAD가 기준·메인 브랜치에 들어 있다.
+    '들어 있다' = 조상이거나, 해시는 달라도 내용이 다 들어 있다(같은 패치가 있거나, 병합해 봐도 기준이 바뀌지 않는다).
+    워커 브랜치를 push하지 않고 내용만 통합 브랜치로 옮기는 운영에서도 정리가 돈다.
     검토(-RV)는 보고서 폴더가 메인에 들어왔거나 대상 작업이 merged다. 통합(L1)은 작업이 merged이고 HEAD가 메인에 있다.
 지울 때: 끝난 워커의 터미널 해제(worker-release) → orca worktree rm --delete-branch(워크트리가 쓰던 로컬 브랜치만) →
          kit.yaml run.cleanup_hook → 그 작업의 한도 전환 보존 브랜치(wip/<ID>-quota-*). 기록: state/sweep.log
@@ -54,11 +56,60 @@ def contained(repo, head, r):
     return bool(r) and git(repo, "merge-base", "--is-ancestor", head, r)[0] == 0
 
 
-def orca_worktrees(repo):
-    d = status.orca_json(["worktree", "list", "--repo", f"path:{repo}", "--limit", "1000"])
-    if not d.get("ok", False):
-        return None, (d.get("error") or {}).get("message", "worktree list 실패")
-    return (d.get("result") or {}).get("worktrees") or [], None
+def content_merged(repo, head, r):
+    """커밋 해시는 다르지만 head의 내용이 r에 다 들어 있는가. 워커 브랜치를 그대로 병합하지 않고 내용만 옮기는 운영
+    (cherry-pick · squash · 손으로 옮긴 커밋)에서는 조상 관계가 없어 merged 작업이 모두 '확인 필요'로 남았다(현장).
+      1) head에만 있는 커밋이 모두 r에 같은 패치로 들어 있다(git cherry가 전부 '-')
+      2) head를 r에 병합해 봐도 r이 바뀌지 않는다(충돌 없이 병합한 트리 == r의 트리)
+    둘 다 아니면 False(잃을 것이 있을 수 있다 → 사람이 본다)."""
+    if not r or not head:
+        return False
+    rc, out = git(repo, "cherry", r, head)
+    if rc == 0 and out and all(l.startswith("-") for l in out.splitlines()):
+        return True
+    p = subprocess.run(["git", "-C", str(repo), "merge-tree", "--write-tree", r, head], capture_output=True, text=True)
+    if p.returncode != 0 or not p.stdout.strip():      # 충돌(1) · 옛 git(--write-tree 없음) → 내용 병합으로 보지 않는다
+        return False
+    return p.stdout.split()[0] == git(repo, "rev-parse", f"{r}^{{tree}}")[1]
+
+
+def merged_into(repo, head, r):
+    """(들어 있음, 방식) — 방식: 'ancestor'(그대로 병합) | 'content'(내용만 옮김) | ''."""
+    if contained(repo, head, r):
+        return True, "ancestor"
+    if content_merged(repo, head, r):
+        return True, "content"
+    return False, ""
+
+
+def repo_selectors(repo, cfg=None):
+    """Orca 저장소 선택자 후보(차례로 시도한다): kit.yaml orca.repo → path:<경로> → Orca 등록 목록에서 실경로가 같은 것.
+    저장소를 다른 디스크로 옮기고 원래 자리에 심볼릭 링크를 두면 Orca에 등록된 경로(링크 쪽)와 git이 주는 경로(실경로)가 달라
+    path:<경로>가 repo_not_found로 끝난다(현장)."""
+    if cfg is None:
+        cfg = kitlib.load_config(repo)
+    sel = os.environ.get("KIT_REPO") or kitlib.cfg_get(cfg, "orca.repo", "") or ""
+    for s in ([str(sel)] if sel else []) + [f"path:{repo}"]:
+        yield s
+    real = os.path.realpath(str(repo))
+    d = status.orca_json(["repo", "list"])
+    for r in (d.get("result") or {}).get("repos") or []:
+        p = str(r.get("path") or "")
+        if r.get("id") and p and os.path.realpath(os.path.expanduser(p)) == real:
+            yield f"id:{r['id']}"
+
+
+def orca_worktrees(repo, cfg=None):
+    err, tried = "worktree list 실패", set()
+    for sel in repo_selectors(repo, cfg):
+        if sel in tried:
+            continue
+        tried.add(sel)
+        d = status.orca_json(["worktree", "list", "--repo", sel, "--limit", "1000"])
+        if d.get("ok", False):
+            return (d.get("result") or {}).get("worktrees") or [], None
+        err = (d.get("error") or {}).get("message", "worktree list 실패")
+    return None, err
 
 
 def classify(repo, cfg, tasks, workers, wts, idle_min=60, now=None):
@@ -130,9 +181,9 @@ def classify(repo, cfg, tasks, workers, wts, idle_min=60, now=None):
         head = git(path, "rev-parse", "HEAD")[1]
         tid = info["kit_id"]
         if not tid:
-            ok = contained(repo, head, main_r)
-            out.append((CHECK, "어느 작업 것인지 모른다" + (f" — HEAD가 {main_b}에 들어 있어 --orphans로 지울 수 있다" if ok else
-                                                           f" — {main_b}에 없는 커밋이 있다"), dict(info, orphan_ok=ok)))
+            ok, how = merged_into(repo, head, main_r)
+            out.append((CHECK, "어느 작업 것인지 모른다" + (f" — {'HEAD가' if how == 'ancestor' else '내용이'} {main_b}에 들어 있어 --orphans로 지울 수 있다" if ok else
+                                                           f" — {main_b}에 없는 커밋이 있다"), dict(info, orphan_ok=ok, content=how == "content")))
             continue
         t = tasks[tid]
         st = str(t.get("status", "")).lower()
@@ -150,8 +201,11 @@ def classify(repo, cfg, tasks, workers, wts, idle_min=60, now=None):
             continue
         # 구현은 기준(int/<모듈>)이나 메인에, 통합(L1, 자기 브랜치가 int/*)은 메인에 들어 있어야 한다
         bases = [r for r in ([main_r] if str(t.get("layer")) == "L1" else [ref(repo, cfg, str(t.get("base") or "")), main_r]) if r]
-        if any(contained(repo, head, r) for r in bases):
+        hows = [merged_into(repo, head, r)[1] for r in bases]
+        if "ancestor" in hows:
             out.append((SAFE, f"작업 {tid} merged · HEAD가 기준에 들어 있다", info))
+        elif "content" in hows:   # 내용만 옮긴 병합: 해시는 다르지만 잃을 것이 없다
+            out.append((SAFE, f"작업 {tid} merged · 내용이 기준에 다 들어 있다(커밋 해시는 다름)", dict(info, content=True)))
         else:
             n = git(path, "rev-list", "--count", head, "--not", *bases)[1] if bases else "?"
             out.append((CHECK, f"작업 {tid}는 merged인데 이 워크트리에 기준에 없는 커밋 {n}개", info))
@@ -165,6 +219,13 @@ def remove(repo, cfg, info, log):
     d = status.orca_json(["worktree", "rm", "--worktree", f"path:{info['path']}", "--delete-branch"])   # 폴더가 없어도 Orca 기록을 지운다
     if not d.get("ok", False):
         return False, (d.get("error") or {}).get("message", "worktree rm 실패")
+    # 내용만 옮긴 병합이면 git이 그 브랜치를 '병합 안 됨'으로 봐서 --delete-branch가 남겨 둔다 → 내용이 다 들어 있음을 확인했으니 지운다
+    # (작업·통합·메인 브랜치는 이력이라 건드리지 않는다)
+    br = info.get("branch") or ""
+    main_b = kitlib.cfg_get(cfg, "project.main_branch", "") or "main"
+    if info.get("content") and br and not re.match(r"(req|int|sys|wip)/", br) and br not in (main_b, "main", "master") \
+            and git(repo, "rev-parse", "-q", "--verify", f"refs/heads/{br}")[0] == 0:
+        git(repo, "branch", "-q", "-D", br)
     hook = os.environ.get("KIT_CLEANUP_HOOK") or kitlib.cfg_get(cfg, "run.cleanup_hook", "")
     if hook and os.access(hook if os.path.isabs(hook) else repo / hook, os.X_OK):
         subprocess.run([str(hook if os.path.isabs(hook) else repo / hook), info["name"]], capture_output=True)
@@ -176,9 +237,40 @@ def remove(repo, cfg, info, log):
     return True, ""
 
 
+def release_terminals(repo, cfg, tasks=None, workers=None, only=None, dry=False):
+    """merged 작업의 끝난 워커 터미널을 해제한다(워크트리는 그대로) → [(dispatch, 작업 ID)].
+
+    워크트리 정리는 한 시간 넘게 쉰 것만 지우므로, 그때까지 끝난 워커의 터미널·에이전트 프로세스가 retained로 쌓였다(현장: 5개).
+    작업이 merged면 그 워커에 보완을 이어 붙일 일이 없다 → 바로 해제한다. merged 전에는 건드리지 않는다(보완이 같은 터미널을 이어 쓴다)."""
+    run = kitlib.cfg_get(cfg, "orca.work_run", "")
+    if not run or not kitlib.cfg_get(cfg, "cleanup.release_on_merge", True):
+        return []
+    if tasks is None:
+        _, tasks = kitlib.all_tasks(repo, cfg)
+    if workers is None:
+        workers, err = status.all_workers(run)
+        if err:
+            return []
+    by_did = {r["did"]: r for r in routing.read_dispatch(repo, set(tasks))}
+    out = []
+    for w in workers:
+        if str(w.get("state")) not in kitlib.SETTLED_WORKER_STATES or not w.get("terminal") \
+                or str(w.get("terminalState")) in ("released", "closed", "None", ""):
+            continue
+        tid = (by_did.get(w.get("dispatchId")) or {}).get("kit_id")
+        if not tid or (only and tid != only) or str((tasks.get(tid) or {}).get("status", "")).lower() != "merged":
+            continue
+        if not dry:
+            d = status.orca_json(["orchestration", "worker-release", "--dispatch", w["dispatchId"]])
+            if not d.get("ok", False):
+                continue
+        out.append((w["dispatchId"], tid))
+    return out
+
+
 def sweep(repo, cfg, apply=False, orphans=False, idle_min=60, quiet=False):
     _, tasks = kitlib.all_tasks(repo, cfg)
-    wts, err = orca_worktrees(repo)
+    wts, err = orca_worktrees(repo, cfg)
     if err:
         return None, err
     run = kitlib.cfg_get(cfg, "orca.work_run", "")
@@ -188,6 +280,10 @@ def sweep(repo, cfg, apply=False, orphans=False, idle_min=60, quiet=False):
     res = classify(repo, cfg, tasks, workers, wts, idle_min)
     done = []
     if apply:
+        try:
+            release_terminals(repo, cfg, tasks, workers)     # 아직 못 지우는 워크트리(최근 활동·확인 필요)의 터미널도 merged면 해제
+        except Exception:  # noqa: BLE001 — 터미널 해제가 깨져도 정리는 돈다
+            pass
         rem = kitlib.git_remote(cfg)
         if rem:
             git(repo, "fetch", "-q", rem)
@@ -222,9 +318,15 @@ def main(argv=None):
     ap.add_argument("--orphans", action="store_true", help="어느 작업 것인지 모르는 워크트리도(HEAD가 메인에 다 들어 있을 때만)")
     ap.add_argument("--idle-min", dest="idle_min", type=int, default=60)
     ap.add_argument("--json", action="store_true")
+    ap.add_argument("--merged", nargs=2, metavar=("HEAD", "REF"),
+                    help="HEAD가 REF에 들어 있는지만 본다: 'ancestor'(그대로 병합) 또는 'content'(내용만 옮김)를 찍고 0, 아니면 1 (cleanup_worker.sh가 쓴다)")
     ap.add_argument("--repo"), ap.add_argument("--config")
     a = ap.parse_args(argv)
     repo = kitlib.repo_root(a.repo)
+    if a.merged:
+        ok, how = merged_into(repo, a.merged[0], a.merged[1])
+        print(how)
+        return 0 if ok else 1
     cfg = kitlib.load_config(repo, a.config)
     r, err = sweep(repo, cfg, a.apply, a.orphans, a.idle_min)
     if err:

@@ -677,7 +677,7 @@ def tick(repo, cfg, dry=False, log=print):
             continue
         subj = str(m.get("subject") or "")
         if mtype in ("status", "reply", "decision_gate", "handoff") and 0 < _msg_epoch(m) < float(st.get("msg_since") or 0) \
-                and m.get("handled") is not False:   # 업그레이드 전의 지난 메일. 아직 처리 표시가 없는 것은 지난 일이 아니다 → 안건으로 올린다
+                and kitlib.msg_handled(m) is not False:   # 업그레이드 전의 지난 메일. 아직 처리 표시가 없는 것은 지난 일이 아니다 → 안건으로 올린다
             seen.add(mid)
             continue
         if mtype == "status" and subj.startswith("예약 점검:"):

@@ -23,13 +23,17 @@
    - 고칠 때마다 `python3 <대상>/orchestration/tools/validate_dag.py --repo <대상>`이 오류 0이어야 한다.
    - RTM(`docs/<요구 폴더>/01_요구사항추적표_*.md`)에 같은 ID로 행을 넣는다.
 5. **커밋과 W0 브랜치:** 사용자 확인 뒤 `git add -A && git commit -m "[L0] orchestration kit v<버전> init"`, 이어서 `git branch int/common <메인>`(원격 운영이면 `git push origin <메인> int/common`은 사용자에게 묻는다).
+   이 뒤의 단계(모델 설정·`specs/F-00a.extra.md`·bootstrap)가 `models.yaml`·`kit.yaml`을 다시 바꾼다. 그 변경은 매니저가 기동하면서 `[L0]`로 묻지 않고 커밋한다(`MANAGER.md` 0-5). 마스터가 따로 커밋하거나 매니저에게 묻게 두지 않는다.
 6. **모델 확인:** `python3 <대상>/orchestration/tools/models.py discover` — 구독별 CLI·모델 목록. ✗인 카탈로그 모델은 이유를 사용자에게 알린다(로그인 안 됨, 구독에 없는 모델). 이어서 `models.py plan`으로 W0 배분을 보여 준다.
    사용자가 역할별 모델·effort를 정했으면 `KIT setup --target <경로> --set work.model=<카탈로그 키> --set review.min_effort=high …`로 넣고(`--dry-run`으로 먼저 본다), 정하지 않았으면 `KIT setup --target <경로>`로 지금 값(auto)만 보여 준다. 나중에 언제든 같은 명령으로 바꿀 수 있다고 알린다.
 7. **훅:** `KIT bootstrap --target <경로> --step hooks` — pre-push 훅(로컬 전용·보호 브랜치·배포 제한 파일 검사)을 공용 git 디렉터리에 깐다. 다른 훅이 있으면 멈추니 사용자와 정한다.
 8. **마스터 Run:** `KIT bootstrap --target <경로> --step master-run` → kit.yaml `orca.master_run`.
 9. **매니저 워커:** `KIT bootstrap --target <경로> --step manager`. `MANAGER.md`(+`MANAGER.local.md`)에 Run ID를 채운 명세로 워커를 띄운다.
-   **턴을 끝낸다.** 매니저가 `run:<마스터 Run>`으로 '매니저 기동'(작업 Run ID 포함)을 보내면 Orca가 깨운다.
+   **턴을 끝낸다.** 매니저가 `run:<마스터 Run>`으로 '매니저 기동'(작업 Run ID 포함)을 `question`으로 보내면 Orca가 깨운다.
 10. **메일함 운영으로 전환:** `KIT bootstrap --target <경로> --step abandon --work-run <매니저가 보고한 Run>`.
    `worker-abandon`은 감독만 해제하고 프로세스는 둔다. 이후 매니저와는 `send --to run:<작업 Run>`으로만 주고받는다. kit.yaml이 바뀌었으니 매니저에게 커밋을 지시한다.
-11. **대시보드:** `KIT bootstrap --target <경로> --step dashboard` → `http://127.0.0.1:<port>/`. 상시 기동(systemd user)과 사설망 공개는 `orchestration/tools/dashboard/README.md`. 공개는 사용자 결정이다.
+11. **대시보드:** `KIT bootstrap --target <경로> --step dashboard` → `http://127.0.0.1:<port>/`. 포트를 다른 프로세스가 쓰고 있으면 빈 포트로 옮기고(`kit.yaml dashboard.port` — 매니저에게 커밋 지시), 이 프로젝트의 대시보드가 답하는지 확인한 뒤에만 주소를 낸다(안 뜨면 오류와 로그 끝).
+   - 재부팅·로그아웃 뒤에도 띄우려면 `--persist`(systemd user 서비스 설치·linger 확인·앞서 띄운 서버 정리까지 한 번에).
+   - 같은 tailnet의 기기에서 보게 하려면 `--tailnet`(빈 HTTPS 포트에 `tailscale serve`. Funnel은 쓰지 않는다). **공개는 사용자 결정이다.** 주소는 화면에만 나오고 저장소에 적지 않는다.
+   - 내리기: `--stop`(`--tailnet`을 같이 주면 공개도 내린다). `pkill -f`로 찾아 끄지 않는다(부른 셸과도 맞는다).
 12. 사용자에게 보고: 설치한 모듈, 원격 운영 방식, W0 작업 수, Run ID, 대시보드 주소, 다음 할 일(매니저가 W0 투입).

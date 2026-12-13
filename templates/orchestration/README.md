@@ -113,17 +113,19 @@ L1 작업은 소속 req/*를 모두 머지하고, 모듈 스모크를 통과하�
 머지가 끝난 워커는 **머지 직후 바로 정리**한다: `orchestration/tools/cleanup_worker.sh <워크트리> <원격 브랜치> <상위 브랜치>`.
 - 정리 조건(모두 만족해야 한다. 하나라도 못 맞추면 지우지 않고 이유를 출력한다)
   1. `worker_done`(succeeded)으로 보고를 마쳤다. 끝나지 않은 디스패치가 없다(실행 중 send로 생긴 후속 디스패치 포함 — `worker-show`로 확인하고, 남았으면 처리하거나 멈춘 뒤 해제한다).
-  2. 작업 브랜치가 원격에 푸시됐다(로컬 HEAD = 원격 브랜치).
-  3. 그 브랜치가 상위 브랜치에 머지됐다.
-  4. 워크트리에 커밋 안 된 변경이 없다.
-- 정리 순서: `worker-release`(안 되면 `worker-stop`) → `orca worktree rm --delete-branch`(원격 브랜치는 추적용으로 남김) → 정리 훅(실행 격리 모듈: 원격 컨테이너·네트워크 정지, 원본 결과 보관).
+  2. 워크트리의 HEAD가 상위 브랜치에 들어 있다: 조상이거나, 커밋 해시는 달라도 내용이 다 들어 있다(같은 패치가 있거나, 병합해 봐도 상위가 바뀌지 않는다). 워커 브랜치를 그대로 병합하지 않고 내용만 옮기는 운영(cherry-pick·squash)과 워커 브랜치를 원격에 올리지 않는 운영에서도 같은 조건이다. 내용이 상위에 있으면 잃을 것이 없으므로 원격에 올렸는지는 따지지 않는다.
+  3. 워크트리에 커밋 안 된 변경이 없다.
+- 정리 순서: `worker-release`(안 되면 `worker-stop`) → `orca worktree rm --delete-branch`(원격 브랜치는 추적용으로 남김. 내용만 옮긴 병합이면 git이 남겨 둔 Orca 로컬 브랜치도 지운다) → 정리 훅(실행 격리 모듈: 원격 컨테이너·네트워크 정지, 원본 결과 보관).
 - 남기는 것: 실행 중인 워커, 상시 L1 통합 세션, 매니저, 보완 지시를 기다리는 워커.
+- 여러 개를 루프로 정리할 때: 정리 도구는 표준 입력을 읽지 않는다(v0.24.0부터). 그보다 앞선 판이나 직접 쓴 정리 훅(ssh·orca 호출)은 `while read` 루프의 입력을 먹어 첫 줄만 처리하고 끝나므로 `… </dev/null`을 붙인다. 한꺼번에 정리할 때는 `worktree_sweep.py --apply`가 낫다.
 - 정리한 워커에 보완이 필요하면 원격 브랜치에서 새 워커를 띄운다(`worker-start --base-branch req/<ID>`). 작은 보완은 관련 워커나 L1에 쓰기 범위를 좁게 넓혀 맡긴다.
 
 ## 8. 상태 파일
 - `tasks.yaml`: 진행 중·남은 작업(정본). 일부러 미루는 작업은 `hold: <사유>`.
 - `tasks.archive.yaml`: merged 작업 보관(`tools/archive_tasks.py`가 옮긴다). 도구가 함께 읽고, 사람·세션은 평소에 읽지 않는다.
 - `state/issues.md`: 매니저 작업 메모(정리본은 `docs/07_process/03_*`)
+- `state/decisions_pending.md`: 사용자 결정 대기 목록(`- [ ] <날짜> <결정할 것>`). 현황 맨 위와 정지 점검에 계속 보인다. 매니저가 적고 닫는다
+- `state/load_sensitive_tests.md`: 부하 탓 헛실패로 인정한 시험 목록(`procedures/merge-gate.md` 9)
 - `state/dispatch.tsv`: 투입 기록(제목, task, dispatch, 워크트리, 시각, 에이전트, 모델, effort, 라우팅 키, 난이도) — `launch.sh`가 쓴다. 모델 실적 학습의 입력이다
 - `models.yaml`: 모델 자동 라우팅 정책(쓸 구독, 목표, 동시 상한, 교차 검토, 카탈로그 덮어쓰기). 모델 점수 카탈로그는 `tools/model_catalog.yaml`(키트 소유)
 - `state/route_feedback.tsv`: 검토 판정(`models.py feedback`) — 실적 학습 입력. `state/quota_switch.tsv`·`state/handoff/`: 한도 전환 기록·이어받기 메모(`quota_switch.py`. 멈춘 투입은 실적에서 뺀다, 보존 브랜치 `wip/<ID>-quota-*`는 `cleanup_worker.sh`가 지운다). `state/cooldown.json`(한도에 걸린 구독)·`state/models_cache.json`(CLI 모델 목록 캐시)은 기계별이라 커밋하지 않는다

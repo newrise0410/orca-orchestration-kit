@@ -11,6 +11,10 @@
 ## 환경
 - 빌드: `{{BUILD_CMD}}` · 시험: `{{TEST_CMD}}`
 {{ENV_RULES}}
+- **인터프리터·전역 도구를 설치하지 않는다.** `uv python install`·`pyenv install`·`pip install --user`·`npm install -g`, `~/.local/bin`에 쓰기는 금지다. 장비 전체가 바뀌어 그 뒤에 만든 다른 워크트리·다른 프로젝트의 환경까지 달라진다(워커가 따로 받은 인터프리터로 이후의 가상 환경이 모두 지어져, 빌드 옵션이 다른 그 판에서 시험 181건이 떨어진 사례).
+  - `uv venv`·`uv sync`·`uv run`은 맞는 판이 없으면 인터프리터를 **말없이 내려받는다**. 한 번 받아 둔 것이 있으면 시스템 것보다 그것을 먼저 고른다. uv를 쓰면 `UV_PYTHON_DOWNLOADS=never`와 `UV_NO_MANAGED_PYTHON=1`(옛 uv는 `UV_PYTHON_PREFERENCE=only-system`)을 걸고 돌린다(없어서 실패하면 설치하지 말고 `ask`).
+  - 가상 환경은 장비의 시스템 인터프리터로 짓는다(`orchestration/kit.yaml` `env.python`에 경로가 있으면 그것). `.venv/pyvenv.cfg`의 `home`이 그 경로가 아니면 다시 짓는다.
+  - 보고서에 시험을 돌린 인터프리터의 판과 경로를 적는다. 다른 판이나 도구가 꼭 필요하면 설치하지 말고 `ask`.
 
 ## 규약
 - 임계값·가중치·운용 조건은 하드코딩하지 않는다. 설정 파일로 둔다.

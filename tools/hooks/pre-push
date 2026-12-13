@@ -4,9 +4,10 @@
 막는 것
   1. kit.yaml project.git_remote가 빈 값(로컬 전용 운영)인데 원격으로 push  — 로컬 브랜치 갱신(`git push . HEAD:<브랜치>`)은 통과
   2. project.protected_branches(예: [main])로 push — 승인 뒤 KIT_PUSH_OK=1을 붙여야 통과 (원격 push가 배포를 일으키는 저장소)
-  3. 올리는 커밋에 배포 제한 파일(project.restricted 패턴)이 들어 있음
+  3. 올리는 커밋에 배포 제한 파일(project.restricted 패턴)이 들어 있음 (project.restricted_allow의 경로는 예외: 공개 출처 파일)
 우회가 필요하면 사람이 판단해 git push --no-verify (무인 세션은 쓰지 않는다).
 설정(kit.yaml)을 못 읽으면(PyYAML 없음·파일 깨짐) **막는다**: 보호 장치가 조용히 꺼지지 않게.
+이 워크트리의 커밋에 kit.yaml이 없으면(키트를 깔기 전에 갈라진 브랜치) 메인 체크아웃의 kit.yaml로 검사한다. 둘 다 없을 때만 막는다.
 일부러 설정 없이 쓰는 저장소면 KIT_HOOK_NO_CONFIG_OK=1.
 """
 import fnmatch
@@ -25,6 +26,13 @@ def load_cfg():
     """kit.yaml → (설정, 오류). 오류가 있으면 main이 push를 막는다."""
     top = git("rev-parse", "--show-toplevel").strip()
     p = os.path.join(top, "orchestration", "kit.yaml")
+    if not os.path.isfile(p):
+        # 키트를 깔기 전에 만든 브랜치의 워크트리: 메인 체크아웃(git worktree list의 첫 줄)의 설정으로 검사한다.
+        # 파일이 있는데 깨진 경우는 넘어가지 않는다(그 커밋의 설정이 잘못된 것이다).
+        first = next((ln[9:] for ln in git("worktree", "list", "--porcelain").splitlines() if ln.startswith("worktree ")), "")
+        alt = os.path.join(first, "orchestration", "kit.yaml") if first else ""
+        if alt and os.path.isfile(alt):
+            p = alt
     try:
         import yaml
     except ImportError:
@@ -67,6 +75,9 @@ def main():
     is_local = remote in (".", "") or url in (".", git("rev-parse", "--git-common-dir").strip())
     protected = [str(b) for b in proj.get("protected_branches") or []]
     pats = proj.get("restricted") or []
+    # 제한 패턴의 예외(공개 출처 파일): 외부 공개 저장소를 이력째 가져올 때 그 안의 공개 PDF 등이 패턴에 걸려 포크 자체가 막힌 사례.
+    # 경로 패턴으로만 적는다(예: third_party/<이름>/). 사용자 결정으로 넣는다 — 워커가 스스로 넓히지 않는다.
+    allow = proj.get("restricted_allow") or []
     errs = []
     for line in sys.stdin:
         parts = line.split()
@@ -86,7 +97,7 @@ def main():
             files = {f for f in git("-c", "core.quotePath=false", "log", "--format=", "--name-only", *rng).splitlines() if f}
             for f in sorted(files):
                 p = restricted_hit(f, pats)
-                if p:
+                if p and not restricted_hit(f, allow):
                     errs.append(f"{rref}: 배포 제한 파일 {f} (패턴 {p})")
     if errs:
         print("pre-push(orca-orchestration-kit): push를 막았다", file=sys.stderr)

@@ -9,6 +9,8 @@
 #   KIT_RUN_GRACE초(기본 5) 뒤 SIGKILL. timeout(1)과 달리 손자 프로세스(test.sh 아래 pytest)까지 끝난다.
 # - 명령이 끝난 뒤 묶음에 남은 프로세스(시험이 띄운 서버 등)는 SIGTERM으로 정리한다(KIT_RUN_KEEP_GROUP=1이면 둔다).
 # - 출력은 로그 파일로만. 표준 출력에는 종료 코드·걸린 시간·실패한 시험 이름·로그 끝 KIT_RUN_TAIL줄(기본 15)만.
+# - 시작할 때와 실행 중 최대 load average(1분)를 로그 끝 줄과 요약 줄에 남긴다(실패가 같은 장비의 다른 일 탓인지 판단할 근거.
+#   명령 자신도 부하를 만든다 — 시작할 때 이미 높았는지를 같이 본다).
 # - 종료 코드: 명령의 것. 시간 제한이면 124.
 # - 도는 동안 <공용 git>/orca-kit/runs/<pid>.run에 시각·제한·워크트리·명령을 적는다(status.py가 '긴 명령'으로 보인다).
 set -uo pipefail
@@ -24,6 +26,14 @@ if gd=$(git rev-parse --git-common-dir 2>/dev/null); then
   printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$(date +%s)" "$$" "$limit" "$(git rev-parse --show-toplevel 2>/dev/null || pwd)" "$log" "$*" > "$mark"
 fi
 start=$(date +%s)
+loadnow() {   # 1분 load average. Linux는 /proc/loadavg, 없으면 sysctl(macOS). 못 읽으면 빈 값
+  local l=""
+  if [ -r "${KIT_LOADAVG_FILE:-/proc/loadavg}" ]; then read -r l _ < "${KIT_LOADAVG_FILE:-/proc/loadavg}"
+  else l=$(sysctl -n vm.loadavg 2>/dev/null | awk '{print $2}'); fi
+  printf '%s' "$l"
+}
+higher() { awk -v a="${1:-0}" -v b="${2:-0}" 'BEGIN { print (b + 0 > a + 0) ? b : a }'; }
+lmax=$(loadnow); l0=$lmax; tick=0
 exec 3>&2 2>/dev/null                   # 셸이 찍는 작업 종료 알림('코어 덤프됨')을 숨긴다. 명령의 출력은 로그로 간다
 set -m                                  # 배경 작업이 자기 프로세스 묶음을 갖는다(pgid = pid). setsid가 없는 macOS에서도 된다
 "$@" > "$log" 2>&1 < /dev/null &
@@ -44,6 +54,8 @@ while kill -0 "$pid" 2>/dev/null; do
     break
   fi
   sleep 1
+  tick=$((tick + 1))
+  if [ $((tick % 5)) -eq 0 ] && [ -n "$lmax" ]; then lmax=$(higher "$lmax" "$(loadnow)"); fi
 done
 wait "$pid" 2>/dev/null; rc=$?
 exec 2>&3 3>&-
@@ -55,13 +67,19 @@ elif [ "${KIT_RUN_KEEP_GROUP:-0}" != 1 ] && pgrep -g "$pid" >/dev/null 2>&1; the
   echo "[run_logged] 명령이 끝난 뒤 남은 프로세스 ${left}개를 정리했다" >> "$log"
 fi
 el=$(( $(date +%s) - start ))
+loadnote=""
+if [ -n "$lmax" ]; then
+  lmax=$(higher "$lmax" "$(loadnow)"); cores=$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo '?')
+  loadnote=" · 시작 load $l0 · 최대 load $lmax (코어 $cores)"
+  echo "[run_logged] 실행 중 최대 load average(1분) $lmax · 코어 $cores · 시작할 때 $l0" >> "$log"
+fi
 fails=$(grep -aE '^(FAILED|ERROR) [^ ]|^--- FAIL: |^test .* \.\.\. FAILED$|^ *(FAIL|×|✗|✕) |^not ok |^  FAIL ' "$log" 2>/dev/null \
         | sed -E 's/^ +//' | awk '!s[$0]++' | head -20)
 nf=$(printf '%s' "$fails" | grep -c . || true)
 if [ "$timed_out" = 1 ]; then
-  echo "run_logged: 시간 제한 ${limit}초로 끝냄 rc=124 · ${el}초 · 로그 $log (스택은 로그 끝)"
+  echo "run_logged: 시간 제한 ${limit}초로 끝냄 rc=124 · ${el}초 · 로그 $log (스택은 로그 끝)$loadnote"
 else
-  echo "run_logged: rc=$rc · ${el}초 · 로그 $log"
+  echo "run_logged: rc=$rc · ${el}초 · 로그 $log$loadnote"
 fi
 [ "$nf" -gt 0 ] && { echo "실패 ${nf}개:"; printf '%s\n' "$fails" | sed 's/^/  /'; }
 echo "--- 로그 끝 ${tailn}줄 ---"

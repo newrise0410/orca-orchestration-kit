@@ -2,10 +2,15 @@
 # 머지가 끝난 워커 정리 (orchestration/README.md 7.1 '종료 정리')
 #   사용: orchestration/tools/cleanup_worker.sh [--dry-run] <워크트리이름> <원격 브랜치> <상위 브랜치>
 #   예)   orchestration/tools/cleanup_worker.sh r-api-001 req/R-API-001 int/api
-#   네 조건(보고 완료·푸시됨·상위에 머지됨·변경 없음)을 하나라도 못 맞추면 아무것도 지우지 않고 이유를 출력한 뒤 종료코드 1.
+#   세 조건(보고 완료·상위에 들어 있음·변경 없음)을 하나라도 못 맞추면 아무것도 지우지 않고 이유를 출력한 뒤 종료코드 1.
+#   '상위에 들어 있음' = HEAD가 상위 브랜치의 조상이거나, 해시는 달라도 내용이 다 들어 있다(내용만 옮긴 병합: cherry-pick·squash).
+#   내용이 상위에 있으면 잃을 것이 없으므로 워커 브랜치를 원격에 올렸는지는 따지지 않는다(워커 브랜치를 push하지 않는 운영).
 #   설정: orca.work_run(KIT_RUN), run.cleanup_hook(KIT_CLEANUP_HOOK: '<훅> <워크트리이름>'으로 호출. 예: scripts/run/cleanup_hook.sh)
 #         project.git_remote(비면 로컬 전용: 브랜치 비교를 로컬 브랜치로 한다)
+#   이 스크립트는 표준 입력을 쓰지 않는다. 안에서 부르는 orca·ssh·정리 훅이 호출한 쪽의 표준 입력을 읽어 버리지 않게 닫아 둔다
+#   (`git worktree list | while read …; do cleanup_worker.sh …; done`이 첫 줄만 처리하고 끝난 사례).
 set -euo pipefail
+exec </dev/null
 cd "$(git rev-parse --show-toplevel)"
 T=orchestration/tools
 ORCA="${ORCA_CLI_COMMAND:-orca}"
@@ -20,8 +25,9 @@ d=$(git worktree list --porcelain | awk -v n="$n" '/^worktree /{p=substr($0,10);
 [ -n "$d" ] || { echo "보류 $n: 워크트리를 찾지 못했다 (git worktree list)"; exit 1; }
 [ -n "$REM" ] && git fetch -q "$REM"
 head=$(git -C "$d" rev-parse HEAD)
-[ "$head" = "$(git rev-parse -q --verify "$P$rb" || true)" ] || { echo "보류 $n: $P$rb와 HEAD가 다르다(미푸시)"; exit 1; }
-git merge-base --is-ancestor "$head" "$P$up" || { echo "보류 $n: $P$up에 머지되지 않았다"; exit 1; }
+wb=$(git -C "$d" symbolic-ref --short -q HEAD || true)
+upr="$P$up"; git rev-parse -q --verify "$upr" >/dev/null || upr="$up"     # 원격에 올리지 않은 상위 브랜치면 로컬 것으로 본다
+how=$(python3 $T/worktree_sweep.py --merged "$head" "$upr") || { echo "보류 $n: $upr에 들어 있지 않다(조상이 아니고, 내용도 다 들어 있지 않다)"; exit 1; }
 [ -z "$(git -C "$d" status --porcelain)" ] || { echo "보류 $n: 작업 트리에 변경이 있다"; exit 1; }
 # 워커가 100개를 넘는 Run도 있으므로 페이지를 넘겨 전부 읽는다(status.all_workers)
 wl=$(python3 -c "
@@ -43,7 +49,7 @@ import json,sys
 for w in json.load(sys.stdin).get('result',{}).get('workers',[]):
   if str(w.get('workspace') or '').split('::',1)[-1].rstrip('/').endswith('/$n') and w.get('terminalState')!='released': print(w['dispatchId'])")
 if [ $DRY = 1 ]; then
-  echo "[dry-run] 조건 충족: $n ($d)"
+  echo "[dry-run] 조건 충족: $n ($d)$([ "$how" = content ] && echo " — 내용이 $upr에 다 들어 있다(커밋 해시는 다름)")"
   for dsp in $dsps; do echo "[dry-run] $ORCA orchestration worker-release --dispatch $dsp"; done
   echo "[dry-run] $ORCA worktree rm --worktree path:$d --delete-branch"
   [ -n "$HOOK" ] && echo "[dry-run] $HOOK $n"
@@ -54,6 +60,10 @@ for dsp in $dsps; do
   "$ORCA" orchestration worker-release --dispatch "$dsp" >/dev/null 2>&1 || "$ORCA" orchestration worker-stop --dispatch "$dsp" >/dev/null 2>&1 || true
 done
 "$ORCA" worktree rm --worktree "path:$d" --delete-branch >/dev/null
-[ -n "$HOOK" ] && [ -x "$HOOK" ] && "$HOOK" "$n"
+# 내용만 옮긴 병합이면 git이 워커 브랜치를 '병합 안 됨'으로 봐서 남겨 둔다 → 내용이 상위에 있음을 확인했으니 지운다(작업·통합·메인 브랜치는 이력이라 둔다)
+if [ "$how" = content ] && [ -n "$wb" ] && git rev-parse -q --verify "refs/heads/$wb" >/dev/null; then
+  case "$wb" in req/*|int/*|sys/*|wip/*|main|master|"$up") ;; *) git branch -q -D "$wb" ;; esac
+fi
+[ -n "$HOOK" ] && [ -x "$HOOK" ] && "$HOOK" "$n" </dev/null
 for b in $wips; do git branch -q -D "$b"; done
-echo "정리 $n: 터미널 해제, 워크트리·로컬 브랜치 제거${wips:+, 한도 전환 보존 브랜치 제거}${HOOK:+, 정리 훅 실행}"
+echo "정리 $n$([ "$how" = content ] && echo "(내용 기준)"): 터미널 해제, 워크트리·로컬 브랜치 제거${wips:+, 한도 전환 보존 브랜치 제거}${HOOK:+, 정리 훅 실행}"

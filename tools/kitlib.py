@@ -162,12 +162,33 @@ def folder_trust(agent, repo, add=False):
 
 
 def msg_epoch(m):
-    """Orca 메일의 createdAt → epoch 초(밀리초·초 둘 다 받는다). 없거나 숫자가 아니면(ISO 문자열 등) 0."""
-    try:
-        v = float((m or {}).get("createdAt") or 0)
-    except (TypeError, ValueError):
+    """Orca 메일의 만든 시각 → epoch 초. createdAt(밀리초·초 숫자)과 created_at(ISO 문자열: --full 목록) 둘 다 받는다. 모르면 0."""
+    raw = (m or {}).get("createdAt")
+    if raw in (None, ""):
+        raw = (m or {}).get("created_at")
+    if raw in (None, ""):
         return 0.0
-    return v / 1000 if v > 1e11 else v
+    try:
+        v = float(raw)
+        return v / 1000 if v > 1e11 else v
+    except (TypeError, ValueError):
+        pass
+    try:
+        import datetime as _dt
+        d = _dt.datetime.fromisoformat(str(raw).strip().replace("Z", "+00:00"))
+        return (d if d.tzinfo else d.replace(tzinfo=_dt.timezone.utc)).timestamp()
+    except ValueError:
+        return 0.0
+
+
+def msg_handled(m):
+    """Orca 메일을 받는 쪽이 처리했는가: True·False, 알 수 없으면 None.
+    기본 목록은 handled를 주고, --full 목록(Orca 1.4.28x)은 handled 없이 read(0·1)만 준다."""
+    if "handled" in (m or {}):
+        return m["handled"]
+    if (m or {}).get("read") is not None:
+        return bool(m["read"])
+    return None
 
 
 def msg_payload(m):
@@ -253,6 +274,17 @@ def log_event(repo, kind, task="", **fields):
 
 # Orca worker-list의 state 중 '끝난' 것. 나머지(running 등)는 진행 중으로 본다.
 SETTLED_WORKER_STATES = {"succeeded", "failed", "abandoned", "stopped", "cancelled", "canceled"}
+
+
+def release_merged_terminals(repo, cfg, tid):
+    """작업이 merged가 된 자리에서 부른다: 그 작업의 끝난 워커 터미널 해제(실패해도 조용히 넘어간다). 해제한 수."""
+    if os.environ.get("KIT_NO_SWEEP") or not cfg_get(cfg, "orca.work_run", ""):
+        return 0
+    try:
+        import worktree_sweep
+        return len(worktree_sweep.release_terminals(repo, cfg, only=tid))
+    except Exception:  # noqa: BLE001
+        return 0
 
 
 def repo_root(start=None):
