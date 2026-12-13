@@ -774,7 +774,8 @@ def quota_effect(m, agents, quota, pol, now=None):
         label = "세션" if short else ("Fable 주간" if name == "fableWeekly" else "주간")
         if w["used"] >= float(cfg["hard_percent"]):
             alt = [a for a in info.get("alt") or [] if all(x["used"] < float(cfg["hard_percent"]) for x in a.values())]
-            hint = f" · 다른 {prov} 계정은 여유(Orca 계정 전환)" if alt else ""
+            hint = (f" · 다른 {prov} 계정은 여유(Orca 계정 전환은 사람이: 이 장비의 {prov} 세션이 다른 프로젝트 것까지 모두 다시 뜬다 → "
+                    "진행 중 워커·배경 시험이 0일 때만, 전환 뒤 터미널 ID·끊긴 시험·push 안 된 커밋 확인)") if alt else ""
             return f"{prov} {label} 한도 {w['used']:.0f}% 소진 ({_hm(w['resets'])} 초기화){hint}" if w["resets"] else f"{prov} {label} 한도 소진{hint}", 0.0, []
         if short:
             if w["used"] > float(cfg["session_soft"]):

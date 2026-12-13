@@ -306,6 +306,17 @@ def log_event(repo, kind, task="", **fields):
 SETTLED_WORKER_STATES = {"succeeded", "failed", "abandoned", "stopped", "cancelled", "canceled"}
 
 
+def release_merged_terminals(repo, cfg, tid):
+    """작업이 merged가 된 자리에서 부른다: 그 작업의 끝난 워커 터미널 해제(실패해도 조용히 넘어간다). 해제한 수."""
+    if os.environ.get("KIT_NO_SWEEP") or not cfg_get(cfg, "orca.work_run", ""):
+        return 0
+    try:
+        import worktree_sweep
+        return len(worktree_sweep.release_terminals(repo, cfg, only=tid))
+    except Exception:  # noqa: BLE001
+        return 0
+
+
 def repo_root(start=None):
     """start(기본 현재 디렉터리)가 속한 git 저장소 최상위. git이 아니면 start 그대로."""
     start = Path(start or Path.cwd()).resolve()

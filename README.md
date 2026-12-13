@@ -11,7 +11,7 @@ AI 에이전트 다중 세션으로 소프트웨어를 개발하는 **오케스�
 - 단일 HTML 대시보드(오프라인, 작업 보드), 실행 격리 모듈(선택), 검토 단계 모듈(선택), 10작업 대칭 A/B 실증 스위트(`benchmarks/ab_prove/`)
 - 배포: Claude Code 플러그인 마켓플레이스(자동 업데이트) 또는 심볼릭 링크
 
-버전: **v0.23.1** (2026-12-05) · 라이선스: [Apache-2.0](LICENSE) · 회귀 시험: `tests/smoke.sh` (373건 · macOS에서는 Linux /proc 전용 4건을 빼고 369건) · 이식성 점검: `tests/compat.py`
+버전: **v0.25.0** (2026-12-14) · 라이선스: [Apache-2.0](LICENSE) · 회귀 시험: `tests/smoke.sh` (488건 · macOS에서는 Linux /proc 전용 4건이 빠진다) · 이식성 점검: `tests/compat.py`
 
 ---
 
@@ -142,9 +142,11 @@ python3 orchestration/tools/quota_watch.py install           # Orca 예약 실�
 python3 orchestration/tools/worktree_sweep.py [--apply]      # 끝난 워커 워크트리 안전 정리(launch.sh가 한 시간에 한 번 자동)
 python3 orchestration/tools/metrics.py --since 14d --tokens  # 처리 시간·겹침 배수·재작업·자동 전이·작업별 토큰 지표
 python3 orchestration/tools/usage.py --since 6h              # 세션 JSONL 기반 호출 수·문맥 크기·시험 비중 실측
+python3 orchestration/tools/usage.py --growth                # 매니저 세션의 문맥을 키운 명령(결과 크기 순)
+python3 orchestration/tools/digest.py R-API-001              # 증적 보고서 요약(결과·충족이 아닌 줄·남은 이슈), --forward로 마스터에 절 전달
 python3 orchestration/tools/archive_tasks.py                 # merged 작업을 tasks.archive.yaml로 분리
 orchestration/tools/sync_main.sh [--all] [--push]            # int/common → main (체크아웃을 바꾸지 않음, 원격은 --push일 때만)
-orchestration/tools/cleanup_worker.sh r-api-001 req/R-API-001 int/api  # 머지 직후 정리(4조건)
+orchestration/tools/cleanup_worker.sh r-api-001 req/R-API-001 int/api  # 머지 직후 정리(3조건: 보고 완료·내용이 상위에 있음·변경 없음)
 orchestration/tools/slot.sh test -- npm test                 # 워크트리 사이 전체 시험 동시 수 제한(빈 슬롯 우선)
 orchestration/tools/run_logged.sh 300 /tmp/t.log -- pytest   # 시간 제한·SIGABRT 스택 덤프·프로세스 묶음 정리·한 줄 요약
 python3 orchestration/tools/evidence_lint.py                 # 증적 위생(환경 변수 덤프·홈 경로·이메일·비밀값)
@@ -247,12 +249,12 @@ tools/
   kitlib.py kitcfg.py store.py validate_dag.py render_spec.py task_status.py launch.sh launch.py
   status.py archive_tasks.py advance.py gate.py drive.py
   routing.py models.py bench.py model_catalog.yaml bench_scores.yaml quota_switch.py quota_watch.py stall_watch.py
-  metrics.py usage.py worktree_sweep.py cleanup_worker.sh sync_main.sh slot.sh run_logged.sh
+  metrics.py usage.py digest.py hosts.py worktree_sweep.py cleanup_worker.sh sync_main.sh slot.sh run_logged.sh
   evidence_lint.py install_hooks.sh hooks/pre-push
   dashboard/      build.py serve.sh snapshot.sh dashboard.example.yaml README.md systemd/
   run/            run.sh run.conf.example cleanup_hook.sh metrics.sh README.md profiles/ros2/
 skills/orca-orchestration-kit/   SKILL.md  references/{init,upgrade}.md  scripts/kit.py
-tests/                           smoke.sh (키트 회귀 시험 373건) · compat.py (bash 3.2·Python 3.9 이식성 점검)
+tests/                           smoke.sh (키트 회귀 시험 488건) · compat.py (bash 3.2·Python 3.9 이식성 점검)
 benchmarks/ab_prove/             seed_project.py setup_ab.py hidden_eval.py compare_ab.py README.md RESULTS.md
 examples/demo-project/           answers.yaml tasks·RTM·TBD·증적, specs/, dashboard/index.html, make_demo.sh
 docs/                            VERIFY.md  DESIGN-NOTES.md  LESSONS.md  UPGRADE-NOTES.md
@@ -264,6 +266,8 @@ docs/                            VERIFY.md  DESIGN-NOTES.md  LESSONS.md  UPGRADE
 
 | 버전 | 일자 | 내용 |
 |---|---|---|
+| v0.25.0 | 2026-12-14 | **운영 효율(왕복·수동 단계·오탐·문맥): 4차 실사용 프로젝트 피드백 18건.** 매니저 교체: `bootstrap --step manager --handover [--memo]`(작업 Run 인수 · 인계 메모 · 새 매니저가 뜬 뒤 앞 터미널 닫기), `--step abandon`은 `--work-run` 없이. 대시보드: `--step dashboard`가 포트 충돌을 피하고 응답까지 확인(`--persist` systemd 사용자 유닛 · `--tailnet` · `--stop`), `serve.sh`는 PID 파일·종료 시 자식 정리. 정지 점검: 워커 보고 직후의 틈을 '전이 중'으로(여유 `status.transition_grace_min`, 넘기면 '전이 누락'). 정리: 워커 브랜치가 상위에 들어 있는지를 내용으로 판정(원격 푸시 불필요, 해시가 달라도 됨) · merged가 되면 끝난 워커 터미널 해제. 문맥: `digest.py`(보고서 요약·절 전달) · `kitcfg.py --brief` · `usage.py --growth` · 매니저 명세의 통째 읽기 제거. 명세: 계약 수정 금지에 쓰기 범위 예외 · 골격 전 작업 `build: none` · 여유가 있으면 부분으로 끝내지 않기 · 구현이 있는 L0의 `guarantees` 경고 · 부분 완료 판단 줄에 워커 문맥. 그 밖: 매니저 기동·인계 보고를 `question`으로 · `project.restricted_allow` · F-00b가 이미 정한 결정을 거르고 '상호 의존'을 조합별로 풀기 · 호스트 대장의 역할(`role=`)·ssh 전용 호스트·`hosts probe`. 벤치 점수 갱신(Terminal-Bench 4.1에 GPT-6.3 Astra 68.2% 추가, 12-14 받음). v0.23.1(macOS·Python 3.9 하한)과 합침. 시험 488건. |
+| v0.24.0 | 2026-12-12 | **현장 피드백 반영(3차 실사용 프로젝트, 3주 운영).** 결함: `launch.py`가 원격에만 있는 기준 브랜치를 그대로 넘겨 워커 기동이 실패하던 것(투입 전에 로컬 브랜치를 만든다) · `worktree_sweep.py`·`status.py`가 심볼릭 링크로 등록된 저장소에서 `repo_not_found`(`orca.repo` → 경로 → Orca 등록 목록의 실경로 대조) · `pre-push`가 키트 이전 커밋의 워크트리에서 push를 막던 것(메인 체크아웃의 설정으로 검사) · `evidence_lint.py`가 `id@1.1.3`·`mAP@0.5`를 이메일로 잡던 것 · `cleanup_worker.sh`가 호출한 루프의 표준 입력을 먹던 것 · `status.py`의 미처리 메일이 항상 0이던 것(Orca의 `inbox --full` 목록에는 처리 표시·`createdAt`이 없다 — 기본 목록에서 채우고 `created_at`도 읽는다). 점검: 현황 맨 위 '사용자 결정 대기'(`state/decisions_pending.md`), 정지 점검에 '상태 미갱신'(뒤 작업이 모두 merged인데 review·blocked·running)·'인터프리터 불일치'(워크트리 가상 환경의 인터프리터가 서로 다름, `kit.yaml env.python`)·'마스터 메일 미처리'(`status.mail_stale_hours`). 부하: `run_logged.sh`가 실행 중 최대 load를 남기고 `slot.sh --max-load N`이 시작을 미룬다, 통합 브랜치 병합의 부하 탓 헛실패 인정 기준(`merge-gate.md` 9 · `state/load_sensitive_tests.md`). 절차: 잠정 중단·재개(`procedures/pause.md`), 계정 전환·`/model`이 장비·계정 전체에 번지는 것(`MASTER.md` 2.2 · 한도 문구), 질문 창으로 마스터를 세워 두지 않기, 인터프리터·전역 도구 설치 금지(AGENTS.md). `launch.py`는 모델 없이 띄우면 알리고 `kit.yaml orca.model`을 쓴다(매니저 기동은 `orca.manager_model`). `advance.py`는 지난 실행 뒤에 온 보고를 하루가 넘었어도 처리한다. 교훈 L-26 ~ L-34. 시험판: `kit.py hosts`(호스트 대장·배치 제안, 읽기 전용). 한도 단계별 검토 모델 낮추기 자동화는 다음 후보(DESIGN-NOTES 17.3) |
 | v0.23.1 | 2026-12-05 | **macOS 현장 결함 넷(v0.3.0 → v0.20.1 적용에서 drive.py가 돌지 못함).** (1) bash 3.2 + UTF-8 로캘에서 중괄호 없는 `$pid에`·`$n개`의 한글 첫 바이트가 변수 이름으로 읽혀 `set -u`로 죽던 것 — `run_logged.sh`가 시간 제한 때 명령을 죽이기 전에 rc 1로 끝나 명령이 계속 돌았다. `slot.sh`·`sync_main.sh`·`cleanup_worker.sh`까지 `${이름}`으로. (2) `drive.py`의 f-string 식 안 역슬래시가 Python 3.12 전에서 SyntaxError. 최소 판을 **Python 3.9**(macOS 기본)로 정했다(`kitlib.MIN_PYTHON`). (3) `worktree_sweep.py`·launch 한 시간 정리가 연결된 워크트리에서 `--repo path:<그 워크트리>`로 물어 repo_not_found — kit.yaml `orca.repo`, 없으면 메인 체크아웃 경로로 묻는다(상태는 도는 워크트리에). (4) drive 첫 실행이 시작점 0으로 지난 메일 전부를 판단 안건으로 올리던 것 — 첫 바퀴 시각을 시작점으로 잡고 `--dry-run`이 건너뛴 수를 보인다(`--replay`로 되살림, advance에는 `--since`). 원인을 찾다 드러난 것: Orca `inbox --full`의 `created_at`(ISO)·`read`를 읽지 못해 메일 나이 검사가 늘 꺼져 있었다(`kitlib.msg_epoch`·`msg_handled`). flock이 없으면 정지 점검에 '슬롯 제한 꺼짐'(`brew install flock`). 새 `tests/compat.py`(셸 `$이름`+비ASCII·bash 4 기능·`bash -n`·3.9 컴파일·3.9 긴 줄). `tests/smoke.sh`가 macOS에서도 돈다(GNU 전용 `cp --parents`·`sed -i`·`date -d`·`${x^^}`·`wc` 공백). v0.22.0·v0.23.0 위에 합치며 그쪽 새 시험의 GNU 전용 `sed -i`·`wc` 공백·bash 3.2가 못 읽는 `$( )` 안 heredoc의 백틱도 고치고 compat이 GNU 전용 옵션을 찾게 했다. 회귀 시험 373건(macOS에서는 Linux /proc 전용 4건을 빼고 369건) |
 | v0.23.0 | 2026-12-05 | **문맥(토큰) 절감.** 비용은 호출 수 × 그때의 문맥이다. `launch.py`: `tasks.yaml`에 merged 작업이 `cleanup.auto_archive`(기본 15)만큼 쌓이면 보관 파일로 옮긴다(모의 실행: 112KB → 6KB). `status.py`: 저장소 루트의 상시 세션(매니저)의 지금 문맥이 `status.manager_context_warn_k`(기본 200)천 토큰을 넘으면 정지 점검이 '매니저 문맥 큼'으로 알린다(모의 실행의 매니저: 호출 1,680회, 호출당 평균 23만 토큰). `advance.py`: 보완 지시에 검토 보고서 전문 대신 판정·지적·재현과 충족이 아닌 대조 줄만 붙인다(`flow.retry_report: full`로 되돌림, 실제 보고서 38건에서 21% 감소). `usage.py --baseline`: 세션이 일을 시작하기 전에 깔리는 문맥(첫 호출)과 그것 × 호출 수가 합계에서 차지하는 몫 |
 | v0.22.0 | 2026-12-05 | **독립 채점 단계.** `tools/grade.py`: 기준 커밋에서 자체 판정·증적·검토 기록·`orchestration/`·세션 지시문을 뺀 사본 브랜치(`grade/<시각>`, 부모 없는 커밋)를 만들고, 구현에 쓰지 않은 구독 가운데 라우팅이 한도 여유를 보고 고른 세션에 원 요구 문서와 그 사본만 주어 요구사항별로 판정하게 한다(충족·모의 충족·부분·미충족). 독립 구독이 없으면 멈춘다(`--allow-used`로 띄우면 '독립성 약함'이 남는다). `grade.py compare`가 채점 보고서와 자체 충족표를 번호로 맞춰 자체 기호가 더 높은 행이 있으면 종료코드 1. 절차 `procedures/grade.md`, 명세 `grade-spec.md`, 설정 `kit.yaml grade:`. 검토·구현 명세에 '원 요구 문장과 대조하고 쓰는 자리에서 켜 본다', 매니저 명세에 '보장을 좁히면 그 차이를 충족표 한계에 적는다'를 넣었다. 계기: 모의 실행에서 검토 121회를 거친 자체 충족표(충족 21)와 독립 채점(충족 5 · 부분 8)의 차이 |

@@ -60,6 +60,25 @@ def branch_exists(repo, cfg, b):
     return ref_exists(repo, f"refs/heads/{b}") or (bool(rem) and ref_exists(repo, f"refs/remotes/{rem}/{b}"))
 
 
+def ensure_local_base(repo, cfg, b, dry):
+    """기준 브랜치가 원격 추적 ref에만 있으면 worker-start 전에 로컬 브랜치를 만든다.
+    로컬 브랜치가 없으면 Orca가 새 작업 브랜치를 만들지 않고 기준 브랜치를 그대로 체크아웃한 워크트리를 만든 뒤
+    'Worktree created but not found in listing'으로 실패했다(현장: req/* 기준 첫 투입 19회. 로컬 브랜치를 만들어 두면 0회)."""
+    if ref_exists(repo, f"refs/heads/{b}"):
+        return
+    rem = kitlib.git_remote(cfg)
+    if not rem or not ref_exists(repo, f"refs/remotes/{rem}/{b}"):
+        return
+    cmd = ["git", "-C", str(repo), "branch", b, f"{rem}/{b}"]
+    print(f"  기준 브랜치 {b}가 원격({rem})에만 있다 → 로컬 브랜치를 만든다")
+    print("  $ " + " ".join(shlex.quote(c) for c in cmd))
+    if dry:
+        return
+    p = subprocess.run(cmd, capture_output=True, text=True)
+    if p.returncode != 0:   # 만들지 못해도 투입은 해 본다(예전 동작). 실패하면 아래 worker-start 실패 처리로 간다
+        print(f"  참고: 로컬 브랜치를 만들지 못했다: {(p.stderr or p.stdout).strip()[:200]}", file=sys.stderr)
+
+
 def branch_hint(b, cfg):
     main = kitlib.cfg_get(cfg, "project.main_branch", "main")
     rem = kitlib.git_remote(cfg)
@@ -305,6 +324,8 @@ def main(argv=None):
             print(f"  보류: 기준 브랜치 {base}가 없다. {branch_hint(base, cfg)}", file=sys.stderr)
             rc = 1
             continue
+        if new_wt:
+            ensure_local_base(repo, cfg, base, a.dry_run)
         rargs = [tid] + (["--review"] if mode == "review" else []) + (["--retry", a.retry] if a.retry else []) \
             + (["--handoff", a.handoff] if a.handoff else []) + (["--suffix", a.suffix] if a.suffix else [])
         buf = io.StringIO()
@@ -366,7 +387,15 @@ def main(argv=None):
                 continue
             else:
                 print(f"  라우팅: {routing.describe(dec)} → orca.agent 기본값으로 띄운다", file=sys.stderr)
-        agent = agent or kitlib.cfg_get(cfg, "orca.agent", "claude") or "claude"
+        default_agent = kitlib.cfg_get(cfg, "orca.agent", "claude") or "claude"
+        agent = agent or default_agent
+        if not model and agent == default_agent and kitlib.cfg_get(cfg, "orca.model", ""):
+            model = kitlib.cfg_get(cfg, "orca.model", "")           # 라우팅을 안 쓰는 프로젝트의 고정 모델
+            effort = effort or kitlib.cfg_get(cfg, "orca.effort", "") or None
+        if not model:
+            # 모델을 주지 않으면 그 계정(프로필)의 기본 모델로 뜬다. 누가 세션에 /model을 보냈으면 그 값이 새 세션의 기본이 된다(현장)
+            print(f"  참고: 모델을 지정하지 않고 띄운다 → {agent}는 그 계정의 기본 모델로 뜬다(세션에 보낸 /model이 기본값을 바꾼다). "
+                  "고정하려면 models.yaml, 작업 항목 model·route, 또는 kit.yaml orca.model", file=sys.stderr)
         if not rkey or pinned:   # 사람이 고른 에이전트(--agent·작업 항목·route:): 신뢰 등록은 설정대로, 없으면 경고만
             trust_ok(agent, False)
         # 검토 2회차부터는 지난 지적의 해소와 지정된 확인만 보는 좁은 검토라 effort를 한 단계 낮춘다(명시한 --effort는 그대로)

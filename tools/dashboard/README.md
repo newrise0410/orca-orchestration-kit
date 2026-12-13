@@ -47,6 +47,20 @@ orchestration/tools/dashboard/snapshot.sh W1완료               # 이정표 스
 4. `--orca`: Orca 작업 제목·명세의 작업 ID로 연결(`dispatched/running` → running, `completed` → review)
 5. 위 결과가 todo이고 선행이 모두 merged이면 ready(파생)
 
+## 띄우기 · 상시 기동 · 공개 · 내리기 (한 명령)
+```bash
+kit.py bootstrap --target <경로> --step dashboard              # 빈 포트를 고르고 띄운 뒤, 이 프로젝트의 대시보드가 답하는지 확인한다
+kit.py bootstrap --target <경로> --step dashboard --persist    # systemd user 서비스로(재부팅·로그아웃 뒤에도). 앞서 띄운 서버는 PID 파일로 내린다
+kit.py bootstrap --target <경로> --step dashboard --tailnet    # 같은 tailnet에서만 보이게(빈 HTTPS 포트, Funnel 아님). --persist와 같이 줄 수 있다
+kit.py bootstrap --target <경로> --step dashboard --stop [--tailnet]   # 내리기(공개까지)
+```
+- 포트(`kit.yaml dashboard.port`)를 다른 프로세스가 쓰고 있으면 다음 빈 포트로 옮기고 kit.yaml을 고친다(커밋은 매니저). 같은 장비의 다른 프로젝트가 기본 포트를 쓰는 일이 흔하다.
+- 확인은 응답의 제목과 표식으로 한다. 다른 서버가 같은 포트에서 답하면 실패다(주소만 찍고 끝내지 않는다). 안 뜨면 로그 끝을 보여 주고 종료 코드 1.
+- `serve.sh`는 PID 파일(`<git 공용 디렉터리>/orca-kit/dashboard.pid`)을 남긴다. 내릴 때는 그 pid로 내린다. `pkill -f serve.sh`처럼 패턴으로 끄면 그 명령을 부른 셸과도 맞는다.
+- tailnet 주소와 포트는 화면에만 나온다(기록은 git 밖 `orca-kit/dashboard.json`). 저장소 문서에 적지 않는다.
+
+아래는 같은 일을 손으로 할 때의 절차다.
+
 ## 상시 기동 (systemd user 서비스)
 `systemd/orchestration-dashboard.service` 머리말의 설치 명령을 따른다. 요지:
 ```bash

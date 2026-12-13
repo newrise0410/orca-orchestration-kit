@@ -4,6 +4,7 @@
   python3 orchestration/tools/usage.py                 # 지난 6시간, 이 저장소의 워커·매니저 세션
   python3 orchestration/tools/usage.py --since 24h     # 기간(분 m · 시간 h · 일 d)
   python3 orchestration/tools/usage.py --task F-07 --json
+  python3 orchestration/tools/usage.py --growth        # 매니저 세션의 문맥을 키운 것(명령별 도구 결과 크기). --task <ID>면 그 작업의 세션
 
 비용은 '호출 수 × 그때의 문맥 크기'다(시험 실행 자체는 토큰을 쓰지 않는다). 문맥 = 캐시 읽기 + 캐시 쓰기 + 입력.
 '시험 관련'은 그 호출의 셸 명령이 pytest·test.sh·smoke·build.sh·vitest·slot.sh·run_logged·kill -0·wait "$pid"·.log를
@@ -199,6 +200,107 @@ def latest(worktree, since=0):
     return None
 
 
+GROW_RX = re.compile(r"((?:status|advance|launch|digest|usage|models|gate|quota_\w+|worktree_sweep|validate_dag|task_status|render_spec)\.(?:py|sh)[^|;&\n]{0,40}"
+                     r"|orca(?:\S*)? orchestration \S+|orca(?:\S*)? skills get \S+|git (?:show|diff|log|status|fetch|grep)\b[^|;&\n]{0,50}"
+                     r"|(?:cat|sed|grep|head|tail|awk|rg)\s[^|;&\n]{0,60})")
+
+
+def _grow_key(name, inp):
+    if name in SHELL_TOOLS:
+        cmd = str((inp or {}).get("command") or (inp or {}).get("cmd") or "")
+        m = GROW_RX.search(cmd)
+        return "셸: " + re.sub(r"\s+", " ", (m.group(1) if m else cmd[:50])).strip()[:70]
+    if name == "Read":
+        return "읽기: " + str((inp or {}).get("file_path", ""))[-60:]
+    return str(name)
+
+
+def growth(path):
+    """Claude 세션 기록 하나에서 문맥을 키운 것을 모은다 → {calls, first, last, groups[(이름, 글자, 횟수)], singles[(글자, 이름)], brief}.
+    도구 결과와 받은 글(명세·메일 알림)의 글자 수로 센다(토큰은 호출 기록의 first·last). 같은 결과가 기록에 두 번 적힌 것은 한 번만 센다."""
+    uses, groups, counts, singles, seen = {}, {}, {}, [], set()
+    calls, first, last, brief = 0, 0, 0, 0
+    try:
+        fh = open(path, encoding="utf-8", errors="ignore")
+    except OSError:
+        return None
+    with fh:
+        for line in fh:
+            try:
+                r = json.loads(line)
+            except ValueError:
+                continue
+            m = r.get("message") or {}
+            u = m.get("usage")
+            if u and m.get("role") == "assistant":
+                ctx = (u.get("input_tokens") or 0) + (u.get("cache_read_input_tokens") or 0) + (u.get("cache_creation_input_tokens") or 0)
+                if ctx:
+                    calls += 1
+                    first = first or ctx
+                    last = ctx
+            c = m.get("content")
+            if isinstance(c, str):
+                if m.get("role") == "user" and not brief:
+                    brief = len(c)
+                continue
+            for b in c if isinstance(c, list) else []:
+                if not isinstance(b, dict):
+                    continue
+                if b.get("type") == "tool_use":
+                    uses[b.get("id")] = _grow_key(b.get("name"), b.get("input"))
+                elif b.get("type") == "tool_result":
+                    if b.get("tool_use_id") in seen:
+                        continue
+                    seen.add(b.get("tool_use_id"))
+                    t = b.get("content")
+                    n = len(t) if isinstance(t, str) else sum(len(x.get("text", "")) for x in t or [] if isinstance(x, dict))
+                    key = uses.get(b.get("tool_use_id"), "?")
+                    groups[key] = groups.get(key, 0) + n
+                    counts[key] = counts.get(key, 0) + 1
+                    singles.append((n, key))
+                elif b.get("type") == "text" and m.get("role") == "user":
+                    n = len(b.get("text", ""))
+                    if not brief and n > 2000 and "<system-reminder>" not in b.get("text", "")[:40]:
+                        brief = n
+                    key = "받은 글(명세·알림)"
+                    groups[key] = groups.get(key, 0) + n
+                    counts[key] = counts.get(key, 0) + 1
+    return {"calls": calls, "first": first, "last": last, "brief": brief,
+            "groups": sorted(((k_, v, counts[k_]) for k_, v in groups.items()), key=lambda x: -x[1]),
+            "singles": sorted(singles, reverse=True)[:5]}
+
+
+def show_growth(repo, cfg, task, since, top=15):
+    """매니저(저장소 루트) 또는 한 작업의 가장 최근 세션에서 문맥을 키운 것. 호출마다 그때의 문맥을 다시 읽으므로,
+    한 번 읽은 큰 결과는 세션이 끝날 때까지 호출 수만큼 값을 치른다."""
+    wts = [(tid, wt) for tid, wt in worktrees(repo, cfg) if (str(tid).startswith(task) if task else Path(wt).resolve() == Path(repo).resolve())]
+    if not task and not wts:
+        wts = [("매니저", str(repo))]
+    files = [(os.path.getmtime(f), tid, f) for tid, wt in wts for kind, f in session_files(wt, since) if kind == "claude"]
+    if not files:
+        print("Claude 세션 기록 없음" + (f" (작업 {task})" if task else " (저장소 루트의 매니저 세션)") + " — codex 기록은 이 표를 지원하지 않는다")
+        return 0
+    _, tid, f = max(files)
+    g = growth(f)
+    if not g or not g["calls"]:
+        print(f"세션 {Path(f).stem[:8]}: 호출 기록 없음")
+        return 0
+    tot = sum(v for _, v, _ in g["groups"]) or 1
+    print(f"세션 {Path(f).stem[:8]} ({tid}) · 호출 {g['calls']} · 첫 호출 {k(g['first'])} → 지금 {k(g['last'])} (+{k(max(0, g['last'] - g['first']))})"
+          + (f" · 받은 명세 {g['brief'] / 1000:.1f}천 자" if g["brief"] else ""))
+    print("\n| 문맥을 키운 것 | 횟수 | 글자 | 몫 |\n|---|---|---|---|")
+    for name, v, n in g["groups"][:top]:
+        print(f"| {name.replace('|', '¦')} | {n} | {v / 1000:.1f}천 | {v / tot * 100:.0f}% |")
+    rest = g["groups"][top:]
+    if rest:
+        print(f"| (그 밖 {len(rest)}가지) | {sum(n for _, _, n in rest)} | {sum(v for _, v, _ in rest) / 1000:.1f}천 | {sum(v for _, v, _ in rest) / tot * 100:.0f}% |")
+    print("\n한 번에 큰 것: " + " · ".join(f"{n / 1000:.1f}천 자({name[:40]})" for n, name in g["singles"]))
+    print("첫 호출의 문맥은 일을 시작하기 전에 깔린 것이다(에이전트 지시문·도구 정의·프로필의 플러그인·MCP 안내 + 받은 명세). "
+          "줄이려면 그 세션이 쓰는 프로필에서 안 쓰는 플러그인·MCP를 끈다.\n"
+          "큰 줄이 보고서·문서 통째 읽기면 digest.py로, kit.yaml 통째 읽기면 kitcfg.py --brief로, 도구 소스 읽기면 그 도구의 --help로 바꾼다.")
+    return 0
+
+
 def codex_limits(provider_id, max_files=300):
     """codex 세션 기록(token_count 이벤트의 rate_limits)에서 그 계정의 마지막 한도 → {windows, seen} | None.
     Orca는 고른 계정의 한도만 주므로, 고르지 않은 codex 계정은 이것으로 채운다(session_meta.creator_account_id로 계정을 맞춘다)."""
@@ -287,11 +389,14 @@ def main(argv=None):
     ap.add_argument("--min-calls", dest="min_calls", type=int, default=1)
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--baseline", action="store_true", help="세션이 일을 시작하기 전에 깔리는 문맥(첫 호출)과 그것이 합계에서 차지하는 몫")
+    ap.add_argument("--growth", action="store_true", help="문맥을 키운 것: 매니저(저장소 루트) 세션, 또는 --task의 가장 최근 세션에서 도구 결과를 명령별로 모은다")
     ap.add_argument("--repo"), ap.add_argument("--config")
     a = ap.parse_args(argv)
     repo = kitlib.repo_root(a.repo)
     cfg = kitlib.load_config(repo, a.config)
     since = time.time() - parse_since(a.since)
+    if a.growth:
+        return show_growth(repo, cfg, a.task, since)
     rows = []
     for tid, wt in worktrees(repo, cfg):
         if a.task and not str(tid).startswith(a.task):

@@ -26,6 +26,8 @@
   커밋 없음    진행 중인데 마지막 커밋과 이 투입의 시작 중 늦은 쪽이 stale-min보다 오래됨 → worker-read로 화면 끝 확인
               (보완 워커가 앞 차수와 같은 브랜치를 쓰면 앞 차수 커밋이 마지막 커밋이라, 투입 시각이 더 늦으면 그것을 기준으로 잰다)
   running 고아 tasks.yaml은 running인데 진행 중 워커가 없음 → 끝났으면 review/merged, 멈췄으면 재투입
+              (워커가 worker_done을 보낸 지 status.transition_grace_min(기본 10)분 안이면 '전이 중'으로 머리 줄에만 적는다.
+               그 시간을 넘기면 '전이 누락' → advance.py)
   할당 누락    진행 중 워커 0이고 투입 가능 작업이 있음 → launch.sh (일부러 미룬 작업은 tasks.yaml에 hold: <사유>)
   대기할 것 없음 진행 중 0 · 투입 가능 0 · 미답 질문 0 → 다음 작업을 DAG에 넣거나 종료
   워크트리 정리 끝난 워커 워크트리(작업 merged·변경 없음·진행 중 디스패치 없음)가 남아 있다 → worktree_sweep.py --apply
@@ -67,6 +69,145 @@ def orca_json(args):
             return {"ok": False, "error": {"message": (p.stderr or out).strip()[:200]}}
 
 
+def inbox(rid, limit=100):
+    """Run 메일함 → (메시지 목록, 오류). 본문은 --full로 읽는다(없으면 221자에서 잘려 escalation의 Last output이 빠진다).
+    Orca 1.4.28x의 --full 목록에는 handled 칸이 없다(read·created_at만 온다) → 기본 목록을 한 번 더 읽어 ID로 handled를 채운다.
+    전에는 이 칸이 없어 미처리 메일이 언제나 0으로 보였다."""
+    sel = ["orchestration", "inbox", "--terminal", f"run:{rid}", "--limit", str(limit)]
+    mb = orca_json(sel + ["--full"])
+    msgs = (mb.get("result") or {}).get("messages") or []
+    err = None if mb.get("ok", False) else (mb.get("error") or {}).get("message")
+    if any("handled" not in m for m in msgs):
+        plain = orca_json(sel)
+        flags = {m.get("id"): m["handled"] for m in (plain.get("result") or {}).get("messages") or [] if "handled" in m}
+        for m in msgs:
+            if "handled" not in m:
+                h = flags.get(m.get("id"), kitlib.msg_handled(m))
+                if h is not None:
+                    m["handled"] = h
+    return msgs, err
+
+
+STALE_STATES = ("review", "blocked", "running")
+
+
+def stale_states(tasks, active_ids):
+    """뒤 작업(이 작업을 deps로 둔 작업)이 모두 merged인데 자신은 review·blocked·running으로 남은 작업 → [(ID, 상태, [뒤 작업])].
+    보완·재검증 사슬(A → A-b → A-c)에서 뒤 작업만 merged로 바꾸고 앞 작업을 그대로 두면 남은 작업을 뽑을 때 실제 잔여와 섞인다."""
+    rev = {}
+    for tid, t in tasks.items():
+        for d in kitlib.as_list(t.get("deps")):
+            rev.setdefault(str(d), []).append(str(tid))
+    out = []
+    for i in active_ids:
+        st = str(tasks[i].get("status", "")).strip().lower()
+        kids = rev.get(i) or []
+        if st in STALE_STATES and kids and all(str(tasks[k].get("status", "")).strip().lower() in ("merged", "done") for k in kids):
+            out.append((i, st, kids))
+    return out
+
+
+def venv_homes(repo, cfg):
+    """워크트리마다 가상 환경(<env.venv>/pyvenv.cfg)을 지은 인터프리터 폴더(home) → {home: [워크트리 이름]}.
+    워커가 인터프리터를 따로 받아 깔면 그 뒤에 지은 가상 환경이 전부 그것으로 지어진다(현장: 빌드 옵션이 다른 판이라 시험 181건 실패)."""
+    venv = str(kitlib.cfg_get(cfg, "env.venv", ".venv") or ".venv")
+    p = subprocess.run(["git", "-C", str(repo), "worktree", "list", "--porcelain"], capture_output=True, text=True)
+    homes = {}
+    for ln in p.stdout.splitlines():
+        if not ln.startswith("worktree "):
+            continue
+        wt = Path(ln[9:])
+        try:
+            text = (wt / venv / "pyvenv.cfg").read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        m = re.search(r"^home\s*=\s*(.+)$", text, re.M)
+        if m:
+            homes.setdefault(m.group(1).strip(), []).append(wt.name)
+    return homes
+
+
+def _tilde(p):
+    h = str(Path.home())
+    return "~" + p[len(h):] if p == h or p.startswith(h + "/") else p
+
+
+def venv_lines(s):
+    homes = s.get("venv_homes") or {}
+    if not homes:
+        return []
+    want = str(kitlib.cfg_get(s.get("_cfg") or {}, "env.python", "") or "").strip()
+    if want:
+        want_p = os.path.expanduser(want)   # 링크로 걸린 인터프리터(/usr/local/bin/python3 → /usr/bin/python3.12)는 두 폴더 다 맞는 것으로 본다
+        ok = {os.path.realpath(os.path.dirname(want_p)), os.path.dirname(os.path.realpath(want_p))}
+        bad = {h: w for h, w in homes.items() if os.path.realpath(h) not in ok}
+        ref = f"기준 {_tilde(os.path.dirname(want))}(kit.yaml env.python)"
+    elif len(homes) > 1:
+        top = max(len(w) for w in homes.values())
+        tops = [h for h in homes if len(homes[h]) == top]
+        if len(tops) > 1:   # 동수: 어느 쪽이 맞는지 알 수 없다 → 다 보인다
+            bad = dict(homes)
+            ref = "어느 쪽이 기준인지 알 수 없다(동수) — kit.yaml env.python에 시스템 인터프리터 경로를 적는다"
+        else:
+            main = tops[0]
+            bad = {h: w for h, w in homes.items() if h != main}
+            ref = f"다수 {_tilde(main)}({len(homes[main])}개) — 기준을 고정하려면 kit.yaml env.python"
+    else:
+        return []
+    if not bad:
+        return []
+    parts = [f"{_tilde(h)}({', '.join(w[:4])}{' …' if len(w) > 4 else ''})" for h, w in sorted(bad.items())]
+    return [f"인터프리터 불일치 {sum(len(w) for w in bad.values())}개: {' · '.join(parts)} · {ref} → 그 워크트리의 가상 환경을 "
+            "시스템 인터프리터로 다시 짓고, 그 인터프리터로 돌린 시험 결과는 다시 본다(AGENTS.md 환경: 인터프리터를 설치하지 않는다)"]
+
+
+DECISION_RX = re.compile(r"^\s*[-*]\s*\[ \]\s*(.+)$")
+
+
+def pending_decisions(repo, cfg):
+    """사용자 결정 대기 목록(기본 orchestration/state/decisions_pending.md의 '- [ ] <날짜> <요지>' 줄) → [{text, days}]."""
+    rel = str(kitlib.cfg_get(cfg, "paths.decisions_pending", "orchestration/state/decisions_pending.md"))
+    try:
+        lines = (Path(repo) / rel).read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return []
+    out, fence = [], False
+    for ln in lines:
+        if ln.lstrip().startswith("```"):
+            fence = not fence
+            continue
+        m = None if fence else DECISION_RX.match(ln)
+        if not m:
+            continue
+        text, days = m.group(1).strip(), None
+        d = re.match(r"(\d{4})-(\d{2})-(\d{2})", text)
+        if d:
+            try:
+                days = (dt.date.today() - dt.date(int(d.group(1)), int(d.group(2)), int(d.group(3)))).days
+            except ValueError:
+                pass
+        out.append({"text": text, "days": days})
+    return out
+
+
+def hygiene_lines(s, live_ids=None):
+    """Orca 없이도 알 수 있는 것: 사용자 결정 대기, 갱신되지 않은 작업 상태, 인터프리터 불일치. live_ids: 진행 중 워커의 작업 ID(모르면 None)."""
+    out = []
+    dec = s.get("decisions") or []
+    if dec:
+        old = max((d["days"] for d in dec if d["days"] is not None), default=None)
+        out.append(f"사용자 결정 대기 {len(dec)}건" + (f"(가장 오래된 것 {old}일째)" if old else "") + ": "
+                   + " / ".join(d["text"][:60] for d in dec[:3]) + (" …" if len(dec) > 3 else "")
+                   + " → 답이 없어도 되는 일은 계속하고, 마스터가 사용자에게 다시 올린다")
+    st = [x for x in (s.get("stale_states") or [])
+          if not (x[1] == "running" and (live_ids is None or x[0] in live_ids))]   # 워커가 도는 running은 그대로 둔다(Orca를 못 보면 running은 판정하지 않는다)
+    if st:
+        out.append(f"상태 미갱신 {len(st)}건: " + ", ".join(f"{i}({state} ← {'·'.join(kids[:3])} merged)" for i, state, kids in st[:6])
+                   + (" …" if len(st) > 6 else "") + " → 실제로 끝났으면 python3 orchestration/tools/task_status.py <ID> merged "
+                   f"(후보: {' '.join(i for i, _, _ in st)}. 자동으로 바꾸지 않는다)")
+    return out + venv_lines(s)
+
+
 def all_workers(run_id, pages=20):
     """Run의 워커 전부(100개씩 페이지를 넘긴다). run_id가 비면 이 코디네이터의 기본 Run."""
     out, cursor = [], None
@@ -102,6 +243,55 @@ def kit_id_of(title, ids):
         return head
     m = re.match(r"(.+?)-RV(?:-.+)?$", head)
     return m.group(1) if m and m.group(1) in ids else None
+
+
+def done_times(msgs):
+    """작업 Run 메일함의 worker_done → {dispatch: 보고 시각}. 워커가 끝난 뒤 다음 전이(검토 투입·상태 갱신)까지의 틈을 재는 데 쓴다."""
+    out = {}
+    for m in msgs:
+        if m.get("type") != "worker_done":
+            continue
+        pl = m.get("payload")
+        if isinstance(pl, str):
+            try:
+                pl = json.loads(pl)
+            except ValueError:
+                pl = None
+        did = (pl or {}).get("dispatchId") if isinstance(pl, dict) else None
+        ts = kitlib.msg_epoch(m)
+        if did and ts:
+            out[did] = max(ts, out.get(did, 0))
+    return out
+
+
+def transitions(s, now=None):
+    """running인데 진행 중 워커가 없는 작업을 둘로 나눈다 → (전이 중 [(id, 끝난 지 초)], 고아 [(id, 끝난 지 초 | None)]).
+
+    워커가 worker_done을 보낸 직후에는 매니저가 advance.py로 검토를 내거나 상태를 바꾸는 중이다. 그 틈(status.transition_grace_min,
+    기본 10분)에 현황을 보면 '진행 0 · running 고아'로 보여 마스터가 worker-show로 다시 확인해야 했다(현장: 보고 44초 뒤에 본 현황)."""
+    o = s.get("orca") or {}
+    now = now or time.time()
+    grace = kitlib.cfg_get(s.get("_cfg") or {}, "status.transition_grace_min", 10)
+    grace = float(10 if grace in (None, "") else grace) * 60
+    live = {w["kit_id"] for w in o.get("workers") or []}
+    done_at = o.get("done_at") or {}
+    last = {}
+    for w in (o.get("by_dispatch") or {}).values():
+        if w.get("kit_id") and w["dispatch"] in done_at:
+            last[w["kit_id"]] = max(done_at[w["dispatch"]], last.get(w["kit_id"], 0))
+    moving, orphan = [], []
+    for i in s.get("running") or []:
+        if i in live:
+            continue
+        age = now - last[i] if i in last else None
+        (moving if age is not None and 0 <= age <= grace else orphan).append((i, age))
+    return moving, orphan
+
+
+def moving_note(s):
+    mv = transitions(s)[0] if s.get("orca") else []
+    return (" · 전이 중 " + ", ".join(f"{i}({max(0, int(age // 60))}분 전 보고)" for i, age in mv)
+            + " — 매니저가 다음 단계(검토 투입·상태 갱신)를 처리하는 중") if mv else ""
 
 
 SLOT_LONG_MIN = 10   # 이보다 오래 기다리면 '슬롯 줄'을 정지 점검에 올린다
@@ -204,6 +394,12 @@ def collect(repo, cfg, a):
                     and str(tasks[i].get("status", "todo")).lower() != "merged"],
            "running": [i for i in active_ids if str(tasks[i].get("status", "")).lower() == "running"],
            "orca": None}
+    out["stale_states"] = [list(x) for x in stale_states(tasks, active_ids)]
+    out["decisions"] = pending_decisions(repo, cfg)
+    try:
+        out["venv_homes"] = venv_homes(repo, cfg)
+    except Exception:  # noqa: BLE001 — 현황은 이 점검이 깨져도 나와야 한다
+        out["venv_homes"] = {}
     ip = repo / ".orca-kit/installed.json"
     if ip.is_file():
         try:
@@ -228,13 +424,11 @@ def collect(repo, cfg, a):
     for label, rid in (("마스터", kitlib.cfg_get(cfg, "orca.master_run", "")), ("매니저(작업 Run)", kitlib.cfg_get(cfg, "orca.work_run", ""))):
         if not rid:
             continue
-        # --full: 없으면 본문이 221자에서 잘려(… truncated) escalation의 Last output이 빠진다(현장 확인)
-        mb = orca_json(["orchestration", "inbox", "--terminal", f"run:{rid}", "--limit", "100", "--full"])
-        msgs = (mb.get("result") or {}).get("messages") or []
-        o["mail"][label] = {"run": rid, "error": None if mb.get("ok", False) else (mb.get("error") or {}).get("message"),
-                            "unhandled": [m for m in msgs if kitlib.msg_handled(m) is False]}
+        msgs, merr = inbox(rid)
+        o["mail"][label] = {"run": rid, "error": merr, "unhandled": [m for m in msgs if kitlib.msg_handled(m) is False]}
         if rid == kitlib.cfg_get(cfg, "orca.work_run", ""):
             o["escalations"] = [m for m in msgs if m.get("type") == "escalation"]
+            o["done_at"] = done_times(msgs)
     wr = kitlib.cfg_get(cfg, "orca.work_run", "")
     if wr:
         ws, err = all_workers(wr)
@@ -704,16 +898,25 @@ def root_context_lines(s):
     if not rc_.get("over"):
         return []
     return [f"매니저 문맥 큼(저장소 루트의 상시 세션): 지금 {rc_['last'] // 1000}k · 호출 {rc_['calls']} (기준 {int(rc_['warn'] // 1000)}k) → "
-            "호출마다 이만큼 다시 읽는다. 진행 중인 일을 tasks.yaml·issues에 적고 새 매니저 세션으로 넘긴다"
-            "(kit.py bootstrap --step manager — 작업 Run은 그대로 인수한다)"]
+            "호출마다 이만큼 다시 읽는다. 인계 메모를 orchestration/state/handoff/manager.md에 쓰고(MANAGER.md 7장) "
+            "마스터에 교체를 요청한다(kit.py bootstrap --step manager --handover — 작업 Run은 그대로 인수한다)"]
 
 
 def stall_lines(s, stale_min):
     o = s.get("orca")
     if o is None:
-        return scope_lines(s) + slot_lines(s) + ["(Orca 조회 안 함: --no-orca)"]
+        return scope_lines(s) + hygiene_lines(s) + slot_lines(s) + ["(Orca 조회 안 함: --no-orca)"]
     lines = scope_lines(s)
     now = time.time()
+    # 마스터 메일함에 오래 남은 미처리 메일: Orca 알림이 빠지면 마스터가 따로 확인할 때까지 아무도 읽지 않는다(현장)
+    stale_h = float(kitlib.cfg_get(s.get("_cfg") or {}, "status.mail_stale_hours", 2) or 0)
+    for label, m in o["mail"].items():
+        if not label.startswith("마스터") or not stale_h:
+            continue
+        old = sorted(now - kitlib.msg_epoch(x) for x in m["unhandled"] if 0 < kitlib.msg_epoch(x) < now - stale_h * 3600)
+        if old:
+            lines.append(f"마스터 메일 미처리 {len(old)}건(가장 오래된 것 {old[-1] / 3600:.0f}시간째): 알림이 빠졌을 수 있다 → "
+                         f"orca orchestration inbox --terminal run:{m['run']} --limit 50 으로 직접 읽고 답한다")
     qs = {q["dispatch"]: q for q in s.get("quota_stalls") or []}
     tsd = {x["dispatch"]: x for x in s.get("turn_stops") or []}
     for x in tsd.values():
@@ -775,6 +978,7 @@ def stall_lines(s, stale_min):
             lines.append(f"문맥 큼 {w['kit_id'] or w['title'] or '?'} ({w['dispatch']}): 지금 {c_['last'] // 1000}k · 호출 {c_['calls']} "
                          f"(기준 {int(float(kitlib.cfg_get(s.get('_cfg') or {}, 'status.context_warn_k', 300) or 300))}k) → "
                          "호출마다 이만큼 다시 읽는다. 끝난 묶음까지 커밋하고 부분 완료로 넘기게 하거나 다음 작업은 더 작게 자른다")
+    lines += hygiene_lines(s, {w["kit_id"] for w in o["workers"]} if not o.get("error") else None)
     lines += root_context_lines(s)
     lines += slot_lines(s)
     sw = s.get("sweep") or {}
@@ -788,16 +992,23 @@ def stall_lines(s, stale_min):
         if wt.get("resets") and wt["resets"] <= now and did in live_d and did not in qs:
             lines.append(f"한도 풀림 {wt.get('kit_id') or wt.get('title') or '?'} ({did}): {routing._hm(wt['resets'])}에 풀렸다 → "
                          "python3 orchestration/tools/quota_switch.py (이어서 하라고 보낸다)")
-    live_ids = {w["kit_id"] for w in o["workers"]}
-    orphan = [i for i in s["running"] if i not in live_ids]
+    moving, orphan = transitions(s, now)
     if orphan and not o.get("error"):
-        lines.append(f"running 고아 {', '.join(orphan)}: 진행 중 워커 없음 → 끝났으면 review/merged, 멈췄으면 재투입")
+        dead = [i for i, age in orphan if age is None]
+        late = [(i, age) for i, age in orphan if age is not None]
+        if dead:
+            lines.append(f"running 고아 {', '.join(dead)}: 진행 중 워커 없음 → 끝났으면 review/merged, 멈췄으면 재투입")
+        if late:   # 워커는 보고하고 끝났는데 다음 단계가 없다: 고아가 아니라 매니저가 전이를 놓친 것
+            lines.append("전이 누락 " + ", ".join(f"{i}({int(age // 60)}분 전 보고)" for i, age in late)
+                         + ": 워커는 끝났는데 작업이 running 그대로다 → python3 orchestration/tools/advance.py (검토 투입·상태 갱신)")
     pending_q = sum(1 for m in o["mail"].values() for x in m["unhandled"] if x.get("type") == "question")
     if not o["workers"]:
         if s["ready"]:
             lines.append(f"할당 누락: 진행 중 0, 투입 가능 {len(s['ready'])} ({', '.join(s['ready'][:8])}) → launch.sh")
         elif s["gates_ready"]:
             lines.append(f"게이트 대기: {', '.join(s['gates_ready'])} (매니저 직접)")
+        elif moving:
+            pass   # 방금 끝난 워커의 다음 단계를 매니저가 처리하는 중이다
         elif not pending_q:
             lines.append("대기할 것 없음: 진행 중 0 · 투입 가능 0 · 미답 질문 0 → 다음 작업을 DAG에 넣거나 종료")
     return lines or ["정상"]
@@ -806,6 +1017,11 @@ def stall_lines(s, stale_min):
 def print_report(s, a):
     d = s["dag"]
     print(f"# {s['project']} 현황 ({dt.datetime.now():%Y-%m-%d %H:%M})")
+    dec = s.get("decisions") or []
+    if dec:   # 맨 위에 계속 보인다: 질문 창으로 세션을 세워 두지 않아도 잊히지 않게
+        print(f"\n## 사용자 결정 대기 {len(dec)}")
+        for x in dec[:a.limit]:
+            print(f"- {x['text']}" + (f"  ({x['days']}일째)" if x["days"] else ""))
     stt = ", ".join(f"{k} {v}" for k, v in d["status"].items())
     print(f"\n## DAG: 작업 {d['tasks']}" + (f" (+보관 {d['archived']})" if d["archived"] else "")
           + f" · {stt} · 오류 {len(d['errors'])} · 경고 {len(d['warnings'])}" + ("" if a.warnings or not d["warnings"] else " (--warnings로 보기)"))
@@ -828,7 +1044,8 @@ def print_report(s, a):
             for x in un[:a.limit]:
                 print(f"- [{x.get('type')}] {x.get('id')} {x.get('subject', '')} — {' '.join(str(x.get('body', '')).split())[:140]}")
         settled = " · ".join(f"{k} {v}" for k, v in sorted(o["settled"].items()))
-        print(f"## 워커: 진행 {len(o['workers'])}" + (f" (끝남: {settled})" if settled else "") + (f" — 조회 실패: {o['error']}" if o["error"] else ""))
+        print(f"## 워커: 진행 {len(o['workers'])}" + (f" (끝남: {settled})" if settled else "") + moving_note(s)
+              + (f" — 조회 실패: {o['error']}" if o["error"] else ""))
         for w in o["workers"]:
             att = f" · attention {', '.join(map(str, w['attention']))}" if w["attention"] else ""
             mdl = f" · {w['model']}" if w.get("model") else ""
@@ -881,7 +1098,7 @@ def main(argv=None):
         print(json.dumps(s, ensure_ascii=False, indent=2, default=str))
     elif a.stall:
         o = s.get("orca") or {"workers": []}
-        print(f"정지 점검 ({dt.datetime.now():%H:%M}): 진행 중 {len(o['workers'])} · 투입 가능 {len(s['ready'])}")
+        print(f"정지 점검 ({dt.datetime.now():%H:%M}): 진행 중 {len(o['workers'])} · 투입 가능 {len(s['ready'])}" + moving_note(s))
         for ln in stall_lines(s, a.stale_min):
             print(f"- {ln}")
     else:

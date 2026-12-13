@@ -25,15 +25,35 @@ done
 [[ "$PORT" =~ ^[0-9]+$ ]] || { echo "포트는 숫자여야 한다: $PORT" >&2; exit 2; }
 [[ "$INTERVAL" =~ ^[0-9]+$ ]] || { echo "주기는 0 이상의 정수(초): $INTERVAL" >&2; exit 2; }
 OUT_DIR="$REPO/dashboard"
+# 포트를 이미 누가 쓰고 있으면 빌드하기 전에 끝낸다(다른 프로젝트의 서버가 같은 포트에서 답하는 것을 성공으로 잘못 보지 않게)
+if python3 - "$BIND" "$PORT" <<'PY'
+import socket, sys
+s = socket.socket(); s.settimeout(0.5)
+sys.exit(0 if s.connect_ex((sys.argv[1], int(sys.argv[2]))) == 0 else 1)
+PY
+then
+  echo "포트 ${PORT}를 다른 프로세스가 쓰고 있다 → 다른 포트(-p 또는 kit.yaml dashboard.port). kit.py bootstrap --step dashboard는 빈 포트를 스스로 고른다" >&2
+  exit 3
+fi
+GITDIR="$(cd "$REPO" && git rev-parse --git-common-dir)"; [[ "$GITDIR" = /* ]] || GITDIR="$REPO/$GITDIR"
+PIDFILE="$GITDIR/orca-kit/dashboard.pid"     # git 밖. 내릴 때는 이 파일의 pid로(패턴으로 찾아 끄면 부른 셸과도 맞는다)
 build() { (cd "$REPO" && python3 "$HERE/build.py" --repo "$REPO" --out "$OUT_DIR/index.html" "${BUILD_ARGS[@]}" "$@"); }
 build
-LOOP_PID=""
-cleanup() { [[ -n "$LOOP_PID" ]] && kill "$LOOP_PID" 2>/dev/null || true; }
-trap cleanup EXIT INT TERM
+LOOP_PID=""; SRV_PID=""
+cleanup() {
+  [[ -n "$LOOP_PID" ]] && kill "$LOOP_PID" 2>/dev/null || true
+  [[ -n "$SRV_PID" ]] && kill "$SRV_PID" 2>/dev/null || true
+  if [[ -f "$PIDFILE" && "$(cat "$PIDFILE" 2>/dev/null)" == "$$" ]]; then rm -f "$PIDFILE"; fi
+}
+trap cleanup EXIT
+trap 'exit 143' INT TERM
 if (( INTERVAL > 0 )); then
   ( while sleep "$INTERVAL"; do build -q || echo "[$(date +%T)] 재빌드 실패 (이전 index.html 유지)" >&2; done ) &
   LOOP_PID=$!
   echo "재빌드: ${INTERVAL}초마다"
 fi
 echo "대시보드: http://${BIND}:${PORT}/  (Ctrl+C로 종료)"
-python3 -m http.server "$PORT" --bind "$BIND" --directory "$OUT_DIR"
+python3 -m http.server "$PORT" --bind "$BIND" --directory "$OUT_DIR" &
+SRV_PID=$!
+mkdir -p "$(dirname "$PIDFILE")" && echo "$$" > "$PIDFILE"
+wait "$SRV_PID"

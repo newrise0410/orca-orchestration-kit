@@ -85,6 +85,12 @@ def insert_before_end(text, block):
     return text[:m.start()] + block.rstrip() + "\n\n" + text[m.start():]
 
 
+def no_build(t):
+    """작업 항목의 build: none|false — 프로젝트 빌드·시험 골격 이전 단계."""
+    v = t.get("build")
+    return v is False or (isinstance(v, str) and v.strip().lower() in ("none", "no", "false", "off"))
+
+
 def render(t, tasks, cfg, runtime, tpl_dir, warn, template=None):
     deps = kitlib.as_list(t.get("deps"))
     if deps:
@@ -119,6 +125,10 @@ def render(t, tasks, cfg, runtime, tpl_dir, warn, template=None):
         "main_branch": kitlib.cfg_get(cfg, "project.main_branch", "main"),
         "project": kitlib.cfg_get(cfg, "project.name", ""),
         "target": t.get("target", "-"),
+        # 프로젝트 빌드·시험 골격이 생기기 전의 작업(기획·계약·공통 라이브러리): 전체 빌드·시험 로그를 요구하면 워커가 투입 직후 ask로 멈춘다(현장)
+        "build_note": ("\n   **이 작업은 프로젝트의 빌드·시험 골격이 생기기 전 단계다(`build: none`).** 전체 빌드·시험이 아직 돌 수 없으면 그 로그는 "
+                       "요구하지 않는다: 자기 산출물을 검증하는 명령(스키마 검사·자기 폴더의 시험)의 로그를 남기고 보고서에 '전체 빌드·시험: 해당 없음"
+                       "(골격 전)'으로 적는다. 이 일로 `ask`하지 않는다.") if no_build(t) else "",
     }
     vals.update(git_cmds(cfg, vals["branch"], vals["base"]))
     for k, v in t.items():   # 작업 항목의 다른 문자열 필드
@@ -153,7 +163,9 @@ def review_task(t, cfg, suffix=""):
         "module": kitlib.task_module(t), "reqs": t.get("reqs") or [], "branch": f"req/{rid}", "base": main,
         "deps": [], "write_scope": [ev_dir], "target": target, "status": "todo",
         "acceptance": f"검토 대상 작업 {t['id']}의 완료 판정을 실행으로 다시 확인한다: {acc} "
-                      f"명세(orchestration/specs/{t['id']}.md)·쓰기 범위·시험 누락을 본다. 머지 차단 H는 실행 재현 반례만이다.",
+                      f"명세(orchestration/specs/{t['id']}.md)·쓰기 범위·시험 누락을 본다. 머지 차단 H는 실행 재현 반례만이다."
+                      + (" 대상은 프로젝트의 빌드·시험 골격이 생기기 전 단계다(build: none): 전체 빌드·시험 로그가 없는 것은 지적하지 않고, "
+                         "산출물을 검증한 명령의 로그가 있는지만 본다." if no_build(t) else ""),
         "env": t.get("env") or [],
     }
 

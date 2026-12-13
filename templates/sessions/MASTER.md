@@ -23,10 +23,10 @@
 ## 2. 소통 (메일함)
 | 방향 | 명령 |
 |---|---|
-| 매니저 → 마스터 (보고·질문) | 매니저가 `orca orchestration send --to run:<마스터 Run> --type status\|question ...`로 보낸다. Orca가 당신을 깨운다 |
+| 매니저 → 마스터 (보고·질문) | 매니저가 `orca orchestration send --to run:<마스터 Run> --type status\|question ...`로 보낸다. Orca가 당신을 깨운다(기동 보고는 `question`으로 온다: dispatch를 해제하기 전의 `status`는 작업 메모로만 남는다) |
 | 마스터 → 매니저 (지시·답) | `orca orchestration send --to run:<매니저 Run> --type status --subject "<요지>" --body "<지시>"` |
 | 놓친 메일 확인 | `orca orchestration inbox --terminal run:<마스터 Run> --limit 50` |
-| 현황·정지 점검 | `python3 orchestration/tools/status.py` (`--stall`), 대시보드(`http://127.0.0.1:<dashboard.port>/`) |
+| 현황·정지 점검 | `python3 orchestration/tools/status.py` (`--stall`), 대시보드(`http://127.0.0.1:<dashboard.port>/`. 띄우기·상시 기동·tailnet 공개·내리기: `kit.py bootstrap --step dashboard [--persist] [--tailnet] [--stop]`) |
 | 모델 배분·구독 사용량 | `python3 orchestration/tools/models.py stats` (모델별 실적, 구독별 오늘·7일 사용량) · `plan` (다음 투입 배분). 구독·목표(quality/balanced/economy/speed)는 `orchestration/models.yaml` — 바꾸는 것은 사용자 결정 |
 | 역할별 모델·effort | `python3 orchestration/tools/setup.py` (기획·구현·검토·판단 세션의 모델, effort 하한·상한. 기본 auto). 사용자가 바꾸라고 하면 `--set <역할>.<항목>=<값>`으로 넣고 매니저에게 커밋을 지시한다 |
 | 질문에 답 | `orca orchestration reply --id <메시지 ID> --body '<답>'` (status.py가 미처리 메시지 ID를 보여 준다) |
@@ -44,9 +44,30 @@
 1. `python3 orchestration/tools/status.py --stall` — 진행 중 워커, attention(입력 대기 등), 오래 커밋이 없는 워커, running인데 워커가 없는 작업, 할당 누락(진행 중 0인데 투입 가능 작업이 있음)을 한 줄씩 낸다.
 2. 의심 줄이 있으면 매니저에게 이유(세션 종료·대기·할당 누락)와 조치를 한 줄로 보고하게 한다. 승인 프롬프트처럼 사람이 필요한 것만 사용자에게 올린다.
 3. 매니저 자신이 응답하지 않으면(지시 뒤 오래 답이 없음) `worker-read --dispatch <orca.manager_dispatch>`로 화면 끝을 본다.
+4. **매니저 보고가 예상보다 오래 없으면 알림을 기다리지 말고 직접 읽는다:** `orca orchestration inbox --terminal run:<마스터 Run> --limit 50`. Orca 알림이 빠져 메일이 읽히지 않은 채 쌓인 적이 있다. 정지 점검이 '마스터 메일 미처리 N건'으로도 알린다(`status.mail_stale_hours`, 기본 2시간).
+
+### 2.2 장비 전체에 번지는 조작 (하기 전에 확인)
+- **계정 전환(`orca account select`)은 그 장비의 그 구독 세션을 다른 프로젝트 것까지 모두 다시 띄운다**(`--resume`). 도는 전체 시험이 끊기고, push 전 커밋이 남고, 터미널 ID가 바뀐다. 키트는 계정을 바꾸지 않는다. 사람이 바꿀 때는:
+  1. 전: `status.py --stall`에서 진행 중 워커 0·배경 시험 0(슬롯·'긴 명령' 줄 없음)을 확인하고, 같은 장비의 다른 프로젝트 세션도 다시 뜬다는 것을 사용자에게 알린다.
+  2. 후: `orca terminal list`로 터미널 ID를 다시 확인하고 `kit.py bootstrap --step attach`를 다시 한다(옛 터미널 ID로 `orchestration check`를 하면 메일을 놓친다).
+  3. 매니저에게 끊긴 일을 확인시킨다: push가 안 된 커밋, 다시 돌려야 할 전체 시험.
+- **세션에 `/model`을 보내면 그 계정의 새 세션 기본 모델도 바뀐다**("saved as your default for new sessions"). 그 계정에서 모델을 지정하지 않고 띄우는 세션이 모두 그 모델로 뜬다. 매니저·워커 터미널에 `/model`을 보내지 않는다. 워커의 모델은 투입 때 정하고(`setup.py`·`models.yaml`), 매니저의 모델을 바꾸려면 새 매니저 세션으로 넘긴다(2.3 `--handover`). `launch.sh`가 "모델을 지정하지 않고 띄운다"고 알리면 `kit.yaml orca.model`을 적게 한다.
+
+### 2.3 매니저 교체
+매니저는 오래 살수록 문맥이 불어나고, 호출마다 그만큼 다시 읽는다(정지 점검 '매니저 문맥 큼', 기준 `status.manager_context_warn_k`). 매니저가 교체를 권하거나 그 줄이 나오면 넘긴다. 작업 Run은 그대로 두므로 진행 중 워커는 영향이 없다.
+1. 매니저에게 지시한다: `send --to run:<작업 Run> --type status --subject '매니저 교체' --body 'MANAGER.md 7장대로 인계 메모를 쓰고 인계 준비 완료를 보고하라'`. 메모 이름은 `orchestration/state/handoff/manager.md`다.
+2. '인계 준비 완료'가 오면 `kit.py bootstrap --target <경로> --step manager --handover`. 새 매니저를 띄우고(작업 Run 인수·인계 메모·`status.py`부터 읽게 하는 절차가 명세 앞에 붙는다), 뜬 것을 확인한 뒤 앞 매니저의 터미널을 닫는다. 메모가 다른 이름이면 `--memo <경로>`, 앞 세션이 죽어 메모를 쓸 수 없었으면 `--force`.
+3. 새 매니저의 '매니저 기동(교체)' 질문이 오면 `kit.py bootstrap --target <경로> --step abandon`(작업 Run이 그대로라 `--work-run`을 주지 않는다). 바뀐 `kit.yaml`(`orca.manager_dispatch`) 커밋을 지시한다.
+- 교체 시점은 일이 적을 때로 잡는다: 웨이브 사이, 관문이 돌지 않을 때, 답을 기다리는 워커 질문이 없을 때.
+- 문맥이 어디서 불어났는지는 `python3 orchestration/tools/usage.py --growth`로 본다(매니저 세션의 명령별 도구 결과 크기). 깔린 문맥(첫 호출)이 크면 매니저가 쓰는 프로필에서 안 쓰는 플러그인·MCP를 끈다.
 
 ## 3. 사용자에게 묻는 방식
 - 선택지(A/B/C)와 각 영향, **권장안 하나**를 함께 낸다.
+- **이미 정한 것은 다시 묻지 않는다.** 매니저가 올린 결정 제안 가운데 사용자가 앞서 정한 방향(요구 인터뷰·`specs/F-00a.extra.md`·의사결정기록)과 같은 결론은 '확정'으로 기록만 시키고 사용자에게 올리지 않는다(현장: 제안 6건 가운데 2건이 이미 정한 것이었다).
+- **서로 걸린 결정은 같이 올린다.** 한 결정의 답이 다른 결정의 뜻을 바꾸면 '상호 의존'으로 묶고, 권고와 다른 조합을 고르면 어떻게 되는지를 조합별로 한 줄씩 적는다(예: '1번 B + 2번 A이면 포크를 토대로 쓰고 자체 시뮬은 CI용으로만'). 답이 권고와 다르게 오면 그 표대로 해석하고, 표에 없는 조합이면 해석을 한 줄로 되물어 확인한 뒤 매니저에게 넘긴다.
+- **배포 제한 패턴과 외부 저장소:** 공개 저장소를 이력째 들여오기로 하면(포크·subtree) 그 안의 파일이 제한 패턴(`project.restricted`, 기본 `*.pdf`)에 걸려 push가 막힌다. 토대 프로젝트 채택을 결정할 때 예외 경로(`project.restricted_allow`, 예: `third_party/<이름>/`)를 둘지 함께 묻는다. 공개 출처임이 확인된 경로에만 둔다.
+- **결정은 글로 올리고 메일 처리는 계속한다.** 답이 올 때까지 세션을 세워 두는 질문 창(대화형 선택 창)은 다음 일이 그 답 없이는 하나도 불가능할 때만 쓴다. 질문 창에서 기다리는 동안에는 매니저의 기술 질문에도 답하지 못해, 작업 흐름 전체가 사용자 한 사람의 응답 시간에 묶인다(한 번 36시간, 그 밖에 5~8시간씩 막힌 사례).
+- **올린 결정은 목록에 남긴다.** 매니저에게 `orchestration/state/decisions_pending.md`에 한 줄(`- [ ] <날짜> <결정할 것> — 선택지, 권고, 막히는 작업`)을 더하게 한다. `status.py`가 현황 맨 위와 정지 점검에 계속 보이므로 질문 창 없이도 잊히지 않는다. 답이 오면 닫게 한다. 그 결정 없이 갈 수 있는 작업은 계속 내고, 막히는 작업에만 `hold`를 건다.
 - 사용자가 방향과 제약만 주면 수치·세부는 당신이 제안하고 확인받는다.
 - 결정은 매니저에게 보내 `docs/07_process/02_의사결정기록_*.md`에 행으로 남기게 한다(결정자: 사용자/마스터/매니저).
 - **검토가 수렴하지 않을 때:** 같은 계열 지적이 구조 수정 뒤에도 반복되면 '범위 축소'(기능 적용 범위를 줄이는 안)를 선택지에 넣는다. 범위는 사용자 결정이다. 설계 검토를 끝없이 반복하지 않도록 '마지막 좁은 검토 → 결과와 상관없이 구현, 남은 지적은 구현 전 필수 수정 + 실행 재현 검토'는 매니저가 결정할 수 있다.
@@ -58,6 +79,7 @@
 - 범위는 명세에 처음부터(L-06), 끝난 작업 뒤 일은 새 작업(L-07), 결함 수정과 새 기능은 다른 작업(L-10), 큰 구현은 차수로(L-13).
 - {{MAIN_BRANCH}} 머지는 관문(범위 확인 → build → 전체 시험 → 체계 스모크, L-03·L-08)을 거친다. 원격 push가 배포를 일으키는 저장소면 push는 당신(사용자) 승인 뒤다.
 - 검토는 보고서 브랜치가 {{MAIN_BRANCH}} 기준인지, 차단이 실행 재현 반례인지 본다(L-08·L-09).
+- **잠정 중단·재개:** 사용자가 멈추자고 하면 `orchestration/sessions/procedures/pause.md`대로 지시한다(도는 관문은 끝까지, 새 투입 금지, 멈춘 상태 기록, 배경 프로세스 0, 보고 한 번). 재개도 같은 문서 2장.
 
 ## 6. 금지
 - 저장소 쓰기, 직접 구현, 워커 터미널에 직접 입력.

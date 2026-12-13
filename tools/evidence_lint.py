@@ -22,8 +22,11 @@ BASE_RULES = [
     ("홈_절대경로", re.compile(r"(?<![\w<])/(?:home|Users)/(?!<)[A-Za-z0-9._-]+/")),
     ("비밀값_모양", re.compile(r"(?i)\b(?:api[_-]?key|secret|token|password|passwd)\b\s*[:=]\s*['\"]?[A-Za-z0-9_\-./+]{12,}")),
     ("비밀값_모양", re.compile(r"\b(?:sk-[A-Za-z0-9_-]{20,}|ghp_[A-Za-z0-9]{20,}|xox[abp]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16})\b")),
+    # ssh 대상(계정@IPv4). 이메일 규칙이 숫자 도메인을 안 잡게 되면서(v0.24.0) 같이 빠지지 않게 따로 둔다. 세 마디 판 번호(id@1.1.3)는 아니다
+    ("계정@IP", re.compile(r"(?<![\w.@-])[A-Za-z_][A-Za-z0-9._-]*@(?:\d{1,3}\.){3}\d{1,3}(?![\w.])")),
 ]
-EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+)")
+# 도메인 마지막 마디는 글자만(2자 이상): `<id>@1.1.3`(id@판)·`mAP@0.5` 같은 버전·지표 표기는 이메일이 아니다
+EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@((?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,})\b")
 TEXT_EXT = {".md", ".txt", ".log", ".json", ".yaml", ".yml", ".csv", ".tsv", ".out", ".xml", ".html", ""}
 
 

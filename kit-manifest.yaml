@@ -6,7 +6,7 @@
 #   module: core(항상) / run(실행 격리) / ros2(ROS 2 프로필)  (검토 단계 review는 kit.py가 kit.yaml·docs/README.md에 렌더링)
 #   render: true면 {{...}}를 채운다. keep: 설치 때 남겨 둘 자리표시자(부트스트랩에서 채움)
 #   mode:  실행 권한 등 (기본 644)
-version: 0.23.1
+version: 0.25.0
 
 files:
   # ── 공통 규칙
@@ -23,6 +23,7 @@ files:
   - {src: templates/sessions/procedures/merge-gate.md, dst: orchestration/sessions/procedures/merge-gate.md, kind: managed, module: core, render: true}
   - {src: templates/sessions/procedures/review.md, dst: orchestration/sessions/procedures/review.md, kind: managed, module: core, render: true}
   - {src: templates/sessions/procedures/grade.md, dst: orchestration/sessions/procedures/grade.md, kind: managed, module: core, render: true}
+  - {src: templates/sessions/procedures/pause.md, dst: orchestration/sessions/procedures/pause.md, kind: managed, module: core, render: true}
   - {src: templates/sessions/grade-spec.md, dst: orchestration/templates/grade-spec.md, kind: managed, module: core, render: true}
   # ── 오케스트레이션
   - {src: templates/orchestration/README.md, dst: orchestration/README.md, kind: managed, module: core, render: true}
@@ -37,6 +38,8 @@ files:
   - {src: templates/orchestration/templates/blocks/sim.md, dst: orchestration/templates/blocks/sim.md, kind: managed, module: core}
   - {src: templates/orchestration/templates/blocks/sim.pending.md, dst: orchestration/templates/blocks/sim.pending.md, kind: managed, module: core}
   - {src: templates/orchestration/state/issues.md, dst: orchestration/state/issues.md, kind: seed, module: core}
+  - {src: templates/orchestration/state/decisions_pending.md, dst: orchestration/state/decisions_pending.md, kind: seed, module: core}
+  - {src: templates/orchestration/state/load_sensitive_tests.md, dst: orchestration/state/load_sensitive_tests.md, kind: seed, module: core}
   - {src: templates/orchestration/state/dispatch.tsv, dst: orchestration/state/dispatch.tsv, kind: seed, module: core}
   # (tasks.yaml은 kit.py가 W0 초안으로 생성한다: seed)
   # ── 도구
@@ -74,6 +77,7 @@ files:
   - {src: tools/cleanup_worker.sh, dst: orchestration/tools/cleanup_worker.sh, kind: managed, module: core, mode: "755"}
   - {src: tools/sync_main.sh, dst: orchestration/tools/sync_main.sh, kind: managed, module: core, mode: "755"}
   # ── 대시보드
+  - {src: tools/digest.py, dst: orchestration/tools/digest.py, kind: managed, module: core, mode: "755"}
   - {src: tools/dashboard/build.py, dst: orchestration/tools/dashboard/build.py, kind: managed, module: core, mode: "755"}
   - {src: tools/dashboard/serve.sh, dst: orchestration/tools/dashboard/serve.sh, kind: managed, module: core, mode: "755"}
   - {src: tools/dashboard/snapshot.sh, dst: orchestration/tools/dashboard/snapshot.sh, kind: managed, module: core, mode: "755"}

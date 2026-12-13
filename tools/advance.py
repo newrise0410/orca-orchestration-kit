@@ -15,7 +15,7 @@
                                 tasks.yaml hold + [판단] 범위 결정, 아니면 보고서를 지적으로 보완 투입(launch --retry)  [flow.auto_retry]
   그 밖(부분·실패·형식 없음·L1·게이트·review: false) → [판단]
 안전장치: 작업이 기대한 상태가 아니거나(구현 통과인데 running이 아님 등), 그 보고 뒤에 같은 작업의 투입이 또 있거나,
-flow.max_age_hours(기본 24)보다 오래된 메일은 건너뛴다(처음 돌릴 때 예전 메일로 다시 투입하지 않게).
+flow.max_age_hours(기본 24)보다 오래된 메일은 건너뛴다(처음 돌릴 때 예전 메일로 다시 투입하지 않게). 지난 실행 뒤에 온 메일은 오래됐어도 처리한다.
 보고 형식: 구현은 본문 첫 줄 `결과: 통과|부분|실패`, 검토는 `판정: 통과|차단 · H <n> · M <n> · 계열: <이름>[, <이름>]`
 (명세 '종료' 절). payload의 kit.{result, verdict, categories}가 있으면 그것을 먼저 본다.
 처리한 메일 ID는 state/advance.json, 전이는 state/events.jsonl에 남는다.
@@ -255,6 +255,11 @@ def _run_advance(repo, cfg, wr, flow, max_age, lim, a):
         return 1
     st = read_state(repo)
     done = set(st.get("processed") or [])
+    try:
+        last_run = float(st.get("last_run") or 0)
+    except (TypeError, ValueError):
+        last_run = 0.0
+    aged = []
     _, tasks = kitlib.all_tasks(repo, cfg)
     rows = routing.read_dispatch(repo, set(tasks))
     by_did = {r["did"]: r for r in rows}
@@ -387,7 +392,8 @@ def _run_advance(repo, cfg, wr, flow, max_age, lim, a):
                  f"{launch_why(repo, tid, o2)}", message=mid, did=did)
         return True
 
-    for m in sorted(msgs, key=lambda x: (kitlib.msg_epoch(x), str(x.get("id")))):
+    # 보낸 순서대로: --full 목록에는 createdAt이 없어(created_at·sequence) 전에는 메일 ID 순(무작위)으로 처리됐다
+    for m in sorted(msgs, key=lambda x: (kitlib.msg_epoch(x), x.get("sequence") or 0, str(x.get("id")))):
         mid = m.get("id")
         if mid in done and not a.message:
             continue
@@ -396,8 +402,11 @@ def _run_advance(repo, cfg, wr, flow, max_age, lim, a):
         r = by_did.get(did)
         ts = kitlib.msg_epoch(m)   # created_at(ISO)·createdAt(숫자). 못 읽으면 0 → 나이 검사만 건너뛴다
         mark = lambda: done.add(mid)  # noqa: E731
-        if not a.message and ts and now - ts > max_age:
+        # 오래된 메일은 건너뛴다(처음 돌릴 때 예전 메일로 다시 투입하지 않게). 단, 지난 실행 뒤에 온 메일은 오래됐어도 처리한다:
+        # 잠정 중단·사용자 결정 대기로 하루 넘게 advance를 돌리지 않은 사이의 보고를 조용히 버리면 그 작업이 끝내 진행되지 않는다
+        if not a.message and ts and now - ts > max_age and not (last_run and ts > last_run - 300):
             mark()
+            aged.append(mid)
             continue
         if not a.message and ts and ts < (a.since or 0):   # 시작점 전(drive 첫 실행): 처리했다고 적지 않는다 — drive --replay로 되살린다
             continue
@@ -523,7 +532,21 @@ def _run_advance(repo, cfg, wr, flow, max_age, lim, a):
                     note("판단", tid, f"구현 통과 → 검토 투입 실패, status는 {stat} 그대로 → failedStage 확인 뒤 {' '.join(['tools/launch.sh'] + args[1:])}: {why}",
                          message=mid, did=did)
         elif p["result"] == "부분":
-            note("판단", tid, "부분 완료 → 보고의 남은 목록으로 다음 차수(<ID>a/b)를 낸다", message=mid, did=did)
+            # 그 워커의 마지막 문맥을 같이 보인다: 여유가 큰데 부분으로 끝냈으면 새 작업·새 워커(문맥을 처음부터 다시 읽는다)보다 같은 세션에 잇는 편이 싸다
+            room = ""
+            try:
+                import usage
+                u_ = usage.latest(ws.get(did), since=time.time() - 2 * 86400) if ws.get(did) else None
+                warn_k = float(kitlib.cfg_get(cfg, "status.context_warn_k", 300) or 300)
+                if u_ and u_.get("last"):
+                    pct = u_["last"] / (warn_k * 1000) * 100
+                    room = f" · 워커 문맥 {u_['last'] // 1000}k(기준 {int(warn_k)}k의 {pct:.0f}%)"
+                    if pct < 50:
+                        room += (" — 여유가 크다: 남은 목록을 파일로 적어 tools/launch.sh --retry <파일> --suffix p1 " + tid
+                                 + " (같은 세션에 이어 붙는다, flow.retry_reuse_session). 새 차수는 문맥이 실제로 모자랐을 때만")
+            except Exception:  # noqa: BLE001 — 문맥을 못 읽어도 판단 줄은 나온다
+                room = ""
+            note("판단", tid, "부분 완료 → 보고의 남은 목록으로 다음 차수(<ID>a/b)를 낸다" + room, message=mid, did=did)
         else:
             if p["result"] == "실패" or str(p["outcome"] or "").lower() == "failed":
                 run_tool([sys.executable, str(T / "models.py"), "feedback", tid, "fail", "--dispatch", did, "--note", f"advance: {r['title']} 실패/거절"], a.dry_run)
@@ -537,6 +560,9 @@ def _run_advance(repo, cfg, wr, flow, max_age, lim, a):
             pending_gates.sort(key=lambda x: rank.get(x[0], 999))
         for tid_, lead_, ev_ in pending_gates:
             run_gate(tid_, lead_, **ev_)
+    if aged:   # 조용히 버리지 않는다(한 번만 나온다: 처리한 것으로 적어 둔다)
+        out.append(f"[참고] {max_age / 3600:.0f}시간 넘은 메일 {len(aged)}건은 건너뛰었다({'처음 실행' if not last_run else '지난 실행 전에 온 것'}"
+                   f": {', '.join(map(str, aged[:5]))}{' …' if len(aged) > 5 else ''}) — 처리하려면 advance.py --message <메일 ID>")
     if not a.dry_run:
         st["processed"] = sorted(done)[-1000:]
         st["last_run"] = now

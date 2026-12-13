@@ -14,6 +14,7 @@ project:
   git_remote: "{{GIT_REMOTE}}"
   protected_branches: [{{PROTECTED_BRANCHES}}]   # 원격 push에 승인(KIT_PUSH_OK=1)이 필요한 브랜치 (pre-push 훅)
   restricted: {{RESTRICTED_YAML}}   # 배포 제한 파일 패턴 (pre-push 훅·run.sh 제외 목록)
+  restricted_allow: []         # 위 패턴의 예외 경로(공개 출처 파일). 예: ["third_party/<공개 저장소>/"] — 외부 공개 저장소를 이력째 들여올 때만, 사용자 결정으로 넣는다
 
 # 모듈 = int/<key> 통합 브랜치 = L1 통합 세션 1개. common·system은 예약어(공통 기반·체계 통합)
 modules:
@@ -37,6 +38,7 @@ paths:
   evidence_dir: 06_evidence
   rtm: "docs/{{REQ_FOLDER}}/01_요구사항추적표_*.md"
   tbd: "docs/{{REQ_FOLDER}}/02_TBD관리대장_*.md"
+  decisions_pending: orchestration/state/decisions_pending.md   # 사용자 결정 대기 목록('- [ ] <날짜> <요지>'). 현황 맨 위에 계속 보인다
   skip_dirs: [snapshots]
 
 # 명세 템플릿 선택 (layer별). 없으면 default.
@@ -49,6 +51,7 @@ spec_templates:
 # 구현한 구독과 다른 쪽을 고른다(같은 맹점을 덜 공유한다). 라우팅이 꺼져 있으면 orca.agent.
 cleanup:
   auto_archive: 15             # tasks.yaml에 merged 작업이 이만큼 쌓이면 launch.sh가 보관 파일(tasks.archive.yaml)로 옮긴다(도구는 보관 파일도 읽는다). tasks.yaml은 읽을 때마다 문맥에 들어간다. 0이면 끈다
+  release_on_merge: true       # 작업이 merged가 되면(gate.py·task_status.py) 그 작업의 끝난 워커 터미널을 바로 해제한다(워크트리는 auto_sweep이 나중에). 끄면 retained로 남는다
   auto_sweep: true             # launch.sh가 한 시간에 한 번 끝난 워커 워크트리를 정리한다(작업 merged·변경 없음·진행 중 디스패치 없음·1시간 넘게 쉼·고정 안 됨). 미리 보기: worktree_sweep.py
 
 # 독립 채점(tools/grade.py · procedures/grade.md): 원 요구 문서와 저장소만으로, 구현에 쓰지 않은 구독이 요구사항별로 판정한다
@@ -106,7 +109,14 @@ watch:
   long_cmd_pattern: 'pytest|test\.sh|build\.sh|smoke|vitest|jest|cargo test|go test|npm (?:run )?test|ctest|colcon test|\bmake\b'
   auto_deny_rm: true           # 빈 변수 의심 rm 확인 창을 예약 점검이 거절하고 고쳐 쓸 꼴을 보낸다(승인 ID를 찾을 때만)
 
+# 인터프리터(파이썬 프로젝트): 워커가 인터프리터·전역 도구를 설치하지 않게 기준을 고정한다(AGENTS.md 환경)
+env:
+  python: ""                   # 가상 환경을 지을 시스템 인터프리터의 절대 경로(예: /usr/bin/python3). build·test 스크립트가 이 값을 쓴다(python3 orchestration/tools/kitcfg.py env.python). 비우면 정지 점검은 워크트리끼리만 비교한다
+  venv: .venv                  # 워크트리 안 가상 환경 폴더. 정지 점검이 <venv>/pyvenv.cfg의 home을 보고 '인터프리터 불일치'를 알린다
+
 status:
+  mail_stale_hours: 2          # 마스터 메일함의 미처리 메일이 이 시간을 넘기면 정지 점검이 알린다(Orca 알림 누락 대비). 0이면 끈다
+  transition_grace_min: 10     # 워커가 보고한 뒤 이 시간 안에는 running인데 워커가 없어도 '고아'로 보지 않는다(매니저가 검토 투입·상태 갱신 중). 넘기면 '전이 누락'
   context_warn_k: 300          # 진행 중 워커의 지금 문맥이 이 천 토큰을 넘으면 '문맥 큼'
   manager_context_warn_k: 200  # 저장소 루트의 상시 세션(매니저)의 지금 문맥이 이 천 토큰을 넘으면 '매니저 문맥 큼'(일을 기록하고 새 매니저 세션으로 넘긴다)
 
@@ -131,10 +141,14 @@ review_stages:
 
 orca:
   agent: claude                 # 워커 에이전트 (자동 라우팅을 안 쓰거나 후보가 없을 때)
+  model: ""                     # 그때 쓸 모델(비우면 그 계정의 기본 모델로 뜬다 — 세션에 보낸 /model이 계정 기본값을 바꾸므로 적어 두는 편이 안전하다)
+  effort: ""                    # model과 함께 줄 effort
   repo: ""                      # worker-start --repo 값 (예: id:<repoId>). `orca repo list --json`
   master_run: "{{MASTER_RUN}}"  # 마스터 Run (매니저 보고 수신처)
   work_run: "{{WORK_RUN}}"      # 매니저의 작업 Run (대시보드 --orca, launch·cleanup 기본값)
   manager_dispatch: ""          # 매니저 dispatch (worker-abandon 대상)
+  manager_model: ""             # 매니저 세션의 모델(bootstrap --step manager). 비우면 그 계정의 기본 모델
+  manager_effort: ""            # manager_model과 함께 줄 effort
 
 # 실행 격리 모듈(선택). 상세 설정은 scripts/run/run.conf
 run:

@@ -6,6 +6,7 @@
   bootstrap  Orca 단계(한 번에 하나): master-run → manager → (기동 보고 대기) → abandon → hooks → dashboard. 새 마스터 세션은 attach
   status     현황·정지 점검 (본체: <키트>/tools/status.py). --stall: 정지 점검만
   upgrade    키트 새 버전을 기존 프로젝트에 반영 (기본은 diff만 보여 준다. --apply로 적용)
+  hosts      호스트 대장과 배치 (본체: <키트>/tools/hosts.py). list · place · dupes · card · probe. 읽기 전용
 
 공통: --target <대상 저장소> (기본 현재 디렉터리), --dry-run (아무것도 쓰거나 실행하지 않고 계획만 출력)
 예:
@@ -26,6 +27,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 try:
@@ -287,22 +289,26 @@ def w0_tasks(ans, v):
          acceptance="사용자 요구(인터뷰·요구 문서)를 요구사항 추적표(요구 ID·검증 단계)와 TBD 관리대장에 반영하고, 기능 정의와 구조 설계 "
                     "초안(모듈 책임·경계, 기술 스택 후보, 모듈 구성안 비교)을 문서화한다. 요구사항마다 W1 작업 초안(ID·모듈·완료 판정)을 제안한다. "
                     "작업 초안마다 고칠 경로, 다른 작업에서 받아 쓰는 것과 다른 작업에 내주는 것(이름·형식 그대로), 완료를 확인할 명령을 적는다.",
-         hold="사용자 요구 확인 대기 (마스터가 요구를 specs/F-00a.extra.md로 넘긴 뒤 푼다)", status="todo", phase="plan")
+         hold="사용자 요구 확인 대기 (마스터가 요구를 specs/F-00a.extra.md로 넘긴 뒤 푼다)", status="todo", phase="plan", build="none")
     task(id="F-00b", title="유사 오픈소스 조사·반영", layer="L0", module="common", reqs=[],
          branch="int/common", base=main, deps=["F-00a"], write_scope=list(plan_docs),
          acceptance="기획(F-00a)과 겹치는 공개 프로젝트를 범주가 한쪽에 몰리지 않게 조사한다. 프로젝트마다 저장소 주소, 라이선스, 최근 활동, "
                     "기술 스택, 겹치는 요구, 배울 점, 프로젝트 제약과 맞지 않는 점을 적고 확인하지 못한 것은 미확인으로 둔다. 요구별로 직접 구현·"
                     "가져다 쓰기·설계만 참고를 판단하고, 기존 프로젝트를 토대로 삼는 안을 직접 구현과 비교한다(가져다 쓸 때의 라이선스 의무 포함). "
-                    "문서 보강은 반영하고, 사용자 결정이 필요한 변경(범위·모듈 구성·토대 프로젝트 채택·기술 스택의 큰 방향)은 제안 목록으로 낸다.",
-         status="todo", phase="plan")
+                    "문서 보강은 반영하고, 사용자 결정이 필요한 변경(범위·모듈 구성·토대 프로젝트 채택·기술 스택의 큰 방향)은 보고서의 '사용자 결정 제안' 절에 "
+                    "제안마다 선택지·권고·근거·미루면 막히는 작업으로 낸다. 사용자가 이미 정한 것(specs/F-00a.extra.md·의사결정기록)과 같은 결론은 "
+                    "'확정'으로만 적고 제안에 넣지 않는다. 제안끼리 서로 걸리면 '상호 의존'에 조합별 해석을 적는다. 토대·포크 후보마다 배포 제한 "
+                    "패턴(AGENTS.md)에 걸리는 파일 수와 경로를 적는다.",
+         status="todo", phase="plan", build="none")
     task(id="F-01", title="계약 정의 (모듈 간 인터페이스·스키마·공통 규약)", layer="L0", module="common", reqs=[],
          branch="int/common", base=main, deps=["F-00b"], write_scope=["contracts/", iface],
          acceptance="모듈 사이의 모든 인터페이스(요청·응답·이벤트·오류 형식)와 공통 규약(이름, 시각, 식별자, 로그 형식)을 "
-                    "정의·문서화하고 계약 검사(스키마 검증·코드 생성)가 통과한다.", status="todo")
+                    "정의·문서화하고 계약 검사(스키마 검증·코드 생성)가 통과한다. 계약 검사가 돌 최소한의 프로젝트 파일(매니페스트 등)이 "
+                    "없으면 이 작업이 만든다(전체 빌드·시험 골격은 F-03).", status="todo", build="none")
     task(id="F-02", title="공통 라이브러리 (로그·설정·헬스·오류 처리·처리시간 측정)", layer="L0", module="common", reqs=[],
          branch="int/common", base=main, deps=["F-01"], write_scope=["common/"],
          acceptance="구조화 로그, 설정 로더, 헬스 체크, 처리시간 측정, 종료 처리 공용 도우미를 제공하고 단위시험이 통과한다.",
-         status="todo")
+         status="todo", build="none")
     task(id="F-03", title="모듈 골격·빌드/시험 스크립트", layer="L0", module="common", reqs=[],
          branch="int/common", base=main, deps=["F-01", "F-02"],
          write_scope=[f"{m['key']}/" for m in mods] + ["scripts/dev/"],
@@ -328,7 +334,9 @@ def w0_tasks(ans, v):
           f"  #   branch: req/R-{m0['short'].upper()}-001\n  #   base: int/{m0['key']}\n  #   deps: [G-0]\n"
           f"  #   write_scope: [{m0['key']}/<기능>/]\n  #   acceptance: \"(측정 가능한 완료 판정)\"\n  #   perf: false\n  #   status: todo\n")
     return header + ("# W0 초안 — init이 만들었다. 프로젝트에 맞게 경로·acceptance를 고치고 W1 작업을 채운다.\n"
-                     "# 순서: 기획(F-00a) → 유사 오픈소스 조사·반영(F-00b) → 계약(F-01). 개발 착수 전에 F-00b의 사용자 결정 사항을 확정한다.\n") + body + w1
+                     "# 순서: 기획(F-00a) → 유사 오픈소스 조사·반영(F-00b) → 계약(F-01). 개발 착수 전에 F-00b의 사용자 결정 사항을 확정한다.\n"
+                     "# build: none = 프로젝트의 빌드·시험 골격(F-03)이 생기기 전 단계. 명세가 전체 빌드·시험 로그를 요구하지 않는다(F-03부터는 지운다).\n"
+                     "# F-01~F-03은 투입 전에 guarantees(만들 것의 닫힌 목록: 모듈·파일·개수)를 적는다. '모든 인터페이스' 한 줄이면 일부만 하고 끝날 수 있다.\n") + body + w1
 
 
 # ─────────────────────────── init ───────────────────────────
@@ -471,6 +479,339 @@ def run_orca(args, dry):
     return p.stdout
 
 
+HANDOFF_DIR = "orchestration/state/handoff"
+
+
+def handoff_memo(target, given=""):
+    """인계 메모의 저장소 기준 경로(없으면 ''). --memo가 먼저고, 없으면 handoff/manager*.md 가운데 가장 최근에 고친 것
+    (날짜를 붙인 이름 manager-20261214.md도 받는다 — 이름이 정확히 manager.md가 아니라고 거부해 왕복이 한 번 더 생긴 사례)."""
+    if given:
+        p = Path(given) if os.path.isabs(given) else target / given
+        if not p.is_file():
+            return ""
+        try:
+            return str(p.resolve().relative_to(target))
+        except ValueError:
+            return str(p.resolve())
+    cands = sorted((target / HANDOFF_DIR).glob("manager*.md"), key=lambda x: x.stat().st_mtime)
+    return str(cands[-1].relative_to(target)) if cands else ""
+
+
+def handover_block(mr, wr, memo_path):
+    """새 매니저 명세 맨 앞에 붙는 인수 절차. 본문(MANAGER.md)의 0장보다 먼저다."""
+    memo = (f"`{memo_path}`를 읽는다(앞 매니저가 남긴 것: 진행 중인 판단, 마스터에게 약속한 것, 다음 순서)."
+            if memo_path else "인계 메모는 없다(앞 세션이 쓰지 못하고 끝났다). `orchestration/state/issues.md` 끝 30줄과 최근 커밋으로 파악한다.")
+    return f"""# 인수 기동 (매니저 교체) — 아래 본문 0장보다 먼저다
+
+당신은 앞 매니저 세션의 일을 이어받는 **새 매니저**다. 앞 세션은 닫혔다. 본문 0장은 아래처럼 바꿔 한다.
+1. **작업 Run은 새로 만들지 않는다.** `orca orchestration run-use --id {wr}`. 거부되면 만들지 말고 마스터에 `--type question`으로 알린다(Run이 바뀌면 진행 중 워커의 보고가 갈 곳을 잃는다).
+2. {memo}
+3. `python3 orchestration/tools/status.py` 한 번으로 진행 중 워커·투입 가능·미처리 메일·사용자 결정 대기를 본다. `tasks.yaml`·`kit.yaml`을 통째로 읽지 않는다.
+4. 앞 세션이 받고 처리하지 못한 메일: `orca orchestration inbox --terminal run:{wr} --limit 20`. worker_done이 남아 있으면 `python3 orchestration/tools/advance.py`.
+5. 본문 0장의 3(Run 만들기)·5(kit.yaml 기록)·6(int/common)은 건너뛴다. 예약 점검은 `python3 orchestration/tools/quota_watch.py status`로 확인만 한다.
+6. **기동 보고:** `orca orchestration send --to run:{mr} --type question --subject '매니저 기동(교체)' --body '작업 Run {wr} 인수. 진행 중 <N> · 다음 할 일 <한 줄>'`. 마스터가 받고 당신의 dispatch를 해제한다.
+
+---
+
+"""
+
+
+def close_old_manager(orca, mr, dry):
+    """앞 매니저의 터미널을 닫는다(두 세션이 같은 작업 Run 메일을 나눠 받지 않게). 못 찾거나 이미 닫혔으면 알리고 넘어간다."""
+    old = orca.get("manager_dispatch")
+    if not old:
+        print("  앞 매니저 dispatch가 kit.yaml에 없다 → 터미널이 남아 있으면 손으로 닫는다")
+        return
+    if dry:
+        print(f"  (앞 매니저 {old}의 터미널을 찾아 닫는다: orchestration worker-list --run {mr} → terminal close)")
+        return
+    term = ""
+    try:
+        d = json.loads(run_orca(["orchestration", "worker-list", "--run", mr, "--limit", "100", "--json"], False) or "{}")
+        for w in (d.get("result") or {}).get("workers") or []:
+            if w.get("dispatchId") == old:
+                term = w.get("terminal") or ""
+    except (SystemExit, ValueError) as e:
+        print(f"  앞 매니저 터미널을 찾지 못했다({str(e)[:120]}) → 남아 있으면 손으로 닫는다")
+        return
+    if not term:
+        print(f"  앞 매니저 {old}의 터미널이 목록에 없다(이미 닫힘)")
+        return
+    try:
+        run_orca(["terminal", "close", "--terminal", term, "--json"], False)
+        print(f"  앞 매니저 터미널을 닫았다: {term}")
+    except SystemExit as e:
+        print(f"  앞 매니저 터미널 닫기 실패({str(e)[:120]}) → 이미 닫혔는지 `orca terminal list`로 확인한다")
+
+
+# ─────────────────────────── 대시보드 기동 ───────────────────────────
+
+def _port_busy(port):
+    import socket
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as so:
+        so.settimeout(0.5)
+        return so.connect_ex(("127.0.0.1", int(port))) == 0
+
+
+def _dash_title(cfg):
+    import html
+    return html.escape((cfg.get("dashboard") or {}).get("title") or f'{cfg["project"]["name"]} 개발 현황')
+
+
+def _dash_ok(url, cfg, timeout=3):
+    """그 주소가 이 프로젝트의 대시보드인가 → (맞음, 이유). 다른 서버가 같은 포트에서 답하는 것을 성공으로 보지 않는다."""
+    import urllib.request
+    import ssl
+    try:
+        ctx = ssl.create_default_context() if url.startswith("https") else None
+        with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "kit-dashboard-check"}), timeout=timeout, context=ctx) as r:
+            body = r.read(20000).decode("utf-8", "replace")
+            if r.status != 200:
+                return False, f"HTTP {r.status}"
+    except Exception as e:  # noqa: BLE001
+        return False, str(getattr(e, "reason", e))[:100] or type(e).__name__
+    if 'name="build-id"' in body and f"<title>{_dash_title(cfg)}</title>" in body:
+        return True, ""
+    return False, "다른 서버가 답했다(이 프로젝트의 대시보드 표식이 없다)"
+
+
+def _dash_wait(url, cfg, secs):
+    end, why = time.time() + secs, ""
+    while True:
+        ok, why = _dash_ok(url, cfg)
+        if ok or time.time() >= end:
+            return ok, why
+        time.sleep(0.5)
+
+
+def _serve_pid(pidfile):
+    """PID 파일의 서버가 살아 있고 serve.sh가 맞으면 pid. 아니면 0(패턴으로 찾아 끄지 않는다: 자기 셸과도 맞는다)."""
+    try:
+        pid = int(pidfile.read_text().split()[0])
+        cmd = Path(f"/proc/{pid}/cmdline").read_bytes().replace(b"\0", b" ").decode("utf-8", "replace")
+    except (OSError, ValueError, IndexError):
+        return 0
+    return pid if "dashboard/serve.sh" in cmd else 0
+
+
+def _stop_serve(pidfile, dry):
+    pid = _serve_pid(pidfile)
+    if not pid:
+        return False
+    print(f"  이전 서버를 내린다: pid {pid} (PID 파일 {pidfile})")
+    if dry:
+        return True
+    import signal
+    try:
+        os.killpg(pid, signal.SIGTERM) if os.getpgid(pid) == pid else os.kill(pid, signal.SIGTERM)
+    except OSError:
+        pass
+    for _ in range(30):
+        if not Path(f"/proc/{pid}").exists():
+            break
+        time.sleep(0.1)
+    return True
+
+
+def _set_dash_port(target, port, dry):
+    p = target / "orchestration/kit.yaml"
+    text = p.read_text(encoding="utf-8")
+    new, n = re.subn(r"(?m)^(dashboard:\s*(?:#.*)?\n(?:[ \t]+.*\n|\s*\n)*?[ \t]+port:\s*)\d+", rf"\g<1>{port}", text, count=1)
+    if not n:
+        raise SystemExit(f"kit.yaml dashboard.port를 찾지 못했다 → 손으로 {port}로 바꾼다")
+    print(f"  kit.yaml dashboard.port = {port} (매니저에게 커밋을 지시한다)")
+    if not dry:
+        p.write_text(new, encoding="utf-8")
+
+
+def _tool(name):
+    return shlex.split(os.environ.get(f"KIT_{name.upper()}") or name)
+
+
+def _run(cmd, **kw):
+    try:
+        return subprocess.run(cmd, capture_output=True, text=True, timeout=kw.pop("timeout", 30), **kw)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return subprocess.CompletedProcess(cmd, 127, "", str(e))
+
+
+def _tailnet(target, cfg, gdir, port, dry, stop=False):
+    """tailnet 안에서만 보이게 HTTPS 프록시를 둔다(tailscale serve). Funnel(인터넷 공개)은 쓰지 않고, 남이 쓰는 포트도 건드리지 않는다."""
+    ts = _tool("tailscale")
+    state = gdir / "orca-kit" / "dashboard.json"     # git 밖: 주소·포트를 저장소에 남기지 않는다
+    try:
+        st = json.loads(state.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        st = {}
+    back = f"http://127.0.0.1:{port}"
+
+    def status():
+        r = _run(ts + ["serve", "status", "--json"])
+        if r.returncode:
+            raise SystemExit(f"tailscale serve status 실패: {(r.stderr or r.stdout).strip()[:200]} — tailscale이 깔려 있고 로그인돼 있는지 확인한다")
+        try:
+            return json.loads(r.stdout or "{}") or {}
+        except ValueError:
+            return {}
+
+    def mine(d):
+        """이 대시보드로 가는 항목 → [(호스트:포트, HTTPS 포트, funnel 여부)]"""
+        out = []
+        for key, web in (d.get("Web") or {}).items():
+            if any((h or {}).get("Proxy", "").rstrip("/") == back for h in ((web or {}).get("Handlers") or {}).values()):
+                out.append((key, key.rsplit(":", 1)[-1], bool((d.get("AllowFunnel") or {}).get(key))))
+        return out
+
+    d = status()
+    cur = mine(d)
+    if stop:
+        for key, hp, _ in cur:
+            cmd = ts + ["serve", f"--https={hp}", "off"]
+            print("  $ " + " ".join(cmd))
+            if not dry:
+                _run(cmd)
+        if not cur:
+            print("  tailnet 공개: 없음")
+        return 0
+    if any(f for _, _, f in cur):
+        key = next(k for k, _, f in cur if f)
+        print(f"  오류: 이 대시보드가 Funnel(인터넷 공개)로 열려 있다 — {key.rsplit(':', 1)[-1]}번 포트. 먼저 내린다: "
+              f"tailscale funnel --https={key.rsplit(':', 1)[-1]} off", file=sys.stderr)
+        return 1
+    if cur:
+        key, hp, _ = cur[0]
+        print(f"  tailnet 공개: 이미 있다 (HTTPS {hp} → {back})")
+    else:
+        used = {str(k) for k in (d.get("TCP") or {})} | {k.rsplit(":", 1)[-1] for k in (d.get("Web") or {})} | {"443"}
+        hp = next((str(n) for n in range(8443, 8543) if str(n) not in used), None)
+        if not hp:
+            print("  오류: 8443~8542에 빈 HTTPS 포트가 없다 → tailscale serve status로 정리한다", file=sys.stderr)
+            return 1
+        cmd = ts + ["serve", "--bg", f"--https={hp}", back]
+        print("  $ " + " ".join(cmd) + f"   (쓰는 중인 포트 {', '.join(sorted(used, key=lambda x: int(x) if x.isdigit() else 0))}는 건드리지 않는다)")
+        if dry:
+            return 0
+        r = _run(cmd, timeout=60)
+        if r.returncode:
+            print(f"  오류: tailscale serve 실패: {(r.stderr or r.stdout).strip()[:300]}", file=sys.stderr)
+            return 1
+        got = [x for x in mine(status()) if x[1] == hp]
+        if not got or got[0][2]:
+            print("  오류: 설정한 뒤 다시 보니 항목이 없거나 Funnel로 표시된다 → tailscale serve status로 확인한다", file=sys.stderr)
+            return 1
+        key = got[0][0]
+    if dry:
+        return 0
+    st["tailnet_port"] = hp
+    state.parent.mkdir(parents=True, exist_ok=True)
+    state.write_text(json.dumps(st) + "\n", encoding="utf-8")
+    url = f"https://{key}/"
+    ok, why = _dash_wait(url, cfg, float(os.environ.get("KIT_DASH_TAILNET_WAIT", "15")))
+    print(f"  tailnet 주소: {url}  " + ("(응답 확인)" if ok else f"(응답 확인 못 함: {why} — 인증서 발급에 시간이 걸릴 수 있다. 같은 tailnet 기기에서 열어 확인한다)"))
+    print(f"  내리기: tailscale serve --https={hp} off   · 이 주소는 저장소 문서에 적지 않는다(사설망 주소도 내부 정보다)")
+    return 0
+
+
+def _persist(target, cfg, gdir, dry):
+    """systemd user 서비스로 상시 기동. 재부팅·로그아웃 뒤에도 뜬다."""
+    sysctl, logctl = _tool("systemctl"), _tool("loginctl")
+    slug = re.sub(r"[^a-z0-9_-]+", "-", str((cfg.get("project") or {}).get("slug") or target.name).lower()).strip("-") or "project"
+    unit = f"{slug}-dashboard.service"
+    tpl = target / "orchestration/tools/dashboard/systemd/orchestration-dashboard.service"
+    if not tpl.is_file():
+        raise SystemExit(f"{tpl}가 없다 → kit.py upgrade")
+    body = "".join(l for l in tpl.read_text(encoding="utf-8").splitlines(True) if not l.startswith("#   ") and not l.startswith("# systemd user"))
+    body = body.replace("@REPO@", str(target)).replace("@ORCA@", orca_cmd())
+    udir = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "systemd/user"
+    up = udir / unit
+    print(f"  유닛: {up}")
+    if dry:
+        print("  $ systemctl --user daemon-reload && systemctl --user enable --now " + unit)
+        return 0, unit
+    udir.mkdir(parents=True, exist_ok=True)
+    up.write_text(body, encoding="utf-8")
+    for args in (["--user", "daemon-reload"], ["--user", "enable", unit], ["--user", "restart", unit]):
+        r = _run(sysctl + args, timeout=60)
+        print("  $ systemctl " + " ".join(args))
+        if r.returncode:
+            print(f"  오류: {(r.stderr or r.stdout).strip()[:300]}", file=sys.stderr)
+            return 1, unit
+    user = os.environ.get("USER") or os.environ.get("LOGNAME") or ""
+    r = _run(logctl + ["show-user", user, "-p", "Linger"])
+    if "Linger=yes" in (r.stdout or ""):
+        print("  linger: 켜져 있다(로그아웃 뒤에도 유지)")
+    else:
+        r2 = _run(logctl + ["enable-linger", user])
+        print("  linger: " + ("켰다(로그아웃 뒤에도 유지)" if r2.returncode == 0
+                              else f"꺼져 있고 켜지 못했다 → 손으로: loginctl enable-linger {user or '$USER'} (안 켜면 로그아웃할 때 내려간다)"))
+    return 0, unit
+
+
+def bootstrap_dashboard(target, cfg, gdir, a):
+    """대시보드 기동: 빈 포트 고르기 → 띄우기(nohup 또는 systemd) → 이 프로젝트의 대시보드가 답하는지 확인 → (선택) tailnet 공개."""
+    dry = a.dry_run
+    port = int((cfg.get("dashboard") or {}).get("port") or 8765)
+    kdir = gdir / "orca-kit"
+    log, pidfile = kdir / "dashboard.log", kdir / "dashboard.pid"
+    url = f"http://127.0.0.1:{port}/"
+    sysctl = _tool("systemctl")
+    slug = re.sub(r"[^a-z0-9_-]+", "-", str((cfg.get("project") or {}).get("slug") or target.name).lower()).strip("-") or "project"
+    unit = f"{slug}-dashboard.service"
+    unit_on = _run(sysctl + ["--user", "is-active", unit]).stdout.strip() == "active"
+    if a.stop:
+        if a.tailnet:
+            _tailnet(target, cfg, gdir, port, dry, stop=True)
+        if unit_on:
+            print(f"  $ systemctl --user disable --now {unit}")
+            if not dry:
+                _run(sysctl + ["--user", "disable", "--now", unit], timeout=60)
+        if not _stop_serve(pidfile, dry) and not unit_on:
+            print("  떠 있는 서버가 없다(PID 파일 기준)")
+        return 0
+    mine = _serve_pid(pidfile)
+    ok, _ = _dash_ok(url, cfg) if not dry else (False, "")
+    if ok and not a.force and not a.persist:
+        print(f"  이미 떠 있다: {url}" + (f" (pid {mine})" if mine else " (다른 방식으로 기동됨: systemd 등)"))
+    else:
+        if unit_on and not a.persist:      # 유닛이 관리하는 서버를 PID로 끄면 systemd가 실패로 보고 다시 띄운다
+            print(f"  systemd 유닛 {unit}이 떠 있다 → --persist로 다시 띄우거나 --stop으로 내린다")
+            return 1
+        if mine and not unit_on:
+            _stop_serve(pidfile, dry)       # 답하지 않는 서버·다시 띄우기(--force)·systemd로 넘기기(--persist)
+        if not dry and not unit_on and _port_busy(port):
+            free = next((n for n in range(port + 1, port + 51) if not _port_busy(n)), None)
+            if not free:
+                print(f"  오류: 포트 {port}~{port + 50}이 모두 쓰이고 있다 → kit.yaml dashboard.port를 정한다", file=sys.stderr)
+                return 1
+            print(f"  포트 {port}은 다른 프로세스가 쓰고 있다(이 프로젝트의 대시보드가 아니다) → {free}로 옮긴다")
+            _set_dash_port(target, free, dry)
+            port, url = free, f"http://127.0.0.1:{free}/"
+        if a.persist:
+            rc, unit = _persist(target, cfg, gdir, dry)
+            if rc:
+                return rc
+        else:
+            cmd = f"setsid nohup {shlex.quote(str(target))}/orchestration/tools/dashboard/serve.sh --orca -p {port} > {shlex.quote(str(log))} 2>&1 &"
+            print(f"  $ {cmd}")
+            if not dry:
+                kdir.mkdir(parents=True, exist_ok=True)
+                subprocess.Popen(["bash", "-c", cmd], cwd=target, env={**os.environ, "ORCA_CLI_COMMAND": orca_cmd()})
+        if not dry:
+            ok, why = _dash_wait(url, cfg, float(os.environ.get("KIT_DASH_WAIT", "40")))
+            if not ok:
+                print(f"  오류: 대시보드가 답하지 않는다({why}) — {url}", file=sys.stderr)
+                tail = (_run(sysctl + ["--user", "status", unit, "--no-pager", "-n", "15"]).stdout if a.persist
+                        else (log.read_text(encoding="utf-8", errors="replace") if log.is_file() else ""))
+                for l in tail.strip().splitlines()[-12:]:
+                    print(f"    | {l}", file=sys.stderr)
+                return 1
+        print(f"  대시보드: {url}" + (f"  (systemd user {unit})" if a.persist else "") + ("" if dry else "  — 응답 확인"))
+        print("  내리기: kit.py bootstrap --target <경로> --step dashboard --stop" + ("" if a.persist else " · 재부팅 뒤에도 띄우려면 --persist"))
+    if a.tailnet:
+        return _tailnet(target, cfg, gdir, port, dry)
+    return 0
+
+
 def cmd_bootstrap(a):
     target = Path(a.target).resolve()
     cfg = yaml.safe_load((target / "orchestration/kit.yaml").read_text(encoding="utf-8"))
@@ -503,6 +844,17 @@ def cmd_bootstrap(a):
         if local.is_file():
             spec = spec.rstrip() + "\n\n## 프로젝트 덧붙임 (MANAGER.local.md)\n\n" + local.read_text(encoding="utf-8")
         spec = spec.replace("{{MASTER_RUN}}", mr or "<master_run_id>").replace("{{WORK_RUN}}", orca.get("work_run") or "")
+        if a.handover:
+            wr = orca.get("work_run")
+            if not wr:
+                raise SystemExit("인수할 작업 Run이 없다(kit.yaml orca.work_run이 비었다). 처음 띄우는 것이면 --handover 없이 한다")
+            memo = handoff_memo(target, a.memo)
+            if not memo and not a.force and not dry:
+                raise SystemExit(f"인계 메모가 없다({HANDOFF_DIR}/manager*.md" + (f", --memo {a.memo}" if a.memo else "") + "). "
+                                 "앞 매니저에게 먼저 쓰게 한다(MASTER.md '매니저 교체'). 다른 이름이면 --memo <경로>, "
+                                 "앞 세션이 죽어 쓸 수 없으면 --force (새 매니저가 status.py·tasks.yaml로 파악한다)")
+            print(f"  인계 메모: {memo or '없음(--force)'}")
+            spec = handover_block(mr or "<master_run_id>", wr, memo) + spec
         launch = gdir / "orca-kit" / "MANAGER.launch.md"     # git 밖(커밋되지 않음)
         print(f"  명세: {launch} (MANAGER.md{' + MANAGER.local.md' if local.is_file() else ''} + Run ID)")
         if not dry:
@@ -511,6 +863,12 @@ def cmd_bootstrap(a):
         # 기존 워크트리(path:)에는 --name·--display-name 같은 생성 플래그를 주면 Orca가 거부한다
         start = ["orchestration", "worker-start", "--spec-file", str(launch), "--task-title", "작업관리 매니저",
                  "--agent", orca.get("agent") or "claude", "--worktree", f"path:{target}", "--json"]
+        # 매니저의 모델을 고정한다: 안 주면 그 계정의 기본 모델로 뜨는데, 누가 세션에 /model을 보내면 그 기본값이 바뀐다(현장)
+        mm, me = str(orca.get("manager_model") or "").strip(), str(orca.get("manager_effort") or "").strip()
+        if mm:
+            start += ["--model", mm] + (["--effort", me] if me else [])
+        else:
+            print("  참고: 매니저를 모델 지정 없이 띄운다(그 계정의 기본 모델). 고정하려면 kit.yaml orca.manager_model · manager_effort")
         try:
             out = run_orca(start, dry)
         except SystemExit as e:
@@ -521,14 +879,23 @@ def cmd_bootstrap(a):
             run_orca(["repo", "add", "--path", str(target), "--json"], dry)
             out = run_orca(start, dry)
         did = (re.findall(r"ctx_[0-9a-f]{6,}", out) or ["<manager_dispatch>"])[0]
+        if a.handover:      # 새 매니저가 뜬 것을 확인한 뒤에 앞 터미널을 닫는다(띄우기가 실패하면 앞 세션이 남아 있어야 한다)
+            close_old_manager(orca, mr, dry)
         set_kit_yaml(target, "manager_dispatch", did, dry)
-        print("  → 턴을 끝내고 매니저의 '매니저 기동' 보고(마스터 Run 메일함)를 기다린 뒤 --step abandon --work-run <보고된 Run>.")
+        if a.handover:
+            print("  → 턴을 끝내고 새 매니저의 '매니저 기동(교체)' 질문(마스터 Run 메일함)을 기다린 뒤 --step abandon (작업 Run은 그대로라 --work-run을 주지 않는다).")
+        else:
+            print("  → 턴을 끝내고 매니저의 '매니저 기동' 질문(마스터 Run 메일함)을 기다린 뒤 --step abandon --work-run <보고된 Run>.")
     elif st == "abandon":
-        if not a.work_run and not dry:
+        wr = a.work_run or orca.get("work_run")     # 매니저 교체 뒤에는 작업 Run이 그대로다 → kit.yaml 값을 쓴다
+        if not wr and not dry:
             raise SystemExit("--work-run <매니저가 '매니저 기동'에 적은 작업 Run>이 필요하다. 기동 보고를 받기 전에는 abandon하지 않는다")
         did = a.dispatch or orca.get("manager_dispatch") or "<manager_dispatch>"
         run_orca(["orchestration", "worker-abandon", "--dispatch", did, "--json"], dry)
-        set_kit_yaml(target, "work_run", a.work_run or "<work_run>", dry)
+        if wr != orca.get("work_run") or dry:
+            set_kit_yaml(target, "work_run", wr or "<work_run>", dry)
+        else:
+            print(f"  kit.yaml orca.work_run 그대로: {wr}")
         print("  → 매니저는 이제 상시 세션이다. 보고·질문은 run:<마스터 Run>, 지시는 run:<작업 Run>. kit.yaml 커밋은 매니저에게 지시한다.")
     elif st == "hooks":
         cmd = [str(target / "orchestration/tools/install_hooks.sh")] + (["--dry-run"] if dry else []) + (["--force"] if a.force else [])
@@ -538,15 +905,9 @@ def cmd_bootstrap(a):
         if p.returncode:
             return p.returncode
     elif st == "dashboard":
-        port = str((cfg.get("dashboard") or {}).get("port") or 8765)
-        log = gdir / "orca-kit" / "dashboard.log"
-        cmd = f"setsid nohup {shlex.quote(str(target))}/orchestration/tools/dashboard/serve.sh --orca -p {port} > {shlex.quote(str(log))} 2>&1 &"
-        print(f"  $ {cmd}")
-        print("  상시 기동은 systemd user 서비스: orchestration/tools/dashboard/systemd/ (README)")
-        if not dry:
-            log.parent.mkdir(parents=True, exist_ok=True)
-            subprocess.Popen(["bash", "-c", cmd], cwd=target, env={**os.environ, "ORCA_CLI_COMMAND": orca_cmd()})
-        print(f"  대시보드: http://127.0.0.1:{port}/")
+        rc = bootstrap_dashboard(target, cfg, gdir, a)
+        if rc:
+            return rc
     if dry:
         print("\n(dry-run: Orca 명령을 실행하지 않았고 kit.yaml도 바꾸지 않았다)")
     return 0
@@ -760,6 +1121,11 @@ def main(argv=None):
     pb.add_argument("--dispatch", help="abandon 대상 dispatch (기본 kit.yaml orca.manager_dispatch)")
     pb.add_argument("--work-run", dest="work_run", help="매니저가 보고한 작업 Run ID (abandon 때 kit.yaml에 기록)")
     pb.add_argument("--force", action="store_true"), pb.add_argument("--dry-run", action="store_true")
+    pb.add_argument("--handover", action="store_true", help="manager: 매니저 교체(작업 Run은 그대로 인수, 앞 매니저 터미널을 닫고 인계 메모를 읽게 한다)")
+    pb.add_argument("--memo", help="manager --handover: 인계 메모 경로(기본 orchestration/state/handoff/manager*.md 가운데 가장 최근 것)")
+    pb.add_argument("--persist", action="store_true", help="dashboard: systemd user 서비스로 상시 기동(재부팅·로그아웃 뒤에도)")
+    pb.add_argument("--tailnet", action="store_true", help="dashboard: tailscale serve로 tailnet 안에서만 공개(빈 HTTPS 포트, Funnel 아님)")
+    pb.add_argument("--stop", action="store_true", help="dashboard: 띄운 서버를 내린다(PID 파일·systemd 유닛, --tailnet이면 공개도)")
     ps = sub.add_parser("status", help="현황 요약")
     ps.add_argument("--target", default="."), ps.add_argument("--limit", type=int, default=10)
     ps.add_argument("--no-orca", action="store_true"), ps.add_argument("--stall", action="store_true", help="정지 점검만")
@@ -774,6 +1140,10 @@ def main(argv=None):
     targets = pt.add_mutually_exclusive_group()
     targets.add_argument("--target", default=".")
     targets.add_argument("--repo", dest="target", help=argparse.SUPPRESS)
+    sub.add_parser("hosts", add_help=False, help="호스트 대장과 배치(list · place · dupes · card · probe). 나머지 인자는 tools/hosts.py로 넘긴다")
+    raw = list(argv) if argv is not None else sys.argv[1:]
+    if raw[:1] == ["hosts"]:   # 프로젝트 밖에서 도는 명령: 인자를 그대로 넘긴다
+        return subprocess.run([sys.executable, str(KIT_ROOT / "tools/hosts.py"), *raw[1:]]).returncode
     a, rest = ap.parse_known_args(argv)
     if a.cmd == "setup":
         return cmd_setup(a, rest)

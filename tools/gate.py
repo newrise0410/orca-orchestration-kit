@@ -393,7 +393,8 @@ def run_one(repo, cfg, tasks, tid, a):
         store.set_status(repo, cfg, tid, "merged")
         kitlib.log_event(repo, "gate", tid, result="pass", commit=commit, text=text)
         kitlib.log_event(repo, "status", tid, status="merged")
-        print(f"관문 통과({tid}): {text}")
+        rel = kitlib.release_merged_terminals(repo, cfg, tid)
+        print(f"관문 통과({tid}): {text}" + (f" · 끝난 워커 터미널 {rel}개 해제" if rel else ""))
         return 0
 
     def finish_already(commit):

@@ -179,6 +179,12 @@ def validate(text, cfg, archived=()):
         guarantees = kitlib.as_list(t.get("guarantees"))
         out_of_scope = kitlib.as_list(t.get("out_of_scope"))
         counterexamples = kitlib.as_list(t.get("counterexamples"))
+        # 구현이 있는 L0(계약·공통 라이브러리·골격): 문서 폴더 밖을 쓰는 작업. 완료 판정이 '모든 …' 한 줄이면 워커가 일부만 만들고 부분 완료로 끝냈다(현장)
+        docs_root = str(kitlib.cfg_get(cfg, "paths.docs", "docs") or "docs").strip("/") + "/"
+        l0_impl = (layer == "L0" and str(t.get("phase") or "").lower() != "plan"
+                   and any(not str(w).startswith(docs_root) for w in kitlib.as_list(t.get("write_scope"))))
+        if layer == "L0" and l0_impl and st in ("todo", "ready") and not kitlib.is_gate(t, cfg) and not guarantees:
+            warnings.append(f"{tid}: guarantees(만들 것의 닫힌 목록) 없음 — 구현이 있는 L0 작업도 투입 전에 산출물을 항목으로 적는다(모듈·파일·개수)")
         if layer in ("L1", "L2") and st in ("todo", "ready") and not kitlib.is_gate(t, cfg):
             if not guarantees:
                 warnings.append(f"{tid}: guarantees(보장하는 것) 없음 — 투입 전에 닫힌 목록으로 적고 out_of_scope도 적는다")
