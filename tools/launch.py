@@ -14,10 +14,10 @@
                         → 모델 자동 라우팅(orchestration/models.yaml) → kit.yaml orca.agent)
   --no-route           자동 라우팅을 끈다 · --explain  라우팅 근거와 다음 후보를 출력
   --worktree SEL       기본 new-top-level. 기존 워크트리(path:<경로>, id:<id>)를 재사용하면 생성 플래그를 넣지 않는다
-  --keep-open          끝난 뒤에도 워커를 연다 (L1 통합 작업은 항상)
+  --keep-open          끝난 뒤에도 워커를 연다 (flow.l1_launch: standing이면 L1 통합 작업은 항상)
 설정(orchestration/kit.yaml): orca.work_run, orca.repo, orca.agent, review.{agent,model,effort}
 환경변수: KIT_RUN, KIT_REPO, KIT_AGENT, KIT_WORKTREE, KIT_REVIEW_AGENT/MODEL/EFFORT
-투입 조건(--force로 끔): status todo/ready, hold 없음(hold는 보완 투입 --retry도 막는다), 게이트(G-*) 아님, 선행 작업 merged(L1은 L2 선행을 기다리지 않는다), 기준 브랜치가 있음.
+투입 조건(--force로 끔): status todo/ready, hold 없음(hold는 보완 투입 --retry도 막는다), 게이트(G-*) 아님, 선행 작업 merged(flow.l1_launch: standing이면 L1은 L2 선행을 기다리지 않는다), 기준 브랜치가 있음.
 worker-start가 실패하면 다시 실행하지 말고 출력의 failedStage를 본다(Orca 오케스트레이션 가이드 recovery-and-cleanup).
 """
 import argparse
@@ -77,6 +77,44 @@ def ensure_local_base(repo, cfg, b, dry):
     p = subprocess.run(cmd, capture_output=True, text=True)
     if p.returncode != 0:   # 만들지 못해도 투입은 해 본다(예전 동작). 실패하면 아래 worker-start 실패 처리로 간다
         print(f"  참고: 로컬 브랜치를 만들지 못했다: {(p.stderr or p.stdout).strip()[:200]}", file=sys.stderr)
+
+
+def catch_up_base(repo, cfg, b, dry):
+    """보완·이어받기의 기준인 작업 브랜치: 로컬이 원격보다 뒤처졌으면(워커는 `git push <원격> HEAD:<브랜치>`로 올리므로 로컬 브랜치는
+    옛 커밋에 머문다) 원격 커밋으로 당긴다. 그대로 두면 보완 워크트리가 옛 커밋에서 갈라져, 명세는 '이미 구현돼 있다'인데 구현이 없다(현장).
+    반환: (진행해도 되나, 알림 문구). 로컬과 원격이 갈라졌으면 멈춘다 — 어느 쪽이 검토받은 코드인지 도구가 정할 수 없다."""
+    rem = kitlib.git_remote(cfg)
+    if not rem or not b:
+        return True, ""
+    if not dry and not os.environ.get("KIT_NO_FETCH"):
+        subprocess.run(["git", "-C", str(repo), "fetch", "-q", rem, f"+refs/heads/{b}:refs/remotes/{rem}/{b}"], capture_output=True, text=True)
+    lref, rref = f"refs/heads/{b}", f"refs/remotes/{rem}/{b}"
+    if not ref_exists(repo, lref) or not ref_exists(repo, rref):
+        return True, ""
+    rev = lambda r: subprocess.run(["git", "-C", str(repo), "rev-parse", r], capture_output=True, text=True).stdout.strip()  # noqa: E731
+    anc = lambda a_, b_: subprocess.run(["git", "-C", str(repo), "merge-base", "--is-ancestor", a_, b_], capture_output=True).returncode == 0  # noqa: E731
+    lo, ro = rev(lref), rev(rref)
+    if lo == ro or anc(ro, lo):
+        return True, ""          # 같거나 로컬이 앞선다
+    if not anc(lo, ro):
+        return False, (f"로컬 {b}({lo[:9]})와 {rem}/{b}({ro[:9]})가 갈라졌다 — 어느 쪽에서 보완할지 정해 맞춘 뒤 다시 낸다"
+                       f"(예: git branch -f {b} {rem}/{b} — 그 브랜치가 체크아웃된 워크트리가 있으면 거기서 git merge --ff-only)")
+    n = subprocess.run(["git", "-C", str(repo), "rev-list", "--count", f"{lo}..{ro}"], capture_output=True, text=True).stdout.strip()
+    if dry:
+        return True, f"(dry-run) 로컬 {b}가 {rem}/{b}보다 {n}커밋 뒤처졌다 → 원격 커밋으로 당긴다"
+    wt = ""
+    for ln in subprocess.run(["git", "-C", str(repo), "worktree", "list", "--porcelain"], capture_output=True, text=True).stdout.splitlines():
+        if ln.startswith("worktree "):
+            cur = ln[9:]
+        elif ln == f"branch {lref}":
+            wt = cur
+    if wt:   # 체크아웃된 브랜치는 ref만 옮기면 그 워크트리가 어긋난다 → 그 자리에서 fast-forward
+        p = subprocess.run(["git", "-C", wt, "merge", "-q", "--ff-only", ro], capture_output=True, text=True)
+    else:
+        p = subprocess.run(["git", "-C", str(repo), "update-ref", lref, ro, lo], capture_output=True, text=True)
+    if p.returncode != 0:
+        return False, f"로컬 {b}를 {rem}/{b}로 당기지 못했다({(p.stderr or p.stdout).strip()[:160]}) — 손으로 맞춘 뒤 다시 낸다"
+    return True, f"로컬 {b}가 {rem}/{b}보다 {n}커밋 뒤처져 있어 당겼다({lo[:9]} → {ro[:9]})"
 
 
 def branch_hint(b, cfg):
@@ -285,9 +323,9 @@ def main(argv=None):
                 why.append(f"보류 중: {t['hold']}")
             if kitlib.is_gate(t, cfg):
                 why.append("게이트 작업은 매니저가 직접 한다")
-            od = kitlib.open_deps(t, tasks)
+            od = kitlib.open_deps(t, tasks, cfg)
             if od:
-                why.append("선행 미완료: " + ", ".join(f"{d}({tasks.get(d, {}).get('status', '없음')})" for d in od))
+                why.append("선행 미완료: " + ", ".join(d if d == kitlib.NO_REQ_DEP else f"{d}({tasks.get(d, {}).get('status', '없음')})" for d in od))
             if why:
                 print("  보류: " + " / ".join(why) + "  (무시하려면 --force)", file=sys.stderr)
                 rc = 1
@@ -326,6 +364,13 @@ def main(argv=None):
             continue
         if new_wt:
             ensure_local_base(repo, cfg, base, a.dry_run)
+        if mode in ("retry", "handoff") and new_wt and not a.force:
+            ok_, note_ = catch_up_base(repo, cfg, base, a.dry_run)
+            if note_:
+                print(f"  {'기준 브랜치' if ok_ else '보류'}: {note_}", file=sys.stderr if not ok_ else sys.stdout)
+            if not ok_:
+                rc = 1
+                continue
         rargs = [tid] + (["--review"] if mode == "review" else []) + (["--retry", a.retry] if a.retry else []) \
             + (["--handoff", a.handoff] if a.handoff else []) + (["--suffix", a.suffix] if a.suffix else [])
         buf = io.StringIO()
@@ -426,7 +471,8 @@ def main(argv=None):
             print("  참고: model 없이 effort는 쓸 수 없어 effort를 뺀다", file=sys.stderr)
             effort = None
         name = re.sub(r"[^a-z0-9._-]", "-", title.lower())
-        keep = a.keep_open or str(t.get("layer")) == "L1" and mode in ("new", "handoff")
+        # 미리 띄워 두는 통합 세션(flow.l1_launch: standing)만 열어 둔다. 기본(gate)에서는 모듈 게이트를 하고 보고하면 끝난다
+        keep = a.keep_open or (str(t.get("layer")) == "L1" and mode in ("new", "handoff") and kitlib.l1_standing(cfg))
         # ── Orca
         code, out = run([orca(), "orchestration", "task-create", "--run", run_id, "--spec-file", spec,
                          "--task-title", title, "--display-name", title, "--json"], a.dry_run)

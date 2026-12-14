@@ -114,6 +114,26 @@ def orca_worktrees(repo, cfg=None):
     return None, err
 
 
+def refs_of(repo, cfg, b):
+    """브랜치의 비교 참조들: 원격과 로컬 둘 다(있는 것만, 같은 커밋이면 하나). 보호 브랜치 push를 관문 때로 미루는 저장소에서는
+    로컬 메인이 원격보다 앞서 있다 — 원격만 보면 로컬 메인에 다 들어 있는 워크트리가 '기준에 없는 커밋 N개'로 남는다(현장)."""
+    rem = kitlib.git_remote(cfg)
+    out, seen = [], set()
+    for r in ([f"refs/remotes/{rem}/{b}"] if rem and b else []) + ([f"refs/heads/{b}"] if b else []):
+        rc, sha = git(repo, "rev-parse", "-q", "--verify", r)
+        if rc == 0 and sha and sha not in seen:
+            seen.add(sha)
+            out.append(r)
+    return out
+
+
+def merged_any(repo, head, refs):
+    """여러 기준 가운데 하나라도 들어 있으면 (True, 방식). 그대로 병합된 것(ancestor)을 먼저 찾는다."""
+    hows = [merged_into(repo, head, r)[1] for r in refs]
+    how = "ancestor" if "ancestor" in hows else ("content" if "content" in hows else "")
+    return bool(how), how
+
+
 def classify(repo, cfg, tasks, workers, wts, idle_min=60, now=None):
     """워크트리마다 (판정, 이유, 정보). workers: Orca 워커 기록 전부(끝난 것 포함, status.all_workers)."""
     now = now or time.time()
@@ -121,6 +141,7 @@ def classify(repo, cfg, tasks, workers, wts, idle_min=60, now=None):
     if not main_b or not ref(repo, cfg, main_b):   # 설정이 없거나 그 브랜치가 없으면 메인 워크트리의 현재 브랜치(예: master)
         main_b = git(repo, "symbolic-ref", "--short", "HEAD")[1] or main_b or "main"
     main_r = ref(repo, cfg, main_b)
+    main_rs = refs_of(repo, cfg, main_b) or ([main_r] if main_r else [])
     rows = routing.read_dispatch(repo, set(tasks))
     by_name, by_did = {}, {r["did"]: r for r in rows}
     for r in rows:   # launch.sh가 정한 워크트리 이름(dispatch.tsv 4번째 칸)
@@ -184,7 +205,7 @@ def classify(repo, cfg, tasks, workers, wts, idle_min=60, now=None):
         head = git(path, "rev-parse", "HEAD")[1]
         tid = info["kit_id"]
         if not tid:
-            ok, how = merged_into(repo, head, main_r)
+            ok, how = merged_any(repo, head, main_rs)
             out.append((CHECK, "어느 작업 것인지 모른다" + (f" — {'HEAD가' if how == 'ancestor' else '내용이'} {main_b}에 들어 있어 --orphans로 지울 수 있다" if ok else
                                                            f" — {main_b}에 없는 커밋이 있다"), dict(info, orphan_ok=ok, content=how == "content")))
             continue
@@ -193,7 +214,7 @@ def classify(repo, cfg, tasks, workers, wts, idle_min=60, now=None):
         if info["mode"] == "review":
             rid = info["branch"].replace("req/", "", 1) if "-RV" in info["branch"] else f"{tid}-RV"
             ev = str(Path(ev_pat.replace("{id}", rid)).parent)
-            in_main = bool(main_r) and git(repo, "cat-file", "-e", f"{main_r}:{ev}")[0] == 0
+            in_main = any(git(repo, "cat-file", "-e", f"{r}:{ev}")[0] == 0 for r in main_rs)
             if in_main or st == "merged":
                 out.append((SAFE, "검토 보고서가 " + (f"{main_b}에 들어왔다" if in_main else "끝났다(대상 작업 merged)"), info))
             else:
@@ -203,7 +224,8 @@ def classify(repo, cfg, tasks, workers, wts, idle_min=60, now=None):
             out.append((KEEP, f"작업 {tid}가 아직 {st}", info))
             continue
         # 구현은 기준(int/<모듈>)이나 메인에, 통합(L1, 자기 브랜치가 int/*)은 메인에 들어 있어야 한다
-        bases = [r for r in ([main_r] if str(t.get("layer")) == "L1" else [ref(repo, cfg, str(t.get("base") or "")), main_r]) if r]
+        # 원격과 로컬을 둘 다 본다: push를 미루는 저장소에서는 로컬 쪽에만 들어 있다
+        bases = list(main_rs) if str(t.get("layer")) == "L1" else refs_of(repo, cfg, str(t.get("base") or "")) + list(main_rs)
         hows = [merged_into(repo, head, r)[1] for r in bases]
         if "ancestor" in hows:
             out.append((SAFE, f"작업 {tid} merged · HEAD가 기준에 들어 있다", info))

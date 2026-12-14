@@ -11,7 +11,7 @@ AI 에이전트 다중 세션으로 소프트웨어를 개발하는 **오케스�
 - 단일 HTML 대시보드(오프라인, 작업 보드), 실행 격리 모듈(선택), 검토 단계 모듈(선택), 10작업 대칭 A/B 실증 스위트(`benchmarks/ab_prove/`)
 - 배포: Claude Code 플러그인 마켓플레이스(자동 업데이트) 또는 심볼릭 링크
 
-버전: **v0.25.0** (2026-12-14) · 라이선스: [Apache-2.0](LICENSE) · 회귀 시험: `tests/smoke.sh` (488건 · macOS에서는 Linux /proc 전용 4건이 빠진다) · 이식성 점검: `tests/compat.py`
+버전: **v0.26.0** (2026-12-14) · 라이선스: [Apache-2.0](LICENSE) · 회귀 시험: `tests/smoke.sh` (527건 · macOS에서는 Linux /proc 전용 4건이 빠진다) · 이식성 점검: `tests/compat.py`
 
 ---
 
@@ -30,7 +30,7 @@ AI 에이전트 다중 세션으로 소프트웨어를 개발하는 **오케스�
    │   ├─ 자율 루프 (drive.py): 정해진 전이(advance)·투입(launch)·관문(gate)·고아 재조정·
    │   │  주기 감시를 토큰 0으로 실행. 비정형 예외만 단발 판단 세션(judge-spec.md)에 위임 → requests.jsonl
    │   └─ 상시 매니저 (MANAGER.md): worker-abandon 후 메일함 운영. 직접 판단·투입·병합
-   ├─ L1 모듈 통합 세션 ×모듈 수 ─ 상시. req 머지·모듈 스모크·머지 거부 권한 (또는 gate.py 자동 관문)
+   ├─ L1 모듈 통합 세션 ×모듈 수 ─ 모듈 게이트 때 뜬다(req 병합은 gate.py 자동 관문). 모듈 스모크·머지 거부 권한 (상시 운영: flow.l1_launch: standing)
    └─ L2 요구사항 세션 ×N ──────── 요구사항 1개 = 작업 1개 = 세션 1개 = 브랜치 1개 = 워크트리 1개
 ```
 
@@ -46,7 +46,7 @@ AI 에이전트 다중 세션으로 소프트웨어를 개발하는 **오케스�
 ### 1.3 웨이브
 ```
  W0 기획·계약·공통 기반 ► G-0 기반 머지 ─► W1 요구사항(병렬) ─► W2 모듈 통합 ─► W3 체계 통합
- F-00a 기획             int/common → main  req/<ID> ×N          I-<모듈>(상시,       S-01 종단
+ F-00a 기획             int/common → main  req/<ID> ×N          I-<모듈>(모듈 게이트, S-01 종단
  F-00b 유사 오픈소스     int/<모듈> 생성     deps 풀린 것부터     req마다 점진 머지)    S-02 확장·검증
        조사·반영
  F-01 계약/인터페이스
@@ -266,6 +266,7 @@ docs/                            VERIFY.md  DESIGN-NOTES.md  LESSONS.md  UPGRADE
 
 | 버전 | 일자 | 내용 |
 |---|---|---|
+| v0.26.0 | 2026-12-14 | **매니저 수명·정지 점검 오탐·보완/검토 기계 결함: 4차 실사용 프로젝트 피드백 16건(KF-19 ~ 35).** 매니저의 한 바퀴: `advance.py --tick`이 전이 → 투입 가능한 작업 투입(`flow.tick.max_running`) → 상태 커밋(상태·명세 경로만) → 정지 점검을 한 번의 호출로. 교체: `handoff.py --note … --commit --send`(보류·결정 대기·최근 판단은 도구가 채운다) + `bootstrap --step swap`(띄우기·앞 터미널 닫기·기동 보고 확인·해제·답장을 한 번에). '매니저 문맥 큼'이 마스터 세션을 재던 것: 세션의 첫 글로 매니저·마스터·판단·워커를 가린다(`orca.manager_dispatch` 일치가 우선, `usage.py --roles`·`--role`·`--session`). '범위 결정 필요'는 결정 뒤 보완이 나가면 내린다(현황 '결정 반영됨'). L1 통합 세션은 모듈의 req가 모두 merged일 때 뜬다(`flow.l1_launch: gate` 기본, 예전 방식은 `standing`) · 대기 중인 상시 통합 세션은 구독 동시 상한에 세지 않는다 · 새 프로젝트는 `flow.auto_gate: true`. 보호 브랜치 push: 설치 질문 `--gate-push ask|auto`(`project.gate_push`), push 승인 대기가 다음 웨이브를 막지 않는다(`MASTER.md` 2.4 사전 승인). 기계 결함: `advance.py --dry-run`이 같은 계열 2회째에도 보완 투입을 보이던 것 · 계열 이름을 가운뎃점에서 자르던 것 · 멈춘 투입을 회차로 세던 것 · 보완의 로컬 기준 브랜치가 원격보다 뒤처져 옛 커밋에서 시작하던 것(`launch.py`가 당긴다) · 검토 2회차 명세에 `<ID>.review.extra.md`가 안 붙던 것(앞 회차 보고서 위치·보완 커밋 범위도 넣는다) · 검토 범위 확인이 원격 이름 기준이라 push를 미루는 저장소에서 매번 멈추던 것(갈라진 자리 기준) · `worktree_sweep.py`·`cleanup_worker.sh`가 로컬 메인에만 있는 커밋을 '기준에 없음'으로 보던 것. 명세: 막는 보장은 허용 목록(구현 명세·점검표 기본 항목·검토 권고) · 검토 반례 파일은 `repro_*` · '모든 유한 값' 경고. 쿨다운 줄에 이유·줄어든 슬롯. `kitfeedback.py`(피드백 번호를 잠금 아래에서 매긴다). 교훈 L-41 ~ L-46, 시험 527건 |
 | v0.25.0 | 2026-12-14 | **운영 효율(왕복·수동 단계·오탐·문맥): 4차 실사용 프로젝트 피드백 18건.** 매니저 교체: `bootstrap --step manager --handover [--memo]`(작업 Run 인수 · 인계 메모 · 새 매니저가 뜬 뒤 앞 터미널 닫기), `--step abandon`은 `--work-run` 없이. 대시보드: `--step dashboard`가 포트 충돌을 피하고 응답까지 확인(`--persist` systemd 사용자 유닛 · `--tailnet` · `--stop`), `serve.sh`는 PID 파일·종료 시 자식 정리. 정지 점검: 워커 보고 직후의 틈을 '전이 중'으로(여유 `status.transition_grace_min`, 넘기면 '전이 누락'). 정리: 워커 브랜치가 상위에 들어 있는지를 내용으로 판정(원격 푸시 불필요, 해시가 달라도 됨) · merged가 되면 끝난 워커 터미널 해제. 문맥: `digest.py`(보고서 요약·절 전달) · `kitcfg.py --brief` · `usage.py --growth` · 매니저 명세의 통째 읽기 제거. 명세: 계약 수정 금지에 쓰기 범위 예외 · 골격 전 작업 `build: none` · 여유가 있으면 부분으로 끝내지 않기 · 구현이 있는 L0의 `guarantees` 경고 · 부분 완료 판단 줄에 워커 문맥. 그 밖: 매니저 기동·인계 보고를 `question`으로 · `project.restricted_allow` · F-00b가 이미 정한 결정을 거르고 '상호 의존'을 조합별로 풀기 · 호스트 대장의 역할(`role=`)·ssh 전용 호스트·`hosts probe`. 벤치 점수 갱신(Terminal-Bench 4.1에 GPT-6.3 Astra 68.2% 추가, 12-14 받음). v0.23.1(macOS·Python 3.9 하한)과 합침. 시험 488건. |
 | v0.24.0 | 2026-12-12 | **현장 피드백 반영(3차 실사용 프로젝트, 3주 운영).** 결함: `launch.py`가 원격에만 있는 기준 브랜치를 그대로 넘겨 워커 기동이 실패하던 것(투입 전에 로컬 브랜치를 만든다) · `worktree_sweep.py`·`status.py`가 심볼릭 링크로 등록된 저장소에서 `repo_not_found`(`orca.repo` → 경로 → Orca 등록 목록의 실경로 대조) · `pre-push`가 키트 이전 커밋의 워크트리에서 push를 막던 것(메인 체크아웃의 설정으로 검사) · `evidence_lint.py`가 `id@1.1.3`·`mAP@0.5`를 이메일로 잡던 것 · `cleanup_worker.sh`가 호출한 루프의 표준 입력을 먹던 것 · `status.py`의 미처리 메일이 항상 0이던 것(Orca의 `inbox --full` 목록에는 처리 표시·`createdAt`이 없다 — 기본 목록에서 채우고 `created_at`도 읽는다). 점검: 현황 맨 위 '사용자 결정 대기'(`state/decisions_pending.md`), 정지 점검에 '상태 미갱신'(뒤 작업이 모두 merged인데 review·blocked·running)·'인터프리터 불일치'(워크트리 가상 환경의 인터프리터가 서로 다름, `kit.yaml env.python`)·'마스터 메일 미처리'(`status.mail_stale_hours`). 부하: `run_logged.sh`가 실행 중 최대 load를 남기고 `slot.sh --max-load N`이 시작을 미룬다, 통합 브랜치 병합의 부하 탓 헛실패 인정 기준(`merge-gate.md` 9 · `state/load_sensitive_tests.md`). 절차: 잠정 중단·재개(`procedures/pause.md`), 계정 전환·`/model`이 장비·계정 전체에 번지는 것(`MASTER.md` 2.2 · 한도 문구), 질문 창으로 마스터를 세워 두지 않기, 인터프리터·전역 도구 설치 금지(AGENTS.md). `launch.py`는 모델 없이 띄우면 알리고 `kit.yaml orca.model`을 쓴다(매니저 기동은 `orca.manager_model`). `advance.py`는 지난 실행 뒤에 온 보고를 하루가 넘었어도 처리한다. 교훈 L-26 ~ L-34. 시험판: `kit.py hosts`(호스트 대장·배치 제안, 읽기 전용). 한도 단계별 검토 모델 낮추기 자동화는 다음 후보(DESIGN-NOTES 17.3) |
 | v0.23.1 | 2026-12-05 | **macOS 현장 결함 넷(v0.3.0 → v0.20.1 적용에서 drive.py가 돌지 못함).** (1) bash 3.2 + UTF-8 로캘에서 중괄호 없는 `$pid에`·`$n개`의 한글 첫 바이트가 변수 이름으로 읽혀 `set -u`로 죽던 것 — `run_logged.sh`가 시간 제한 때 명령을 죽이기 전에 rc 1로 끝나 명령이 계속 돌았다. `slot.sh`·`sync_main.sh`·`cleanup_worker.sh`까지 `${이름}`으로. (2) `drive.py`의 f-string 식 안 역슬래시가 Python 3.12 전에서 SyntaxError. 최소 판을 **Python 3.9**(macOS 기본)로 정했다(`kitlib.MIN_PYTHON`). (3) `worktree_sweep.py`·launch 한 시간 정리가 연결된 워크트리에서 `--repo path:<그 워크트리>`로 물어 repo_not_found — kit.yaml `orca.repo`, 없으면 메인 체크아웃 경로로 묻는다(상태는 도는 워크트리에). (4) drive 첫 실행이 시작점 0으로 지난 메일 전부를 판단 안건으로 올리던 것 — 첫 바퀴 시각을 시작점으로 잡고 `--dry-run`이 건너뛴 수를 보인다(`--replay`로 되살림, advance에는 `--since`). 원인을 찾다 드러난 것: Orca `inbox --full`의 `created_at`(ISO)·`read`를 읽지 못해 메일 나이 검사가 늘 꺼져 있었다(`kitlib.msg_epoch`·`msg_handled`). flock이 없으면 정지 점검에 '슬롯 제한 꺼짐'(`brew install flock`). 새 `tests/compat.py`(셸 `$이름`+비ASCII·bash 4 기능·`bash -n`·3.9 컴파일·3.9 긴 줄). `tests/smoke.sh`가 macOS에서도 돈다(GNU 전용 `cp --parents`·`sed -i`·`date -d`·`${x^^}`·`wc` 공백). v0.22.0·v0.23.0 위에 합치며 그쪽 새 시험의 GNU 전용 `sed -i`·`wc` 공백·bash 3.2가 못 읽는 `$( )` 안 heredoc의 백틱도 고치고 compat이 GNU 전용 옵션을 찾게 했다. 회귀 시험 373건(macOS에서는 Linux /proc 전용 4건을 빼고 369건) |

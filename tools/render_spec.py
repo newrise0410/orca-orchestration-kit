@@ -29,6 +29,7 @@
 """
 import argparse
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -44,7 +45,7 @@ def fill(text, vals):
 
 
 def ready_ids(tasks, cfg=None):
-    """투입 가능한 작업 ID(보관 작업 제외, 게이트 제외). L1은 L2 선행을 기다리지 않는다."""
+    """투입 가능한 작업 ID(보관 작업 제외, 게이트 제외). L1은 flow.l1_launch에 따른다(기본 gate: 선행이 모두 merged일 때)."""
     cfg = cfg or {}
     return [str(t["id"]) for t in tasks.values() if not t.get("_archived") and kitlib.is_ready(t, tasks, cfg)]
 
@@ -149,10 +150,22 @@ def render(t, tasks, cfg, runtime, tpl_dir, warn, template=None):
     return text
 
 
-def review_task(t, cfg, suffix=""):
-    """작업 t의 구현(작업 브랜치)을 검토하는 가상 작업. 보고서 브랜치는 메인 기준, 쓰기 범위는 검토 증적 폴더뿐."""
+def rev_of(repo, ref):
+    """참조의 커밋 해시(없으면 '')."""
+    if not repo or not ref:
+        return ""
+    p = subprocess.run(["git", "-C", str(repo), "rev-parse", "-q", "--verify", f"{ref}^{{commit}}"], capture_output=True, text=True)
+    return p.stdout.strip() if p.returncode == 0 else ""
+
+
+def review_task(t, cfg, suffix="", repo=None):
+    """작업 t의 구현(작업 브랜치)을 검토하는 가상 작업. 보고서 브랜치는 메인 기준, 쓰기 범위는 검토 증적 폴더뿐.
+    범위 확인은 워크트리가 갈라진 자리(로컬 메인과의 공통 조상)를 기준으로 한다: 확인을 원격 이름(origin/main)으로 하면, 보호 브랜치 push를
+    미루는 저장소에서는 로컬에만 있는 커밋이 전부 '범위 밖 변경'으로 잡혀 검토 워커가 멈춘다(현장: 검토마다 질문 1회). scope_base는 로컬 메인이
+    없는 곳(다른 장비의 워크트리)에서 쓸 대신 이름이다. 커밋 해시는 명세에 넣지 않는다 — 다시 만들 때마다 추적 파일이 바뀌어 작업 트리가 더러워진다."""
     rid = f"{t['id']}-RV" + (f"-{suffix}" if suffix else "")
     main = kitlib.cfg_get(cfg, "project.main_branch", "main")
+    rem0 = kitlib.git_remote(cfg)
     ev_pat = str(kitlib.cfg_get(cfg, "paths.evidence", "docs/06_evidence/{id}/report.md"))
     ev_dir = str(Path(ev_pat.replace("{id}", rid)).parent) + "/"
     rem = kitlib.git_remote(cfg)
@@ -167,7 +180,44 @@ def review_task(t, cfg, suffix=""):
                       + (" 대상은 프로젝트의 빌드·시험 골격이 생기기 전 단계다(build: none): 전체 빌드·시험 로그가 없는 것은 지적하지 않고, "
                          "산출물을 검증한 명령의 로그가 있는지만 본다." if no_build(t) else ""),
         "env": t.get("env") or [],
+        "scope_base": (f"{rem0}/" if rem0 else "") + str(main),
     }
+
+
+def prior_review_section(t, cfg, repo, suffix, rows=None):
+    """2회차부터: 앞 회차 보고서가 어디 있는지, 그 뒤에 들어온 보완 커밋 범위가 무엇인지 적는다(검토자가 찾느라 묻지 않게)."""
+    if not suffix:
+        return ""
+    tid = str(t["id"])
+    ev_pat = str(kitlib.cfg_get(cfg, "paths.evidence", "docs/06_evidence/{id}/report.md"))
+    specs = repo / kitlib.cfg_get(cfg, "paths.specs", "orchestration/specs")
+    prev = sorted((p.stem for p in specs.glob(f"{tid}.review*.md") if not p.name.endswith(".extra.md")
+                   and p.stem != f"{tid}.review-{suffix}"), key=lambda s_: (len(s_), s_))
+    if not prev:
+        return ""
+    rem = kitlib.git_remote(cfg)
+    lines = []
+    for st in prev:
+        rid = f"{tid}-RV" + st[len(f"{tid}.review"):]
+        ev = ev_pat.replace("{id}", rid)
+        ref = next((r for r in ([f"{rem}/req/{rid}"] if rem else []) + [f"req/{rid}"] if rev_of(repo, r)), "")
+        where = f"`git show {ref}:{ev}`" if ref else f"`{ev}`(브랜치 `req/{rid}`)"
+        lines.append(f"- {rid}: {where}" + (f" · 그때 정리한 지적: `orchestration/state/advance/{rid}.report.md`"
+                                            if (repo / "orchestration/state/advance" / f"{rid}.report.md").is_file() else ""))
+    br = str(t.get("branch") or "")
+    tip = next((r for r in ([f"{rem}/{br}"] if rem else []) + [br] if rev_of(repo, r)), "")
+    last_rid = f"{tid}-RV" + prev[-1][len(f"{tid}.review"):]
+    seen = ""
+    for r in ([f"{rem}/req/{last_rid}"] if rem else []) + [f"req/{last_rid}"]:   # 앞 보고서 맨 위의 '대상 커밋 해시'
+        p = subprocess.run(["git", "-C", str(repo), "show", f"{r}:{ev_pat.replace('{id}', last_rid)}"], capture_output=True, text=True)
+        m = re.search(r"\b[0-9a-f]{7,40}\b", "\n".join(p.stdout.splitlines()[:15])) if p.returncode == 0 else None
+        if m and rev_of(repo, m.group(0)):
+            seen = m.group(0)
+            break
+    rng = (f"- 앞 회차가 본 커밋 `{seen[:12]}` 뒤의 보완: `git log --oneline {seen[:12]}..{tip}` · `git diff {seen[:12]}..{tip}`" if seen and tip
+           else "- 앞 회차가 본 커밋은 그 보고서 맨 위에 있다. 그 뒤의 커밋(`git log <그 해시>..<대상>`)이 이번에 볼 보완이다")
+    return ("## 앞 회차 (이번은 좁은 확인이다)\n지난 지적의 해소 여부부터 판정하고(해소 판정 표), 보완이 건드린 범위에서 새로 생긴 결함만 더 본다. "
+            "처음부터 다시 검토하지 않는다.\n" + "\n".join(lines) + "\n" + rng + "\n")
 
 
 def retry_section(t, notes_text, cfg):
@@ -194,7 +244,9 @@ def promise_section(t, review=False):
     else:
         body = ("이 작업이 지키는 약속은 아래 '보장하는 것'이 전부다. 항목마다 그것을 확인하는 시험을 두고, "
                 "판정·차단·가림·폴트 항목은 **정상 입력에서 오탐하지 않는 반례 시험**을 함께 둔 뒤 `worker_done`에 '항목 → 시험 이름'을 적는다. "
-                "'범위 밖'은 하지 않는다(필요해 보이면 `ask`).\n")
+                "'범위 밖'은 하지 않는다(필요해 보이면 `ask`). "
+                "**입력을 막거나 가리는 보장(차단·격리·검증·필터)은 허용 목록으로 구현한다:** 받아들일 경로·구문·타입을 정해 두고 모르는 것은 기본으로 거부한다. "
+                "막을 것을 나열하는 금지 목록은 검토가 우회 입력을 찾을 때마다 다시 막힌다.\n")
     return ("## 보장하는 것 / 범위 밖 (닫힌 목록)\n"
             + body
             + ("\n### 보장하는 것\n" + "\n".join(f"- {x}" for x in g) + "\n" if g else "")
@@ -292,9 +344,12 @@ def main(argv=None):
             return 1
         t = tasks[i]
         if a.review:
-            rt = review_task(t, cfg, a.suffix)
+            rt = review_task(t, cfg, a.suffix, repo)
             text = render(rt, tasks, cfg, runtime, tpl_dir, warn, template="review-spec.md")
             stem = f"{i}.review" + (f"-{a.suffix}" if a.suffix else "")
+            prior = prior_review_section(t, cfg, repo, a.suffix)
+            if prior:
+                text = insert_before_end(text, prior)
             if a.handoff:
                 text = insert_before_end(text, handoff_section(t, Path(a.handoff).read_text(encoding="utf-8"), cfg, review=True))
         else:
@@ -309,8 +364,10 @@ def main(argv=None):
         for block in (promise_section(t, review=a.review), checklist_section(checklist_items(repo, cfg), review=a.review)):
             if block:
                 text = insert_before_end(text, block)
-        # 인계 사항: 원 작업의 <ID>.extra.md(검토 명세 제외) + 이 명세 전용 <stem>.extra.md
-        extras = ([] if a.review else [f"{i}.extra.md"]) + ([f"{stem}.extra.md"] if stem != i else [])
+        # 인계 사항: 원 작업의 <ID>.extra.md(검토 명세 제외) + 이 명세 전용 <stem>.extra.md.
+        # 검토 2회차부터는 <ID>.review.extra.md(검토 공통 인계)를 먼저 붙인다 — 회차 전용 파일만 찾아 매니저가 정한 사항이 말없이 빠졌다(현장)
+        extras = ([f"{i}.review.extra.md"] if a.review and a.suffix else []) + ([] if a.review else [f"{i}.extra.md"]) \
+            + ([f"{stem}.extra.md"] if stem != i else [])
         for name in extras:
             extra = out_dir / name
             if not a.no_extra and extra.is_file():

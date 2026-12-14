@@ -126,6 +126,8 @@ def build_vars(ans, today):
     rem = "" if rem in (None, False) else str(rem).strip()
     prot = ans.get("protected") or ""
     prot = [x.strip() for x in (prot.split(",") if isinstance(prot, str) else prot) if str(x).strip()]
+    gate_push = str(ans.get("gate_push") or "ask").strip().lower()
+    gate_push = gate_push if gate_push in ("auto", "ask") else "ask"
     agents = ans.get("agents") or ""
     agents = [x.strip() for x in (agents.split(",") if isinstance(agents, str) else agents) if str(x).strip()]
     if not agents:   # 설치된 구독 CLI로 정한다 (Orca 에이전트 ID → 실행 파일)
@@ -159,7 +161,15 @@ def build_vars(ans, today):
         "PUSH_INT_COMMON": f" && git push {rem} int/common" if rem else "",
         "PUSH_RULE": (f"커밋한 뒤 자기 브랜치를 `git push {rem} HEAD:<브랜치>`로 올린다(Orca가 만든 로컬 브랜치 이름과 달라도 원격 이름은 규칙대로)."
                       if rem else "**원격에 push하지 않는다**(이 저장소는 로컬 전용 운영이다). 커밋한 뒤 `git push . HEAD:<브랜치>`로 로컬 브랜치만 갱신한다. 워크트리끼리 같은 저장소를 공유한다."),
-        "PUSH_POLICY": ((f"브랜치는 `{rem}`에 올린다." + (f" 보호 브랜치({', '.join(prot)})로의 push는 마스터(사용자) 승인 뒤에만 한다(pre-push 훅이 `KIT_PUSH_OK=1` 없이 막는다)." if prot else ""))
+        "GATE_PUSH": gate_push,
+        "PUSH_POLICY": ((f"브랜치는 `{rem}`에 올린다."
+                         + ((f" 보호 브랜치({', '.join(prot)})로의 push는 **미리 승인돼 있다**(`project.gate_push: auto`): 머지 관문을 통과하고(전체 시험 실패 0) "
+                             f"배포 제한 파일이 0건이면 `KIT_PUSH_OK=1 git push …`로 올리고 마스터에 보고만 한다. 관문을 거치지 않은 push는 하지 않는다."
+                             if gate_push == "auto" else
+                             f" 보호 브랜치({', '.join(prot)})로의 push는 마스터(사용자) 승인 뒤에만 한다(pre-push 훅이 `KIT_PUSH_OK=1` 없이 막는다). "
+                             f"**승인을 기다리는 동안 다음 웨이브를 세워 두지 않는다:** 관문은 로컬 병합과 시험 통과로 닫고(게이트 작업 merged), "
+                             f"통합 브랜치(`int/*`)는 보호 대상이 아니므로 로컬 `{ans['main_branch']}`에서 만들어 올린 뒤 투입한다. push 승인은 "
+                             f"`decisions_pending.md`에 남기고 답이 오면 올린다(현장: 승인 대기로 4시간 넘게 진행 중 워커가 0이었다).") if prot else ""))
                         if rem else "로컬 전용 운영이다(`project.git_remote: \"\"`). 원격 push는 하지 않는다. 배포·공개는 사용자 결정으로 따로 한다(pre-push 훅이 막는다)."),
         "RESTRICTED_EXCLUDES": " ".join(shlex.quote(x if "/" in x or x.startswith("*") else f"/{x}") for x in restricted),
         "PROJECT_SUMMARY": ans.get("summary") or f"{ans['name']}을(를) 개발하는 저장소다. 모듈: "
@@ -313,7 +323,9 @@ def w0_tasks(ans, v):
          branch="int/common", base=main, deps=["F-01", "F-02"],
          write_scope=[f"{m['key']}/" for m in mods] + ["scripts/dev/"],
          acceptance="W1 작업이 쓸 골격(빈 진입점, 설정 파일, 기동 스크립트)을 미리 만들어 두 작업이 같은 파일을 새로 만들지 않게 한다. "
-                    "골격은 F-02 공용 도우미를 쓴다. 전체 빌드·시험 스크립트가 통과한다.", status="todo")
+                    "골격은 F-02 공용 도우미를 쓴다. 전체 빌드·시험 스크립트가 통과한다. "
+                    "전체 시험은 증적 폴더(docs/)를 수집하지 않게 설정한다(예: pytest norecursedirs·testpaths) — "
+                    "검토 보고서와 함께 들어오는 반례 재현 코드가 전체 시험에 섞이지 않게.", status="todo")
     task(id="G-0", title=f"기반 머지 → int/<모듈> 생성", layer="L0", module="common", reqs=[],
          branch=main, base=main, deps=["F-01", "F-02", "F-03"], write_scope=[],
          acceptance=f"int/common → {main} 머지, {main}에서 " + "·".join(f"int/{m['key']}" for m in mods)
@@ -346,7 +358,7 @@ def load_answers(a):
     if a.answers:
         ans.update(yaml.safe_load(Path(a.answers).read_text(encoding="utf-8")) or {})
     for k in ("name", "slug", "review_preset", "remote", "profile", "build_cmd", "test_cmd", "test_slots", "image",
-              "restricted", "summary", "commit_email", "team_name", "main_branch", "git_remote", "protected", "agents"):
+              "restricted", "summary", "commit_email", "team_name", "main_branch", "git_remote", "protected", "gate_push", "agents"):
         val = getattr(a, k, None)
         if val is not None:
             ans[k] = val
@@ -508,7 +520,7 @@ def handover_block(mr, wr, memo_path):
 2. {memo}
 3. `python3 orchestration/tools/status.py` 한 번으로 진행 중 워커·투입 가능·미처리 메일·사용자 결정 대기를 본다. `tasks.yaml`·`kit.yaml`을 통째로 읽지 않는다.
 4. 앞 세션이 받고 처리하지 못한 메일: `orca orchestration inbox --terminal run:{wr} --limit 20`. worker_done이 남아 있으면 `python3 orchestration/tools/advance.py`.
-5. 본문 0장의 3(Run 만들기)·5(kit.yaml 기록)·6(int/common)은 건너뛴다. 예약 점검은 `python3 orchestration/tools/quota_watch.py status`로 확인만 한다.
+5. 본문 0장의 3(Run 만들기)·6(int/common)은 건너뛴다. 0-5는 커밋만 한다: `orchestration/kit.yaml`에 미커밋 변경(교체로 바뀐 `orca.manager_dispatch`)이 있으면 `git add -- orchestration/kit.yaml`로 `[L0]` 커밋한다(마스터가 따로 지시하지 않는다). 예약 점검은 `python3 orchestration/tools/quota_watch.py status`로 확인만 한다.
 6. **기동 보고:** `orca orchestration send --to run:{mr} --type question --subject '매니저 기동(교체)' --body '작업 Run {wr} 인수. 진행 중 <N> · 다음 할 일 <한 줄>'`. 마스터가 받고 당신의 dispatch를 해제한다.
 
 ---
@@ -542,6 +554,46 @@ def close_old_manager(orca, mr, dry):
         print(f"  앞 매니저 터미널을 닫았다: {term}")
     except SystemExit as e:
         print(f"  앞 매니저 터미널 닫기 실패({str(e)[:120]}) → 이미 닫혔는지 `orca terminal list`로 확인한다")
+
+
+def swap_finish(target, mr, wr, did, wait_s, dry):
+    """새 매니저의 기동 보고('매니저 기동…' 질문)를 마스터 메일함에서 기다렸다가 dispatch를 해제한다.
+    전에는 마스터가 띄우고 턴을 끝낸 뒤 보고에 깨어나 abandon을 따로 불렀다(교체 한 번에 마스터 왕복 2회)."""
+    sys.path.insert(0, str(KIT_ROOT / "tools"))
+    import kitlib
+    if dry:
+        print(f"  (기동 보고를 {wait_s}초까지 기다린 뒤: orchestration worker-abandon --dispatch {did} · 보고 메일에 reply)")
+        print("\n(dry-run: Orca 명령을 실행하지 않았고 kit.yaml도 바꾸지 않았다)")
+        return 0
+    t0, hit = time.time(), None
+    print(f"  새 매니저의 기동 보고를 기다린다(최대 {wait_s}초) …", flush=True)
+    while True:
+        p = subprocess.run([orca_cmd(), "orchestration", "inbox", "--terminal", f"run:{mr}", "--limit", "30", "--full", "--json"],
+                           capture_output=True, text=True)
+        try:
+            msgs = (json.loads(p.stdout or "{}").get("result") or {}).get("messages") or []
+        except ValueError:
+            msgs = []
+        for m in msgs:
+            ts = kitlib.msg_epoch(m)
+            if "매니저 기동" in str(m.get("subject") or "") and (not ts or ts >= t0 - 30) and kitlib.msg_handled(m) is not True:
+                hit = m
+        if hit or time.time() - t0 >= wait_s:
+            break
+        time.sleep(min(10, max(1, wait_s / 10)))
+    if not hit:
+        print(f"  {wait_s}초 안에 기동 보고가 오지 않았다. 새 매니저 화면을 본 뒤(orchestration worker-read --dispatch {did}) 보고가 오면: "
+              f"kit.py bootstrap --target {target} --step abandon")
+        return 3
+    print(f"  기동 보고: {' '.join(str(hit.get('body') or '').split())[:160]}")
+    run_orca(["orchestration", "worker-abandon", "--dispatch", did, "--json"], False)
+    if hit.get("id"):
+        try:
+            run_orca(["orchestration", "reply", "--id", str(hit["id"]), "--body", "인수 확인. dispatch를 해제했다 — 이제 상시 세션이다", "--json"], False)
+        except SystemExit as e:
+            print(f"  (보고 메일에 답하지 못했다: {str(e)[:120]} — 해제는 끝났다)")
+    print(f"  → 교체 끝({int(time.time() - t0)}초). 작업 Run {wr}은 그대로다. kit.yaml(orca.manager_dispatch) 커밋은 새 매니저가 기동 때 한다(MANAGER.md 0-5).")
+    return 0
 
 
 # ─────────────────────────── 대시보드 기동 ───────────────────────────
@@ -821,6 +873,9 @@ def cmd_bootstrap(a):
     gdir = Path(git(target, "rev-parse", "--git-common-dir") or ".git")
     gdir = gdir if gdir.is_absolute() else (target / gdir).resolve()
     print(f"\n[{st}]")
+    swap = st == "swap"
+    if swap:        # 교체를 한 번에: 새 매니저 띄우기(--handover) → 기동 보고 기다리기 → dispatch 해제
+        st, a.handover = "manager", True
     if st == "master-run":
         if orca.get("master_run") and not a.force:
             print(f"  이미 있음: {orca['master_run']} (새 마스터 세션이면 --step attach, 새 Run이 필요하면 --force)")
@@ -882,6 +937,8 @@ def cmd_bootstrap(a):
         if a.handover:      # 새 매니저가 뜬 것을 확인한 뒤에 앞 터미널을 닫는다(띄우기가 실패하면 앞 세션이 남아 있어야 한다)
             close_old_manager(orca, mr, dry)
         set_kit_yaml(target, "manager_dispatch", did, dry)
+        if swap:
+            return swap_finish(target, mr, orca.get("work_run"), did, a.wait, dry)
         if a.handover:
             print("  → 턴을 끝내고 새 매니저의 '매니저 기동(교체)' 질문(마스터 Run 메일함)을 기다린 뒤 --step abandon (작업 Run은 그대로라 --work-run을 주지 않는다).")
         else:
@@ -1001,6 +1058,8 @@ def cmd_upgrade(a):
               "먼저 kit.yaml project에 git_remote: \"\"를 넣고 다시 미리보기한다(push 문구 충돌이 줄어든다).")
     if proj.get("protected_branches"):
         ans["protected"] = proj["protected_branches"]
+    if proj.get("gate_push"):
+        ans["gate_push"] = proj["gate_push"]
     ans["modules"] = [m for m in cfg.get("modules") or ans["modules"] if m.get("key") not in ("common", "system")]
     v = build_vars(ans, dt.date.fromisoformat(inst["installed"]))
     files, man, _ = plan_files(ans, v)
@@ -1111,18 +1170,21 @@ def main(argv=None):
     pi.add_argument("--git-remote", dest="git_remote",
                     help="브랜치를 올릴 git 원격 (기본 origin). 빈 값('')이면 로컬 전용 운영(원격 push가 배포를 일으키는 저장소)")
     pi.add_argument("--protected", help="원격 push에 승인이 필요한 브랜치 (쉼표, 예: main)")
+    pi.add_argument("--gate-push", dest="gate_push", choices=["ask", "auto"],
+                    help="보호 브랜치 push: ask(기본, 관문마다 사용자 승인) | auto(관문 통과·시험 실패 0·제한 0건이면 매니저가 올리고 보고만 — 비공개 원격일 때)")
     pi.add_argument("--agents", help="모델 자동 라우팅에 쓸 구독(Orca 에이전트 ID, 쉼표: claude,codex,antigravity,grok). 기본: 설치된 CLI")
     pi.add_argument("--date", help="설치일 YYYY-MM-DD (기본 오늘)")
     pi.add_argument("--force", action="store_true"), pi.add_argument("--dry-run", action="store_true")
     pb = sub.add_parser("bootstrap", help="Orca 단계 실행")
     pb.add_argument("--target", default=".")
-    pb.add_argument("--step", required=True, choices=["master-run", "manager", "abandon", "attach", "hooks", "dashboard"],
+    pb.add_argument("--step", required=True, choices=["master-run", "manager", "swap", "abandon", "attach", "hooks", "dashboard"],
                     help="한 단계씩 실행한다. manager 뒤에는 매니저 기동 보고를 받은 다음 abandon")
     pb.add_argument("--dispatch", help="abandon 대상 dispatch (기본 kit.yaml orca.manager_dispatch)")
     pb.add_argument("--work-run", dest="work_run", help="매니저가 보고한 작업 Run ID (abandon 때 kit.yaml에 기록)")
     pb.add_argument("--force", action="store_true"), pb.add_argument("--dry-run", action="store_true")
     pb.add_argument("--handover", action="store_true", help="manager: 매니저 교체(작업 Run은 그대로 인수, 앞 매니저 터미널을 닫고 인계 메모를 읽게 한다)")
-    pb.add_argument("--memo", help="manager --handover: 인계 메모 경로(기본 orchestration/state/handoff/manager*.md 가운데 가장 최근 것)")
+    pb.add_argument("--memo", help="manager --handover·swap: 인계 메모 경로(기본 orchestration/state/handoff/manager*.md 가운데 가장 최근 것)")
+    pb.add_argument("--wait", type=int, default=240, help="swap: 새 매니저의 기동 보고를 기다리는 최대 초(기본 240). 넘기면 rc 3 — 보고가 온 뒤 --step abandon")
     pb.add_argument("--persist", action="store_true", help="dashboard: systemd user 서비스로 상시 기동(재부팅·로그아웃 뒤에도)")
     pb.add_argument("--tailnet", action="store_true", help="dashboard: tailscale serve로 tailnet 안에서만 공개(빈 HTTPS 포트, Funnel 아님)")
     pb.add_argument("--stop", action="store_true", help="dashboard: 띄운 서버를 내린다(PID 파일·systemd 유닛, --tailnet이면 공개도)")

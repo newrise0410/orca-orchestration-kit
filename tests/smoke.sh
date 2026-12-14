@@ -87,7 +87,10 @@ o=$(KIT_RUN=run_x $T/launch.sh --dry-run F-01 2>&1); check "F-01 투입 명령(-
 o=$(KIT_RUN=run_x $T/launch.sh --dry-run --worktree path:/x --force S-01 2>&1); check "기존 워크트리엔 생성 플래그 없음" bash -c "! grep -q -- '--name' <<<\"\$0\"" "$o"
 o=$(KIT_RUN=run_x $T/launch.sh --dry-run G-0 2>&1); check "게이트는 투입 거부" has "$o" "게이트"
 for i in F-01 F-02 F-03 G-0; do python3 $T/task_status.py $i merged >/dev/null; done
-check "L1(I-API)은 L2 선행을 기다리지 않음" bash -c "python3 $T/render_spec.py --list-ready | grep -qx I-API"
+check "L1(I-API)은 기본(flow.l1_launch: gate)에서 모듈의 req가 deps에 없으면 투입 가능이 아니다" bash -c "! python3 $T/render_spec.py --list-ready | grep -qx I-API"
+o=$(KIT_RUN=run_x $T/launch.sh --dry-run I-API 2>&1); check "기본(gate)에서 req 없는 L1 투입은 이유를 알리고 보류" has "$o" "모듈의 req(L2)가 deps에 없음"
+sedi 's/^  l1_launch: gate/  l1_launch: standing/' orchestration/kit.yaml
+check "flow.l1_launch: standing이면 L1(I-API)은 L2 선행을 기다리지 않음" bash -c "python3 $T/render_spec.py --list-ready | grep -qx I-API"
 python3 - <<'PY'
 import re
 p='orchestration/tasks.yaml'; s=open(p,encoding='utf-8').read()
@@ -96,7 +99,7 @@ PY
 check "hold 작업은 투입 가능에서 빠짐" bash -c "! python3 $T/render_spec.py --list-ready | grep -qx I-WEB"
 o=$(KIT_RUN=run_x $T/launch.sh --dry-run I-API 2>&1); check "int/api 없으면 L1 보류" has "$o" "G-0에서 만든다"
 git branch int/api main; git branch int/web main
-o=$(KIT_RUN=run_x $T/launch.sh --dry-run I-API 2>&1); check "L1 투입은 --keep-open" has "$o" "--keep-open"
+o=$(KIT_RUN=run_x $T/launch.sh --dry-run I-API 2>&1); check "standing 운영의 L1 투입은 --keep-open" has "$o" "--keep-open"
 o=$(KIT_RUN=run_x $T/launch.sh --dry-run --review F-01 2>&1); check "--review: 기준 main, req/F-01-RV" bash -c "grep -q -- '--base-branch main' <<<\"\$0\" && test -f orchestration/specs/F-01.review.md && grep -q 'req/F-01-RV' orchestration/specs/F-01.review.md" "$o"
 cp orchestration/kit.yaml "$W/kit.yaml.pre-rv"; cp orchestration/state/dispatch.tsv "$W/dispatch.pre-rv"
 sedi '/^review:/,/^[a-z]/{s/^  agent: ""/  agent: "claude"/;s/^  model: ""/  model: "claude-opus-5-5"/;s/^  effort: ""/  effort: "high"/;}' orchestration/kit.yaml
@@ -906,6 +909,7 @@ o=$($GT I-API 2>&1); check "gate: L1·게이트 작업은 거부(rc 2)" has "$o"
 # advance + flow.auto_gate: 검토 통과 → 관문까지 자동
 printf 'X-GA-RV\ttask_ga\tctx_ga_rv\tx-ga-rv\t%s\tclaude\tclaude-opus-5-5\thigh\t\t\t\n' "$(ago 3600)" >> orchestration/state/dispatch.tsv
 done_msg msg_g1 ctx_ga_rv "판정: 통과 · H 0 · M 0"
+sedi 's/^  auto_gate: true.*/  auto_gate: false/' orchestration/kit.yaml   # 새 프로젝트 기본은 true(v0.26.0) — 꺼 둔 동작부터 본다
 o=$($AD $SW python3 $T/advance.py 2>&1)
 check "advance: auto_gate 꺼짐 → 검토 통과는 [판단](gate.py 안내)" bash -c 'grep -q "^\[판단\] X-GA: 검토 통과(실적 pass) → 병합 관문(tools/gate.py X-GA" <<<"$0" && grep -A12 "id: X-GA" orchestration/tasks.yaml | grep -q "status: review"' "$o"
 sedi 's/^  auto_gate: false.*/  auto_gate: true/' orchestration/kit.yaml; sedi 's/^  git_remote: .*/  git_remote: ""/' orchestration/kit.yaml
@@ -3267,7 +3271,7 @@ for s in ("근거 A", "curl y", "원인 B", "| 나 | 일부 |", "| 다 | FAIL |"
 assert "| 가 | 충족 |" not in o2 and "pytest" not in o2 and o2.count("```") == 2, o2
 print("TRIM-OK")
 ln = status.root_context_lines({"root_context": {"last": 251000, "calls": 300, "total": 1, "over": True, "warn": 200000}})
-assert len(ln) == 1 and ln[0].startswith("매니저 문맥 큼") and "251k" in ln[0] and "bootstrap --step manager" in ln[0], ln
+assert len(ln) == 1 and ln[0].startswith("매니저 문맥 큼") and "251k" in ln[0] and "bootstrap --step swap" in ln[0], ln
 assert status.root_context_lines({"root_context": {"last": 90000, "calls": 3, "total": 1, "over": False, "warn": 200000}}) == [] and status.root_context_lines({}) == []
 print("ROOT-OK")
 PY
@@ -3880,11 +3884,13 @@ check "bootstrap manager --handover --memo: 준 경로를 쓴다" bash -c 'grep 
 : > "$W/kf-ho.log"
 o=$($KFO FAKE_KF_LOG="$W/kf-ho.log" $KIT bootstrap --target "$G" --step abandon 2>&1); rc=$?
 check "bootstrap abandon: 교체 뒤에는 --work-run 없이(작업 Run 그대로)" bash -c 'test "$1" = 0 && grep -q "orca.work_run 그대로: run_kf" <<<"$0" && grep -q "worker-abandon --dispatch ctx_aa11bb22" "$2" && grep -q "work_run: \"run_kf\"" orchestration/kit.yaml' "$o" "$rc" "$W/kf-ho.log"
-check "정지 점검의 매니저 문맥 알림이 정확한 메모 이름과 --handover를 알려 준다" bash -c "python3 - <<'PY'
+check "정지 점검의 매니저 문맥 알림이 잰 세션 ID와 인계 도구(handoff.py)·한 번에 하는 교체(--step swap)를 알려 준다" bash -c "python3 - <<'PY'
 import sys; sys.path.insert(0, 'orchestration/tools')
 import status
-ln = status.root_context_lines({'root_context': {'last': 251000, 'calls': 9, 'total': 1, 'over': True, 'warn': 200000}})
-assert len(ln) == 1 and 'orchestration/state/handoff/manager.md' in ln[0] and '--handover' in ln[0], ln
+ln = status.root_context_lines({'root_context': {'last': 251000, 'calls': 9, 'total': 1, 'over': True, 'warn': 200000, 'session': 'abcd1234', 'exact': True}})
+assert len(ln) == 1 and 'handoff.py' in ln[0] and '--step swap' in ln[0] and '세션 abcd1234' in ln[0] and 'dispatch ID로는' not in ln[0], ln
+ln = status.root_context_lines({'root_context': {'last': 251000, 'calls': 9, 'total': 1, 'over': True, 'warn': 200000, 'session': 'aaaa1111', 'exact': False}})
+assert 'dispatch ID로는 못 찾아' in ln[0], ln
 PY"
 
 # KF-02 · KF-03 · KF-07: 대시보드 기동
@@ -3992,6 +3998,345 @@ o=$($HK probe other-box --user bad,good 2>&1); rc=$?
 check "hosts probe --user: 계정 후보를 차례로 써 보고 막힌 계정은 이유를 보여 준다" bash -c 'test "$1" = 0 && grep -q "접속 bad: Permission denied (tailnet policy)" <<<"$0" && grep -q "접속 good: 접속됨" <<<"$0"' "$o" "$rc"
 o=$($HK probe nobox --user bad 2>&1 </dev/null); rc=$?
 check "hosts probe: 어느 계정으로도 못 들어가면 계정을 어디에 적는지 알려 준다(1)" bash -c 'test "$1" = 1 && grep -q "ssh_user를 적는다" <<<"$0"' "$o" "$rc"
+echo "[kf2] v0.26 현장 피드백(매니저 수명·정지 점검 오탐·보완/검토 기계 결함)"
+G="$W/kf2"; rm -rf "${G:?}" "$W/kf2.git" "$W/kf2-tr"; mkdir -p "$G"
+git -C "$G" init -q -b main; git -C "$G" commit -q --allow-empty -m root
+$KIT init --target "$G" --answers "$K/examples/demo-project/answers.yaml" --git-remote origin --protected main >/dev/null 2>&1
+cd "$G" && git add -A && git commit -qm "[L0] init"
+git init -q --bare "$W/kf2.git"; git remote add origin "$W/kf2.git"; git push -q origin main
+T=orchestration/tools
+check "init: handoff.py·kitfeedback.py 설치 · kit.yaml에 gate_push·l1_launch·tick·auto_gate 기본값" bash -c 'test -x orchestration/tools/handoff.py && test -x orchestration/tools/kitfeedback.py && grep -q "^  gate_push: ask" orchestration/kit.yaml && grep -q "^  l1_launch: gate" orchestration/kit.yaml && grep -q "^  auto_gate: true" orchestration/kit.yaml && grep -q "^    max_running: 6" orchestration/kit.yaml'
+# KF-32: 보호 브랜치 push 정책
+check "MANAGER.md(gate_push: ask): push 승인을 기다리며 다음 웨이브를 세워 두지 않게 한다" bash -c "grep -q '승인을 기다리는 동안 다음 웨이브를 세워 두지 않는다' orchestration/sessions/MANAGER.md && grep -q 'push 승인을 기다리는 것은 관문의 일부가 아니다' orchestration/sessions/procedures/merge-gate.md"
+rm -rf "$W/kf2-auto"; mkdir -p "$W/kf2-auto"; git -C "$W/kf2-auto" init -q -b main
+$KIT init --target "$W/kf2-auto" --answers "$K/examples/demo-project/answers.yaml" --git-remote origin --protected main --gate-push auto >/dev/null 2>&1
+check "init --gate-push auto: kit.yaml에 적히고 매니저 문서가 '미리 승인'으로 바뀐다(승인 대기 문구는 없다)" bash -c 'grep -q "^  gate_push: auto" "$0/orchestration/kit.yaml" && grep -q "미리 승인돼 있다" "$0/orchestration/sessions/MANAGER.md" && ! grep -q "승인 뒤에만 한다" "$0/orchestration/sessions/MANAGER.md"' "$W/kf2-auto"
+check "MASTER.md: 한 번에 하는 교체(swap) · 자리 비우기 전 사전 승인 · 매니저 문맥은 매니저 세션을 잰 값" bash -c "grep -q -- '--step swap' orchestration/sessions/MASTER.md && grep -q '^### 2.4 자리를 비우기 전에' orchestration/sessions/MASTER.md && grep -q 'usage.py --roles' orchestration/sessions/MASTER.md"
+check "MANAGER.md: 깨어나면 advance.py --tick 한 번 · handoff.py 한 번으로 인계 · L1은 모듈 게이트 때" bash -c "grep -q 'advance.py --tick' orchestration/sessions/MANAGER.md && grep -q 'handoff.py --note' orchestration/sessions/MANAGER.md && grep -q '통합 세션은 미리 띄워 두지 않는다' orchestration/sessions/MANAGER.md && grep -q 'kitfeedback.py add' orchestration/sessions/MANAGER.md"
+
+# KF-19 · KF-26: 매니저 세션을 마스터와 가려서 잰다
+rslug=$(python3 -c "import re,sys; print(re.sub(r'[^A-Za-z0-9]', '-', sys.argv[1]))" "$(pwd -P)")
+TR="$W/kf2-tr"; mkdir -p "$TR/projects/$rslug"
+kf2_sess() {   # kf2_sess <파일 이름> <첫 사용자 글> <문맥 토큰> [도구 결과 글]
+python3 - "$TR/projects/$rslug/$1.jsonl" "$2" "$3" "${4:-}" <<'PY'
+import json, sys, time
+p, first, ctx, tool = sys.argv[1], sys.argv[2], int(sys.argv[3]), sys.argv[4]
+ts = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())
+rows = [{"type": "user", "timestamp": ts, "message": {"role": "user", "content": first}},
+        {"type": "assistant", "timestamp": ts, "message": {"id": "m1", "role": "assistant", "usage": {"input_tokens": 5, "cache_read_input_tokens": 60000, "cache_creation_input_tokens": 0}, "content": [{"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "cat orchestration/sessions/MANAGER.md"}}]}}]
+if tool:
+    rows.append({"type": "user", "timestamp": ts, "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1", "content": tool}]}})
+rows.append({"type": "assistant", "timestamp": ts, "message": {"id": "m2", "role": "assistant", "usage": {"input_tokens": 5, "cache_read_input_tokens": ctx, "cache_creation_input_tokens": 0}, "content": []}})
+open(p, "w").write("\n".join(json.dumps(r, ensure_ascii=False) for r in rows) + "\n")
+PY
+}
+MSPEC='Please carry out this task. You are working inside Orca. You are a dispatched worker. Dispatch: DID
+# 작업관리 세션(매니저) 운영 명세 — 할 일 관리 웹앱'
+kf2_sess aaaa0000-old "${MSPEC/DID/ctx_0ld0ld0ld}" 265000
+kf2_sess bbbb1111-cur "${MSPEC/DID/ctx_cur00001}" 90000
+sleep 1
+kf2_sess cccc2222-master '/orca-orchestration-kit 새 프로젝트를 시작한다. 매니저 문서를 읽고 상황을 정리해 줘. 필요한 것을 차례로 묻는다.' 250000 '# 작업관리 세션(매니저) 운영 명세 — 할 일 관리 웹앱 (마스터가 읽은 것)'
+sedi 's/^  manager_dispatch: ""/  manager_dispatch: "ctx_cur00001"/' orchestration/kit.yaml
+KU="env KIT_TRANSCRIPT_DIRS=$TR KIT_CODEX_SESSIONS=$W/none"
+check "usage.root_session: 가장 최근 세션(마스터)이 아니라 dispatch ID가 맞는 매니저 세션을 고른다(옛 매니저·MANAGER.md를 읽은 마스터와 가린다)" $KU python3 - <<'PY'
+import sys; sys.path.insert(0, "orchestration/tools")
+import usage, kitlib
+from pathlib import Path
+repo = kitlib.repo_root(); cfg = kitlib.load_config(repo)
+m = usage.root_session(repo, cfg, "manager")
+assert Path(m["file"]).stem == "bbbb1111-cur" and m["current"], m
+ma = usage.root_session(repo, cfg, "master")
+assert Path(ma["file"]).stem == "cccc2222-master", ma
+roles = {Path(r["file"]).stem[:4]: (r["role"], r["current"]) for r in usage.root_sessions(repo, cfg)}
+assert roles == {"aaaa": ("manager", False), "bbbb": ("manager", True), "cccc": ("master", False)}, roles
+cfg["orca"]["manager_dispatch"] = "ctx_unknown"
+m2 = usage.root_session(repo, cfg, "manager")
+assert Path(m2["file"]).stem in ("aaaa0000-old", "bbbb1111-cur") and not m2["current"], m2
+PY
+cat > "$W/fake-orca-kf2.py" <<'PY'
+import json, os, sys, time
+a = sys.argv[1:]
+open(os.environ.get("FAKE2_LOG", os.devnull), "a").write(" ".join(a) + "\n")
+cmd = " ".join(a[:2])
+def out(r): print(json.dumps({"ok": True, "result": r})); sys.exit(0)
+def load(env, default):
+    p = os.environ.get(env)
+    try:
+        return json.load(open(p)) if p else default
+    except (OSError, ValueError):
+        return default
+def arg(name):
+    return a[a.index(name) + 1] if name in a else ""
+if cmd == "orchestration inbox":
+    box = load("FAKE2_INBOX", {})
+    run = next((x[4:] for x in a if x.startswith("run:")), "")
+    msgs = box.get(run, [])
+    for m in msgs:
+        if m.get("created_at") == "NOW":
+            m["created_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    out({"messages": msgs, "count": len(msgs)})
+if cmd == "orchestration worker-list":
+    out({"workers": load("FAKE2_WORKERS", [])})
+if cmd == "orchestration task-list":
+    out({"tasks": load("FAKE2_TASKS", [])})
+if cmd == "orchestration task-create":
+    out({"task": {"id": "task_" + "".join(c for c in arg("--task-title") if c.isalnum())}})
+if cmd == "orchestration worker-start":
+    n = sum(1 for ln in open(os.environ.get("FAKE2_LOG", os.devnull)) if ln.startswith("orchestration worker-start"))
+    out({"dispatchId": "ctx_ab%05d" % n, "taskId": arg("--task") or "task_mgr"})
+if cmd in ("orchestration worker-abandon", "orchestration worker-release", "terminal close", "orchestration send", "orchestration reply", "repo add"):
+    out({"id": "msg_out0001"})
+if cmd == "worktree list":
+    out({"worktrees": []})
+if cmd == "repo list":
+    out({"repos": []})
+print(json.dumps({"ok": False, "error": {"message": "fake: " + cmd}})); sys.exit(1)
+PY
+printf '#!/bin/sh\nexec python3 "%s" "$@"\n' "$W/fake-orca-kf2.py" > "$W/fake-orca-kf2"; chmod +x "$W/fake-orca-kf2"
+sedi 's/^  work_run: ""/  work_run: "run_w2"/; s/^  master_run: ""/  master_run: "run_m2"/' orchestration/kit.yaml
+K2="env ORCA_CLI_COMMAND=$W/fake-orca-kf2 KIT_NO_CLI_UPDATE=1 KIT_NO_SWEEP=1 KIT_NO_FETCH=1 KIT_TRANSCRIPT_DIRS=$TR KIT_CODEX_SESSIONS=$W/none"
+o=$($K2 python3 $T/status.py --stall --no-read 2>&1)
+check "정지 점검: 마스터 문맥이 250k여도 매니저(90k)는 알리지 않는다(전에는 마스터를 매니저로 쟀다)" bash -c '! grep -q "매니저 문맥 큼" <<<"$0"' "$o"
+kf2_sess bbbb1111-cur "${MSPEC/DID/ctx_cur00001}" 231000; sleep 1; kf2_sess cccc2222-master '/orca-orchestration-kit 새 프로젝트를 시작한다. 매니저 문서를 읽고 상황을 정리해 줘. 필요한 것을 차례로 묻는다.' 120000
+o=$($K2 python3 $T/status.py --stall --no-read 2>&1)
+check "정지 점검: 매니저가 기준을 넘으면 마스터가 더 최근에 움직였어도 알리고, 잰 세션 ID를 찍는다" bash -c 'grep -q "매니저 문맥 큼(세션 bbbb1111): 지금 231k" <<<"$0" && grep -q "handoff.py" <<<"$0"' "$o"
+o=$($K2 python3 $T/usage.py --growth 2>&1); o2=$($K2 python3 $T/usage.py --growth --role master 2>&1); o3=$($K2 python3 $T/usage.py --growth --session aaaa 2>&1); o4=$($K2 python3 $T/usage.py --roles 2>&1)
+check "usage --growth: 기본은 매니저 세션 · --role master · --session <ID> · --roles 표" bash -c 'grep -q "^세션 bbbb1111 (매니저)" <<<"$0" && grep -q "^세션 cccc2222 (마스터)" <<<"$1" && grep -q "^세션 aaaa0000" <<<"$2" && grep -q "bbbb1111 | 매니저 (지금)" <<<"$3" && grep -q "cccc2222 | 마스터" <<<"$3"' "$o" "$o2" "$o3" "$o4"
+
+# KF-23 · KF-30: 계열 파싱 · dry-run 판정 · 결정 뒤에는 '범위 결정 필요'를 내린다
+cat >> orchestration/tasks.yaml <<'YAML'
+- id: X-SC
+  title: 범위 결정 시험
+  layer: L2
+  module: api
+  branch: req/X-SC
+  base: int/api
+  deps: []
+  write_scope: [api/sc.py]
+  acceptance: [동작한다]
+  guarantees: [한 가지]
+  out_of_scope: [나머지]
+  agent: claude
+  model: claude-test
+  status: review
+- id: X-T1
+  title: 한 바퀴 투입 시험
+  layer: L2
+  module: api
+  branch: req/X-T1
+  base: int/api
+  deps: []
+  write_scope: [api/t1.py]
+  acceptance: [동작한다]
+  guarantees: [한 가지]
+  out_of_scope: [나머지]
+  agent: claude
+  model: claude-test
+  status: todo
+YAML
+git branch int/api main; git branch int/common main; git push -q origin int/api int/common
+check "advance.parse: 계열 이름 안의 가운뎃점은 자르지 않고 쉼표로만 나눈다 · next_suffix는 멈춘 투입을 회차로 세지 않는다" python3 - <<'PY'
+import sys; sys.path.insert(0, "orchestration/tools")
+import advance, status
+from pathlib import Path
+p = advance.parse({"body": "판정: 차단 · H 2 · M 1 · 계열: 버전·시각 형식 검사, 배열 직렬화\n본문", "payload": "{}"})
+assert p["categories"] == ["버전·시각 형식 검사", "배열 직렬화"] and p["h"] == 2 and p["m"] == 1, p
+p = advance.parse({"body": "판정: 차단 · 계열: 정답 격리 · H 1 · M 0", "payload": "{}"})
+assert p["categories"] == ["정답 격리"] and p["h"] == 1, p
+assert status.split_cats("배열 직렬화, 정답 격리 검사/버전") == {"배열 직렬화", "정답 격리 검사", "버전"}
+rows = [{"kit_id": "A", "mode": "review", "did": "d1"}, {"kit_id": "A", "mode": "review", "did": "d2"}, {"kit_id": "A", "mode": "review", "did": "d3"}]
+assert advance.next_suffix(rows, "A", "review", Path("."), "review") == "r4"
+assert advance.next_suffix(rows, "A", "review", Path("."), "review", dead={"d2"}) == "r3"
+PY
+check "scope_flags: 같은 계열 2회면 알리고, 그 뒤 보완이 나가면 내리고(결정 반영됨), 그 보완의 검토가 또 막으면 다시 알린다" python3 - <<'PY'
+import sys; sys.path.insert(0, "orchestration/tools")
+import store, kitlib, status
+repo = kitlib.repo_root(); cfg = kitlib.load_config(repo); _, tasks = kitlib.all_tasks(repo, cfg)
+D = lambda title, did, ts: store.add_dispatch(repo, title=title, otid="task_x", did=did, name=did, ts=ts, agent="claude", model="m", effort="")
+D("X-SC", "ctx_sc_new", "2026-12-14 01:00:00"); D("X-SC-RV", "ctx_sc_rv1", "2026-12-14 01:10:00")
+store.add_feedback(repo, "2026-12-14 01:20:00", "X-SC", 0.3, "차단", "배열 직렬화,정답 격리 검사,버전", did="ctx_sc_rv1")
+D("X-SC retry-r1", "ctx_sc_r1", "2026-12-14 01:21:00"); D("X-SC-RV-r2", "ctx_sc_rv2", "2026-12-14 01:30:00")
+assert status.scope_flags(repo, cfg, tasks) == []
+pend = [{"ts": "2026-12-14 01:40:00", "kit_id": "X-SC", "score": 0.3, "note": "", "category": "배열 직렬화,정답 격리 검사", "did": "ctx_sc_rv2"}]
+f = status.scope_flags(repo, cfg, tasks, extra=pend)      # dry-run: 이 판정을 적었다고 치고 본다
+assert f == [("X-SC", "범위 결정 필요", 2, "배열 직렬화")], f
+store.add_feedback(repo, "2026-12-14 01:40:00", "X-SC", 0.3, "차단", "배열 직렬화,정답 격리 검사", did="ctx_sc_rv2")
+assert status.scope_flags(repo, cfg, tasks) == [("X-SC", "범위 결정 필요", 2, "배열 직렬화")]
+D("X-SC retry-r2", "ctx_sc_r2", "2026-12-14 01:50:00")     # 결정이 나 보류를 풀고 보완을 냈다
+res = []
+assert status.scope_flags(repo, cfg, tasks, resolved=res) == [] and res == [("X-SC", "배열 직렬화", "ctx_sc_r2")], res
+D("X-SC-RV-r3", "ctx_sc_rv3", "2026-12-14 02:00:00")
+store.add_feedback(repo, "2026-12-14 02:10:00", "X-SC", 0.3, "차단", "배열 직렬화", did="ctx_sc_rv3")
+assert status.scope_flags(repo, cfg, tasks) == [("X-SC", "범위 결정 필요", 3, "배열 직렬화")]
+PY
+D2() { python3 - "$@" <<'PY'
+import sys; sys.path.insert(0, "orchestration/tools")
+import store, kitlib
+store.add_dispatch(kitlib.repo_root(), title=sys.argv[1], otid="task_x", did=sys.argv[2], name=sys.argv[2], ts=sys.argv[3], agent="claude", model="m", effort="")
+PY
+}
+D2 "X-SC retry-r3" ctx_sc_r3 "$(ago 600)"; D2 "X-SC-RV-r4" ctx_sc_rv4 "$(ago 300)"
+o=$($K2 python3 $T/status.py --no-read 2>&1)
+check "현황: 보완이 나간 뒤에는 정지 점검에서 내리고 '결정 반영됨'으로 남긴다" bash -c 'grep -q "결정 반영됨 X-SC: .배열 직렬화. 차단 뒤 보완 투입(ctx_sc_r3)" <<<"$0" && ! grep -q "범위 결정 필요 X-SC" <<<"$0"' "$o"
+cat > "$W/kf2-inbox.json" <<'JSON'
+{"run_w2": [{"id": "msg_sc4", "type": "worker_done", "subject": "X-SC-RV-r4", "body": "판정: 차단 · H 1 · M 0 · 계열: 배열 직렬화", "read": 0, "handled": false, "created_at": "NOW", "payload": "{\"dispatchId\": \"ctx_sc_rv4\", \"outcome\": \"succeeded\"}"}]}
+JSON
+python3 - <<'PY'
+import sys; sys.path.insert(0, "orchestration/tools")
+import store, kitlib
+store.add_feedback(kitlib.repo_root(), "2026-12-14 02:10:01", "X-SC", 0.7, "minor로 한 번 끊는다", "")
+store.add_feedback(kitlib.repo_root(), "2026-12-14 02:10:02", "X-SC", 0.3, "차단", "배열 직렬화", did="ctx_sc_rv3")
+PY
+o=$($K2 FAKE2_INBOX="$W/kf2-inbox.json" python3 $T/advance.py --dry-run 2>&1)
+check "advance --dry-run: 같은 계열 2회째 차단이면 보완 투입이 아니라 범위 결정으로 보인다(전에는 dry-run이 보완 투입을 냈다)" bash -c 'grep -q "^\[판단\] X-SC: 범위 결정 필요: 계열 배열 직렬화 2회 연속" <<<"$0" && ! grep -q "보완 투입 --suffix" <<<"$0"' "$o"
+
+# KF-33: L1은 모듈 게이트 때 뜬다 · 대기 중인 상시 통합 세션은 구독 동시 상한에 세지 않는다
+check "open_deps: gate(기본)는 L2 선행을 기다리고 req 없는 L1은 투입 가능이 아니다 · standing은 예전대로 · 대기 통합 세션은 상한에서 뺀다" python3 - <<'PY'
+import sys; sys.path.insert(0, "orchestration/tools")
+import kitlib, routing
+tasks = {"G-0": {"id": "G-0", "layer": "L0", "status": "merged"}, "R-1": {"id": "R-1", "layer": "L2", "status": "running"},
+         "I-A": {"id": "I-A", "layer": "L1", "status": "todo", "deps": ["G-0", "R-1"]}, "I-B": {"id": "I-B", "layer": "L1", "status": "todo", "deps": ["G-0"]}}
+gate, standing = {"flow": {"l1_launch": "gate"}}, {"flow": {"l1_launch": "standing"}}
+assert kitlib.open_deps(tasks["I-A"], tasks, gate) == ["R-1"] and kitlib.open_deps(tasks["I-A"], tasks, {}) == ["R-1"]
+assert kitlib.open_deps(tasks["I-B"], tasks, gate) == [kitlib.NO_REQ_DEP] and not kitlib.is_ready(tasks["I-B"], tasks, gate)
+assert kitlib.open_deps(tasks["I-A"], tasks, standing) == [] and kitlib.is_ready(tasks["I-B"], tasks, standing)
+tasks["R-1"]["status"] = "merged"
+assert kitlib.is_ready(tasks["I-A"], tasks, gate)
+tasks["R-1"]["status"] = "running"
+rows = [{"did": "d1", "agent": "claude", "kit_id": "I-A", "mode": "new"}, {"did": "d2", "agent": "claude", "kit_id": "R-1", "mode": "new"}]
+assert routing.running_by_agent(rows, tasks, {"d1", "d2"}) == {"claude": 1}
+tasks["R-1"]["status"] = "merged"
+assert routing.running_by_agent(rows, tasks, {"d1", "d2"}) == {"claude": 2}
+PY
+check "integration-spec: 기본 운영에서는 지시를 기다리지 않고 모듈 게이트를 하고 끝낸다" bash -c "grep -q '매니저의 지시를 기다리지 않는다' orchestration/templates/integration-spec.md"
+
+# KF-34: 쿨다운은 이유와 줄어든 슬롯을 같이 알린다
+check "cooldown_lines: 투입 가능한 작업이 기다릴 때만, 이유·슬롯 수·푸는 법" python3 - <<'PY'
+import sys, time; sys.path.insert(0, "orchestration/tools")
+import status
+md = {"caps": {"claude": 4, "grok": 2}, "cooldowns": {"grok": {"until": time.time() + 86340, "reason": "Orca에서 꺼진 에이전트(Orca 설정에서 켠 뒤 models.py cooldown --clear)"}}}
+ln = status.cooldown_lines({"models": md, "ready": ["A", "B"]})
+assert len(ln) == 1 and "grok 1438분(슬롯 2 · Orca에서 꺼진 에이전트" in ln[0].replace("1439", "1438") and "동시 상한이 2 줄어 있다" in ln[0] and "cooldown --clear" in ln[0], ln
+assert status.cooldown_lines({"models": md, "ready": []}) == [] and status.cooldown_lines({"models": {"cooldowns": {}}, "ready": ["A"]}) == []
+assert "이유 기록 없음" in status.cooldown_note("grok", {"until": time.time() + 60}, {})
+PY
+
+# KF-21: 보완의 기준 브랜치가 원격보다 뒤처졌으면 당긴다
+git branch req/X-SC int/api
+git worktree add -q "$W/kf2-wk" -b wk-sc req/X-SC; (cd "$W/kf2-wk" && mkdir -p api && echo impl > api/sc.py && git add -A && git commit -qm "[X-SC] 구현" && git push -q origin HEAD:req/X-SC)
+git worktree remove --force "$W/kf2-wk"; git fetch -q origin
+check "launch.catch_up_base: 워커가 원격에만 올려 뒤처진 로컬 작업 브랜치를 당긴다 · 갈라졌으면 멈춘다" python3 - <<'PY'
+import subprocess, sys; sys.path.insert(0, "orchestration/tools")
+import launch, kitlib
+repo = kitlib.repo_root(); cfg = kitlib.load_config(repo)
+g = lambda *a: subprocess.run(["git", *a], capture_output=True, text=True).stdout.strip()
+assert g("rev-parse", "req/X-SC") != g("rev-parse", "origin/req/X-SC")
+ok, note = launch.catch_up_base(repo, cfg, "req/X-SC", True)
+assert ok and "1커밋 뒤처졌다" in note and g("rev-parse", "req/X-SC") != g("rev-parse", "origin/req/X-SC"), note   # dry-run은 옮기지 않는다
+ok, note = launch.catch_up_base(repo, cfg, "req/X-SC", False)
+assert ok and "당겼다" in note and g("rev-parse", "req/X-SC") == g("rev-parse", "origin/req/X-SC"), note
+assert launch.catch_up_base(repo, cfg, "req/X-SC", False) == (True, "")
+subprocess.run(["git", "branch", "-f", "req/X-DV", "int/api"]); subprocess.run(["git", "update-ref", "refs/remotes/origin/req/X-DV", g("rev-parse", "origin/req/X-SC")])
+c = g("commit-tree", g("rev-parse", "int/api^{tree}"), "-p", g("rev-parse", "int/api"), "-m", "local only")
+subprocess.run(["git", "update-ref", "refs/heads/req/X-DV", c])
+ok, note = launch.catch_up_base(repo, cfg, "req/X-DV", False)
+assert not ok and "갈라졌다" in note, note
+PY
+
+# KF-25: push하지 않은 로컬 메인에 들어 있는 것도 '들어 있음'
+git commit -q --allow-empty -m "[L0] 로컬에만 있는 메인 커밋"
+check "worktree_sweep: 원격 메인에는 없고 로컬 메인에만 들어 있는 커밋도 들어 있음으로 본다" python3 - <<'PY'
+import subprocess, sys; sys.path.insert(0, "orchestration/tools")
+import worktree_sweep as ws, kitlib
+repo = kitlib.repo_root(); cfg = kitlib.load_config(repo)
+head = subprocess.run(["git", "rev-parse", "main"], capture_output=True, text=True).stdout.strip()
+refs = ws.refs_of(repo, cfg, "main")
+assert refs == ["refs/remotes/origin/main", "refs/heads/main"], refs
+assert ws.merged_into(repo, head, "refs/remotes/origin/main")[1] != "ancestor"
+assert ws.merged_any(repo, head, refs) == (True, "ancestor")
+assert ws.refs_of(repo, cfg, "int/api") == ["refs/remotes/origin/int/api"]      # 같은 커밋이면 하나만
+PY
+git worktree add -q "$W/kf2-cw" -b req/X-CW main
+o=$($K2 $T/cleanup_worker.sh --dry-run kf2-cw req/X-CW main 2>&1); rc=$?
+check "cleanup_worker: HEAD가 원격 메인에는 없어도 로컬 메인에 들어 있으면 정리 조건 충족" bash -c 'test "$1" = 0 && grep -q "조건 충족: kf2-cw" <<<"$0"' "$o" "$rc"
+git worktree remove --force "$W/kf2-cw"; git branch -q -D req/X-CW
+
+# KF-22 · KF-24 · KF-29 · KF-31: 검토 명세
+echo "- 매니저가 정한 것: 재현은 입력 파일 셋으로만" > orchestration/specs/X-SC.review.extra.md
+python3 $T/render_spec.py --review X-SC >/dev/null; python3 $T/render_spec.py --review --suffix r2 X-SC >/dev/null
+cp orchestration/specs/X-SC.review.md "$W/kf2-rv1.md"; git commit -q --allow-empty -m "[L0] 메인이 움직였다"; python3 $T/render_spec.py --review X-SC >/dev/null
+check "검토 명세: 범위 확인 기준은 원격 이름이 아니라 워크트리가 갈라진 자리(로컬 메인과의 공통 조상) · 메인이 움직여도 다시 만든 명세가 같다(해시를 넣지 않는다)" bash -c 'grep -q "git merge-base HEAD main 2>/dev/null || git merge-base HEAD origin/main" orchestration/specs/X-SC.review.md && ! grep -q "diff --name-only origin/main...HEAD" orchestration/specs/X-SC.review.md && cmp -s orchestration/specs/X-SC.review.md "$0"' "$W/kf2-rv1.md"
+check "검토 명세: 반례 파일은 repro_*(시험 수집 이름 금지) · 금지 목록형 보장이면 허용 목록 전환을 권고" bash -c "grep -q 'repro_\*' orchestration/specs/X-SC.review.md && grep -q '허용 목록 전환' orchestration/specs/X-SC.review.md"
+check "검토 2회차 명세: <ID>.review.extra.md가 붙고, 앞 회차 보고서 위치와 좁은 확인 안내가 들어간다(1회차에는 없다)" bash -c "grep -q '매니저가 정한 것: 재현은 입력 파일 셋으로만' orchestration/specs/X-SC.review-r2.md && grep -q '^## 앞 회차' orchestration/specs/X-SC.review-r2.md && grep -q 'X-SC-RV: ' orchestration/specs/X-SC.review-r2.md && ! grep -q '^## 앞 회차' orchestration/specs/X-SC.review.md"
+python3 $T/render_spec.py X-SC >/dev/null
+check "구현 명세: 막는 보장은 허용 목록으로(보장 절·점검표 기본 항목) · W0 F-03은 증적 폴더를 시험 수집에서 뺀다" bash -c "grep -q '허용 목록으로 구현한다' orchestration/specs/X-SC.md && grep -q '막는 보장은 허용 목록' orchestration/specs/X-SC.md && grep -q '전체 시험은 증적 폴더(docs/)를 수집하지 않게 설정한다' orchestration/tasks.yaml"
+python3 - <<'PY'
+import re
+p = "orchestration/tasks.yaml"; s = open(p, encoding="utf-8").read()
+s = s.replace("  guarantees: [한 가지]\n  out_of_scope: [나머지]\n  agent: claude\n  model: claude-test\n  status: todo", "  guarantees: [모든 유한 값에서 지수 백오프가 넘치지 않는다]\n  out_of_scope: [나머지]\n  agent: claude\n  model: claude-test\n  status: todo")
+open(p, "w", encoding="utf-8").write(s)
+PY
+check "validate_dag: '모든 유한 값' 같은 열린 범위 약속을 경고한다" bash -c "python3 $T/validate_dag.py 2>&1 | grep -q \"X-T1: 열린 약속 '모든 유한 값\""
+
+# KF-28: 매니저의 한 바퀴(advance --tick) — 전이·투입·커밋·정지 점검을 한 번의 호출로
+git add -A; git commit -qm "[L0] 시험 준비"
+: > "$W/kf2.log"
+o=$($K2 FAKE2_LOG="$W/kf2.log" python3 $T/advance.py --tick --dry-run 2>&1)
+check "advance --tick --dry-run: 무엇을 낼지만 보이고 아무것도 바꾸지 않는다" bash -c 'grep -q "^\[자동\] X-T1: 투입(dry-run)" <<<"$0" && ! grep -q "worker-start" "$1" && test -z "$(git status --porcelain)"' "$o" "$W/kf2.log"
+o=$($K2 FAKE2_LOG="$W/kf2.log" python3 $T/advance.py --tick 2>&1); rc=$?
+check "advance --tick: 투입 가능한 작업을 내고(running), 상태를 경로 지정으로 커밋하고, 정지 점검을 붙여 낸다" bash -c 'test "$1" = 0 && grep -q "^\[자동\] X-T1: 투입" <<<"$0" && grep -q "^\[자동\] 상태 커밋 " <<<"$0" && grep -q "^정지 점검: " <<<"$0" && grep -q "orchestration worker-start" "$2" && grep -A16 "id: X-T1" orchestration/tasks.yaml | grep -q "status: running" && git log -1 --format=%s | grep -q "^\[L0\] advance: X-T1: 투입" && test -z "$(git status --porcelain -- orchestration/tasks.yaml orchestration/state/dispatch.tsv)"' "$o" "$rc" "$W/kf2.log"
+echo "# 손댄 도구" >> orchestration/tools/kitcfg.py; echo x > orchestration/state/tick-note.md
+o=$($K2 python3 $T/advance.py --tick 2>&1)
+check "advance --tick: 커밋에 도구·템플릿 변경은 담지 않는다(키트 적용 중인 변경과 섞이지 않게)" bash -c 'git status --porcelain -- orchestration/tools/kitcfg.py | grep -q "^ M" && ! git show --stat --format= HEAD | grep -q "tools/kitcfg.py"'
+git checkout -q -- orchestration/tools/kitcfg.py
+sedi 's/^    max_running: 6/    max_running: 1/' orchestration/kit.yaml
+python3 - <<'PY'
+p = "orchestration/tasks.yaml"; s = open(p, encoding="utf-8").read()
+s += "- id: X-T2\n  title: 상한 시험\n  layer: L2\n  module: api\n  branch: req/X-T2\n  base: int/api\n  deps: []\n  write_scope: [api/t2.py]\n  acceptance: [동작한다]\n  guarantees: [한 가지]\n  out_of_scope: [나머지]\n  agent: claude\n  model: claude-test\n  status: todo\n"
+open(p, "w", encoding="utf-8").write(s)
+PY
+o=$($K2 python3 $T/advance.py --tick 2>&1)
+check "advance --tick: 동시 상한(flow.tick.max_running)에 걸리면 내지 않고 그렇게 알린다" bash -c 'grep -q "^\[참고\] 투입 가능 1건(X-T2)은 동시 상한 1" <<<"$0" && ! grep -q "X-T2: 투입$" <<<"$0"' "$o"
+
+# KF-28: 인계 메모 한 번에 · 교체 한 번에
+python3 $T/task_status.py X-SC review >/dev/null 2>&1
+python3 - <<'PY'
+import sys; sys.path.insert(0, "orchestration/tools")
+import store, kitlib
+store.update_task(kitlib.repo_root(), kitlib.load_config(kitlib.repo_root()), "X-SC", {"hold": "범위 결정 필요: 계열 배열 직렬화 2회 연속"})
+kitlib.log_event(kitlib.repo_root(), "advance:판단", "X-SC", text="범위 결정 필요: 계열 배열 직렬화 2회 연속 → hold로 묶었다")
+PY
+o=$($K2 python3 $T/handoff.py --note '마스터에 D-30 답을 약속했다' 2>&1)
+check "handoff.py(초안): 화면에만 보이고 파일을 쓰지 않는다" bash -c 'grep -q "마스터에 D-30 답을 약속했다" <<<"$0" && grep -q "초안이다" <<<"$0" && ! test -f orchestration/state/handoff/manager.md' "$o"
+: > "$W/kf2.log"
+o=$($K2 FAKE2_LOG="$W/kf2.log" python3 $T/handoff.py --note '마스터에 D-30 답을 약속했다' --note 'F-05 워커에 준 답(설정 범위 닫기)은 명세에 아직 없다' --commit --send 2>&1); rc=$?
+check "handoff.py --commit --send: 보류·최근 [판단]은 도구가 채우고, 직접 적은 줄을 넣어 커밋하고, 마스터에 '인계 준비 완료'를 보낸다" bash -c 'test "$1" = 0 && f=orchestration/state/handoff/manager.md && grep -q "^- 마스터에 D-30 답을 약속했다" $f && grep -q "^- X-SC: 범위 결정 필요" $f && grep -q "X-SC: 범위 결정 필요: 계열 배열 직렬화 2회 연속 → hold" $f && git log -1 --format=%s | grep -q "^\[L0\] 매니저 인계 메모" && grep -q "orchestration send --to run:run_m2 --type question --subject 인계 준비 완료" "$2"' "$o" "$rc" "$W/kf2.log"
+o=$($K2 python3 $T/handoff.py --note x --send 2>&1); rc=$?
+check "handoff.py: 커밋 없이 보내지 않는다(2)" bash -c 'test "$1" = 2' "$o" "$rc"
+cat > "$W/kf2-inbox.json" <<'JSON'
+{"run_m2": [{"id": "msg_up1", "type": "question", "subject": "매니저 기동(교체)", "body": "작업 Run run_w2 인수. 진행 중 1 · 다음 할 일 X-SC 범위 결정", "read": 0, "handled": false, "created_at": "NOW", "payload": "{}"}]}
+JSON
+cat > "$W/kf2-workers.json" <<'JSON'
+[{"dispatchId": "ctx_cur00001", "state": "abandoned", "terminal": "term_oldmgr", "terminalState": "retained"}]
+JSON
+: > "$W/kf2.log"
+o=$($K2 FAKE2_LOG="$W/kf2.log" FAKE2_INBOX="$W/kf2-inbox.json" FAKE2_WORKERS="$W/kf2-workers.json" $KIT bootstrap --target "$G" --step swap --wait 5 2>&1); rc=$?
+check "bootstrap --step swap: 새 매니저 띄우기 → 앞 터미널 닫기 → 기동 보고 확인 → dispatch 해제·답장을 한 번에(마스터 왕복 1회)" bash -c 'test "$1" = 0 && grep -q "교체 끝" <<<"$0" && grep -q "^orchestration worker-start --spec-file" "$2" && grep -q "^terminal close --terminal term_oldmgr" "$2" && grep -q "^orchestration worker-abandon --dispatch ctx_ab00001" "$2" && grep -q "^orchestration reply --id msg_up1" "$2" && grep -q "manager_dispatch: \"ctx_ab00001\"" orchestration/kit.yaml' "$o" "$rc" "$W/kf2.log"
+check "swap이 띄운 명세: 인계 메모를 읽게 하고, 바뀐 kit.yaml은 새 매니저가 스스로 커밋한다" bash -c 'f="$(git rev-parse --git-common-dir)/orca-kit/MANAGER.launch.md" && grep -q "orchestration/state/handoff/manager.md" "$f" && grep -q "git add -- orchestration/kit.yaml" "$f"'
+echo '{}' > "$W/kf2-inbox.json"; : > "$W/kf2.log"
+o=$($K2 FAKE2_LOG="$W/kf2.log" FAKE2_INBOX="$W/kf2-inbox.json" FAKE2_WORKERS="$W/kf2-workers.json" $KIT bootstrap --target "$G" --step swap --wait 1 2>&1); rc=$?
+check "bootstrap --step swap: 기동 보고가 안 오면 해제하지 않고 rc 3으로 다음 할 일을 알린다" bash -c 'test "$1" = 3 && grep -q -- "--step abandon" <<<"$0" && ! grep -q "worker-abandon" "$2"' "$o" "$rc" "$W/kf2.log"
+o=$($K2 $KIT bootstrap --target "$G" --step swap --dry-run 2>&1)
+check "bootstrap --step swap --dry-run: 명령만 보인다" bash -c 'grep -q "기동 보고를 240초까지 기다린 뒤" <<<"$0"' "$o"
+
+# KF-35: 피드백 번호는 도구가 매긴다
+FB="env KIT_FEEDBACK_FILE=$W/kf2-feedback.md"
+printf '# 키트 피드백\n\n### KF-34 손으로 적은 것\n- 관찰: x\n\n### KF-35 또 하나\n- 관찰: y\n' > "$W/kf2-feedback.md"
+o=$($FB python3 $T/kitfeedback.py add --title '첫 도구 기록' --seen '관찰' --cost '왕복 1회' --idea '제안' --by 매니저 2>&1)
+for i in 1 2 3 4 5 6; do $FB python3 $T/kitfeedback.py add --title "동시 $i" --seen 관찰 >/dev/null 2>&1 & done; wait
+check "kitfeedback add: 있는 번호 다음부터 매기고, 여섯 세션이 동시에 적어도 번호가 겹치지 않는다" bash -c 'grep -q "^KF-36 기록" <<<"$0" && test "$(grep -c "^### KF-" "$1")" = 9 && test "$(grep "^### KF-" "$1" | cut -d" " -f2 | sort -u | wc -l | tr -d " ")" = 9 && grep -q "^### KF-42 동시" "$1" && grep -q "^- 비용: 왕복 1회" "$1"' "$o" "$W/kf2-feedback.md"
+o=$($FB python3 $T/kitfeedback.py list 2>&1)
+check "kitfeedback list · path: 번호와 제목 · 기본 위치는 git 공용 폴더(커밋되지 않는다)" bash -c 'grep -q "^KF-36 첫 도구 기록" <<<"$0" && python3 orchestration/tools/kitfeedback.py path | grep -q "/.git/orca-kit/kit-feedback.md$"' "$o"
 cd "$W"
 
 echo

@@ -539,9 +539,18 @@ def failed_keys(outs, tid):
 def running_by_agent(rows, tasks, live_dids=None):
     """에이전트별 진행 중 워커 수. live_dids(Orca가 진행 중이라고 본 dispatch)가 있으면 그것으로, 없으면 tasks.yaml running으로 어림한다."""
     cnt = {}
+
+    def idle_l1(r):
+        """미리 띄워 둔 통합 세션(L1)이 머지 지시를 기다리는 중인가: 그 작업의 L2 선행이 아직 다 merged가 아니다.
+        이런 세션은 거의 내내 대기라 구독 동시 상한에 세지 않는다(세면 구현 워커가 설 자리를 잃는다)."""
+        t = tasks.get(r.get("kit_id")) or {}
+        if str(t.get("layer")) != "L1" or r.get("mode") not in ("new", "handoff"):
+            return False
+        deps = [tasks.get(d) or {} for d in kitlib.as_list(t.get("deps"))]
+        return any(str(d.get("layer")) == "L2" and str(d.get("status", "")).lower() != "merged" for d in deps)
     if live_dids is not None:
         for r in rows:
-            if r["did"] in live_dids and r["agent"]:
+            if r["did"] in live_dids and r["agent"] and not idle_l1(r):
                 cnt[r["agent"]] = cnt.get(r["agent"], 0) + 1
         return cnt
     last = {}

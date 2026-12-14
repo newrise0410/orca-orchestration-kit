@@ -6,7 +6,7 @@
 #   module: core(항상) / run(실행 격리) / ros2(ROS 2 프로필)  (검토 단계 review는 kit.py가 kit.yaml·docs/README.md에 렌더링)
 #   render: true면 {{...}}를 채운다. keep: 설치 때 남겨 둘 자리표시자(부트스트랩에서 채움)
 #   mode:  실행 권한 등 (기본 644)
-version: 0.25.0
+version: 0.26.0
 
 files:
   # ── 공통 규칙
@@ -78,6 +78,8 @@ files:
   - {src: tools/sync_main.sh, dst: orchestration/tools/sync_main.sh, kind: managed, module: core, mode: "755"}
   # ── 대시보드
   - {src: tools/digest.py, dst: orchestration/tools/digest.py, kind: managed, module: core, mode: "755"}
+  - {src: tools/handoff.py, dst: orchestration/tools/handoff.py, kind: managed, module: core, mode: "755"}
+  - {src: tools/kitfeedback.py, dst: orchestration/tools/kitfeedback.py, kind: managed, module: core, mode: "755"}
   - {src: tools/dashboard/build.py, dst: orchestration/tools/dashboard/build.py, kind: managed, module: core, mode: "755"}
   - {src: tools/dashboard/serve.sh, dst: orchestration/tools/dashboard/serve.sh, kind: managed, module: core, mode: "755"}
   - {src: tools/dashboard/snapshot.sh, dst: orchestration/tools/dashboard/snapshot.sh, kind: managed, module: core, mode: "755"}

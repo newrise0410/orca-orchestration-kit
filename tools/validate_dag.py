@@ -94,7 +94,7 @@ def scope_overlap(a, b):
     return False
 
 
-OPEN_PROMISE = re.compile(r"언제나|언제 \S*도|항상|어떤 경우에도|모든 경우|모든 입력|완전히|절대|무엇이든|빠짐없이|"
+OPEN_PROMISE = re.compile(r"언제나|언제 \S*도|항상|어떤 경우에도|모든 경우|모든 입력|모든 (?:유한 |가능한 )?값|임의의 (?:값|입력)|완전히|절대|무엇이든|빠짐없이|"
                           r"\balways\b|\bany (?:input|case|time)\b|\ball (?:cases|inputs)\b|\bnever\b|\bguarantee[sd]? (?:that )?no\b", re.I)
 VAGUE_PROMISE = re.compile(r"적절히|적절한|적절하게|안정적으로|원활히|원활하게|충분히|충분한|알맞게|합리적으로|"
                            r"\bproperly\b|\bappropriately\b|\brobustly\b|\bgracefully\b|\badequately\b", re.I)

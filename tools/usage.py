@@ -5,6 +5,12 @@
   python3 orchestration/tools/usage.py --since 24h     # 기간(분 m · 시간 h · 일 d)
   python3 orchestration/tools/usage.py --task F-07 --json
   python3 orchestration/tools/usage.py --growth        # 매니저 세션의 문맥을 키운 것(명령별 도구 결과 크기). --task <ID>면 그 작업의 세션
+  python3 orchestration/tools/usage.py --growth --role master    # 마스터 세션(저장소 루트에서 도는, 명세로 시작하지 않은 세션)
+  python3 orchestration/tools/usage.py --growth --session 3f2a   # 세션 ID 앞머리로 하나를 고른다
+  python3 orchestration/tools/usage.py --roles         # 저장소 루트 세션들의 역할(매니저·마스터·판단)과 지금 문맥
+
+매니저와 마스터는 같은 폴더(저장소 루트)에서 돈다. 매니저 세션은 받은 명세로 가린다: 첫 글에 kit.yaml orca.manager_dispatch가
+들어 있는 세션이 지금 매니저다(Orca가 워커에게 주는 머리말에 dispatch ID가 있다). 없으면 매니저 명세 제목으로 시작한 가장 최근 세션.
 
 비용은 '호출 수 × 그때의 문맥 크기'다(시험 실행 자체는 토큰을 쓰지 않는다). 문맥 = 캐시 읽기 + 캐시 쓰기 + 입력.
 '시험 관련'은 그 호출의 셸 명령이 pytest·test.sh·smoke·build.sh·vitest·slot.sh·run_logged·kill -0·wait "$pid"·.log를
@@ -200,6 +206,89 @@ def latest(worktree, since=0):
     return None
 
 
+MANAGER_RX = re.compile(r"작업관리 세션\(매니저\) 운영 명세|인수 기동 \(매니저 교체\)")
+JUDGE_RX = re.compile(r"오케스트레이션의 \*\*판단 세션\*\*")
+WORKER_RX = re.compile(r"You are a dispatched worker|dispatched worker")
+_HEAD_CACHE = {}
+
+
+def session_head(path, max_lines=80, max_msgs=3):
+    """세션이 처음 받은 글(명세가 여기 있다): 앞 max_lines줄 안의 사용자 글 max_msgs개. 도구 결과는 보지 않는다
+    (마스터가 MANAGER.md를 읽은 것을 매니저 명세로 잘못 보지 않게)."""
+    key = str(path)
+    if key in _HEAD_CACHE:
+        return _HEAD_CACHE[key]
+    buf = []
+    try:
+        with open(path, encoding="utf-8", errors="ignore") as fh:
+            for i, ln in enumerate(fh):
+                if i >= max_lines or len(buf) >= max_msgs:
+                    break
+                try:
+                    j = json.loads(ln)
+                except ValueError:
+                    continue
+                m = j.get("message") if j.get("type") == "user" else None            # Claude Code
+                if m is None and (j.get("payload") or {}).get("role") == "user":     # codex rollout
+                    m = j["payload"]
+                if not isinstance(m, dict):
+                    continue
+                c = m.get("content")
+                if isinstance(c, list):
+                    c = "\n".join(str(x.get("text") or "") for x in c
+                                  if isinstance(x, dict) and x.get("type") in ("text", "input_text"))
+                if isinstance(c, str) and len(c.strip()) > 50:
+                    buf.append(c)
+    except OSError:
+        pass
+    _HEAD_CACHE[key] = "\n".join(buf)
+    return _HEAD_CACHE[key]
+
+
+def session_role(path, manager_dispatch=""):
+    """세션 기록 하나의 역할 → (역할, 지금 매니저인가). 역할: manager | judge | worker | master.
+    master는 '명세로 시작하지 않은 세션'이다(사람이 연 세션). 지금 매니저 = 첫 글에 kit.yaml orca.manager_dispatch가 든 세션."""
+    head = session_head(path)
+    if MANAGER_RX.search(head):
+        return "manager", bool(manager_dispatch) and manager_dispatch in head
+    if JUDGE_RX.search(head):
+        return "judge", False
+    if WORKER_RX.search(head):
+        return "worker", False
+    return "master", False
+
+
+def root_sessions(repo, cfg, since=0):
+    """저장소 루트에서 돈 세션들 → [{kind, file, role, current, mtime}] (최근 것부터)."""
+    md = str(kitlib.cfg_get(cfg, "orca.manager_dispatch", "") or "")
+    out = []
+    for kind, f in session_files(str(repo), since):
+        role, cur = session_role(f, md)
+        out.append({"kind": kind, "file": f, "role": role, "current": cur, "mtime": os.path.getmtime(f)})
+    return sorted(out, key=lambda x: -x["mtime"])
+
+
+def root_session(repo, cfg, role="manager", since=0):
+    """저장소 루트 세션 가운데 그 역할의 것 하나 → {kind, file, role, current, mtime} | None.
+    매니저: dispatch ID가 맞는 세션이 먼저고, 없으면 매니저 명세로 시작한 가장 최근 세션. 다른 역할: 가장 최근 세션.
+    '저장소 루트의 가장 최근 세션'을 매니저로 보면 마스터를 재게 된다(현장: 멀쩡한 매니저를 바꿀 뻔했고, 진짜 초과는 놓쳤다)."""
+    rs = [r for r in root_sessions(repo, cfg, since) if r["role"] == role]
+    if role == "manager":
+        cur = [r for r in rs if r["current"]]
+        if cur:
+            return cur[0]
+    return rs[0] if rs else None
+
+
+def find_session(repo, cfg, prefix, since=0):
+    """세션 ID 앞머리로 이 저장소(루트와 워크트리)의 세션 하나 → (이름표, 종류, 파일) | None."""
+    for tid, wt in worktrees(repo, cfg):
+        for kind, f in session_files(wt, since):
+            if Path(f).stem.startswith(prefix) or Path(f).stem.split("-", 1)[-1].startswith(prefix):
+                return tid, kind, f
+    return None
+
+
 GROW_RX = re.compile(r"((?:status|advance|launch|digest|usage|models|gate|quota_\w+|worktree_sweep|validate_dag|task_status|render_spec)\.(?:py|sh)[^|;&\n]{0,40}"
                      r"|orca(?:\S*)? orchestration \S+|orca(?:\S*)? skills get \S+|git (?:show|diff|log|status|fetch|grep)\b[^|;&\n]{0,50}"
                      r"|(?:cat|sed|grep|head|tail|awk|rg)\s[^|;&\n]{0,60})")
@@ -270,15 +359,31 @@ def growth(path):
             "singles": sorted(singles, reverse=True)[:5]}
 
 
-def show_growth(repo, cfg, task, since, top=15):
-    """매니저(저장소 루트) 또는 한 작업의 가장 최근 세션에서 문맥을 키운 것. 호출마다 그때의 문맥을 다시 읽으므로,
+def show_growth(repo, cfg, task, since, top=15, role="manager", session=""):
+    """매니저(기본)·마스터 세션, 한 작업의 가장 최근 세션, 또는 ID로 고른 세션에서 문맥을 키운 것. 호출마다 그때의 문맥을 다시 읽으므로,
     한 번 읽은 큰 결과는 세션이 끝날 때까지 호출 수만큼 값을 치른다."""
-    wts = [(tid, wt) for tid, wt in worktrees(repo, cfg) if (str(tid).startswith(task) if task else Path(wt).resolve() == Path(repo).resolve())]
-    if not task and not wts:
-        wts = [("매니저", str(repo))]
-    files = [(os.path.getmtime(f), tid, f) for tid, wt in wts for kind, f in session_files(wt, since) if kind == "claude"]
+    if session:
+        hit = find_session(repo, cfg, session, 0)
+        if not hit or hit[1] != "claude":
+            print(f"세션 {session}: 이 저장소의 Claude 세션 기록에서 찾지 못했다(usage.py --roles로 ID를 본다)")
+            return 0
+        files = [(os.path.getmtime(hit[2]), hit[0], hit[2])]
+    elif task:
+        wts = [(tid, wt) for tid, wt in worktrees(repo, cfg) if str(tid).startswith(task)]
+        files = [(os.path.getmtime(f), tid, f) for tid, wt in wts for kind, f in session_files(wt, since) if kind == "claude"]
+    else:
+        r = root_session(repo, cfg, role, since)
+        label = {"manager": "매니저", "master": "마스터", "judge": "판단"}.get(role, role)
+        if r:
+            label += "" if role != "manager" or r["current"] else "(dispatch 불일치: 명세 제목으로 고름)"
+        elif role == "manager":   # 매니저 명세로 시작한 세션이 없다(손으로 연 세션을 매니저로 쓰는 경우): 가장 최근 루트 세션을 보되 그렇게 적는다
+            rs = root_sessions(repo, cfg, since)
+            r = rs[0] if rs else None
+            label = "저장소 루트의 가장 최근 세션(매니저 명세로 시작한 세션 없음)"
+        files = [(r["mtime"], label, r["file"])] if r and r["kind"] == "claude" else []
     if not files:
-        print("Claude 세션 기록 없음" + (f" (작업 {task})" if task else " (저장소 루트의 매니저 세션)") + " — codex 기록은 이 표를 지원하지 않는다")
+        what = f" (작업 {task})" if task else f" (저장소 루트의 {'매니저' if role == 'manager' else role} 세션)"
+        print("Claude 세션 기록 없음" + what + " — codex 기록은 이 표를 지원하지 않는다. 세션 목록: usage.py --roles")
         return 0
     _, tid, f = max(files)
     g = growth(f)
@@ -298,6 +403,22 @@ def show_growth(repo, cfg, task, since, top=15):
     print("첫 호출의 문맥은 일을 시작하기 전에 깔린 것이다(에이전트 지시문·도구 정의·프로필의 플러그인·MCP 안내 + 받은 명세). "
           "줄이려면 그 세션이 쓰는 프로필에서 안 쓰는 플러그인·MCP를 끈다.\n"
           "큰 줄이 보고서·문서 통째 읽기면 digest.py로, kit.yaml 통째 읽기면 kitcfg.py --brief로, 도구 소스 읽기면 그 도구의 --help로 바꾼다.")
+    return 0
+
+
+def show_roles(repo, cfg, since):
+    """저장소 루트 세션들의 역할과 지금 문맥(어느 세션이 매니저로 재지는지 확인하는 표)."""
+    rs = root_sessions(repo, cfg, since)
+    if not rs:
+        print("저장소 루트의 세션 기록 없음")
+        return 0
+    name = {"manager": "매니저", "master": "마스터", "judge": "판단", "worker": "워커"}
+    print("| 세션 | 역할 | 호출 | 첫 호출 → 지금 | 마지막 활동 |\n|---|---|---|---|---|")
+    for r in rs:
+        s_ = summarize(r["kind"], r["file"]) or {}
+        age = int((time.time() - r["mtime"]) // 60)
+        print(f"| {r['kind']} {Path(r['file']).stem[:8]} | {name.get(r['role'], r['role'])}{' (지금)' if r['current'] else ''} | {s_.get('calls', 0)} | "
+              f"{k(s_.get('base', 0))} → {k(s_.get('last', 0))} | {age}분 전 |")
     return 0
 
 
@@ -389,14 +510,19 @@ def main(argv=None):
     ap.add_argument("--min-calls", dest="min_calls", type=int, default=1)
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--baseline", action="store_true", help="세션이 일을 시작하기 전에 깔리는 문맥(첫 호출)과 그것이 합계에서 차지하는 몫")
-    ap.add_argument("--growth", action="store_true", help="문맥을 키운 것: 매니저(저장소 루트) 세션, 또는 --task의 가장 최근 세션에서 도구 결과를 명령별로 모은다")
+    ap.add_argument("--growth", action="store_true", help="문맥을 키운 것: 매니저 세션(기본), --role master, --session <ID 앞머리>, 또는 --task의 가장 최근 세션에서 도구 결과를 명령별로 모은다")
+    ap.add_argument("--role", choices=["manager", "master", "judge"], default="manager", help="--growth: 저장소 루트 세션 가운데 어느 역할을 볼지")
+    ap.add_argument("--session", default="", help="--growth: 세션 ID 앞머리로 하나를 고른다")
+    ap.add_argument("--roles", action="store_true", help="저장소 루트 세션들의 역할과 지금 문맥")
     ap.add_argument("--repo"), ap.add_argument("--config")
     a = ap.parse_args(argv)
     repo = kitlib.repo_root(a.repo)
     cfg = kitlib.load_config(repo, a.config)
     since = time.time() - parse_since(a.since)
+    if a.roles:
+        return show_roles(repo, cfg, since)
     if a.growth:
-        return show_growth(repo, cfg, a.task, since)
+        return show_growth(repo, cfg, a.task, since, role=a.role, session=a.session)
     rows = []
     for tid, wt in worktrees(repo, cfg):
         if a.task and not str(tid).startswith(a.task):

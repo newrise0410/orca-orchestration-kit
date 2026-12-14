@@ -27,7 +27,13 @@ d=$(git worktree list --porcelain | awk -v n="$n" '/^worktree /{p=substr($0,10);
 head=$(git -C "$d" rev-parse HEAD)
 wb=$(git -C "$d" symbolic-ref --short -q HEAD || true)
 upr="$P$up"; git rev-parse -q --verify "$upr" >/dev/null || upr="$up"     # 원격에 올리지 않은 상위 브랜치면 로컬 것으로 본다
-how=$(python3 $T/worktree_sweep.py --merged "$head" "$upr") || { echo "보류 $n: ${upr}에 들어 있지 않다(조상이 아니고, 내용도 다 들어 있지 않다)"; exit 1; }
+how=$(python3 $T/worktree_sweep.py --merged "$head" "$upr") || how=""
+# 원격 상위에는 없어도 로컬 상위에 들어 있으면 '들어 있음'이다(보호 브랜치 push를 관문·승인 때로 미루는 저장소)
+if [ -z "$how" ] && [ "$upr" != "$up" ] && git rev-parse -q --verify "refs/heads/$up" >/dev/null; then
+  how=$(python3 $T/worktree_sweep.py --merged "$head" "$up") || how=""
+  [ -n "$how" ] && upr="$up"
+fi
+[ -n "$how" ] || { echo "보류 $n: ${upr}에 들어 있지 않다(조상이 아니고, 내용도 다 들어 있지 않다)"; exit 1; }
 [ -z "$(git -C "$d" status --porcelain)" ] || { echo "보류 $n: 작업 트리에 변경이 있다"; exit 1; }
 # 워커가 100개를 넘는 Run도 있으므로 페이지를 넘겨 전부 읽는다(status.all_workers)
 wl=$(python3 -c "
