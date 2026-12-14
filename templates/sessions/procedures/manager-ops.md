@@ -17,7 +17,7 @@
 | 이번만 모델 바꾸기 | `launch.sh --agent codex --model <id> --effort high <ID>` (작업에 고정: 항목에 `route: <카탈로그 키>`) |
 | status 갱신 | `python3 orchestration/tools/task_status.py <ID> review\|merged` |
 | DAG 검증 | `python3 orchestration/tools/validate_dag.py` — 오류 0이어야 커밋 |
-| 일부러 미루는 작업 | tasks.yaml 항목에 `hold: <사유>` (투입 가능·할당 누락 판정에서 빠진다. 보류 중에는 `advance.py`가 보완·검토를 자동으로 내지 않고 `launch.sh --retry`도 막힌다 — 결정이 나면 `hold`를 지우고 낸다) |
+| 일부러 미루는 작업 | `python3 orchestration/tools/task_status.py <ID> --hold '<사유>'`(풀 때 `--unhold`. 작업의 `hold` 칸 — 투입 가능·할당 누락 판정에서 빠진다. 보류 중에는 `advance.py`가 보완·검토를 자동으로 내지 않고 `launch.sh --retry`도 막힌다 — 결정이 나면 `hold`를 지우고 낸다) |
 | merged 작업 보관 | `launch.sh`가 merged 작업이 `cleanup.auto_archive`(기본 15)건 쌓이면 스스로 옮긴다. 손으로는 `python3 orchestration/tools/archive_tasks.py`. tasks.yaml은 읽을 때마다 문맥에 들어간다 |
 | 깔린 문맥(세션이 일을 시작하기 전의 문맥) | `python3 orchestration/tools/usage.py --baseline` (작업 세션용 프로필의 플러그인·MCP를 줄이면 여기서 보인다) |
 | int/common → {{MAIN_BRANCH}} 반영·전파 | `orchestration/tools/sync_main.sh [--all] [--push]` (체크아웃을 바꾸지 않는다. 원격은 `--push`일 때만) |
@@ -37,7 +37,9 @@
 | 배경 작업 줄 보기(도는 관문·사전 시험, 기다리는 것, 아직 받지 않은 결과) | `python3 orchestration/tools/jobs.py` — 결과는 `advance.py`가 받는다. 대기 중인 것을 빼려면 `jobs.py --drop <ID>` |
 | 사전 시험이 무엇을 돌릴지 보기(바뀐 모듈의 시험만인지, 전체인지와 그 까닭) | `python3 orchestration/tools/gate.py --check --dry-run <ID>` |
 | 쉬는 시험 임시 폴더 지우기('임시 폴더 여유 적음'일 때) | `python3 orchestration/tools/worktree_sweep.py --test-tmp --apply` |
-| 회차 상한에 걸린 작업 닫기(마스터의 답대로) | 한계를 적고 병합: `python3 orchestration/tools/advance.py --accept <ID> --limits '<남기는 한계>'`(보류 해제 → 카드·의사결정기록에 한계 → 병합 관문 → 추적표 ◐). 보장 축소: `task_status.py <ID> --rm/--add guarantees …` 뒤 `advance.py --decide <ID> --narrow --note '<결정>'`(한 회차 더). 상한: `kit.yaml flow.max_rounds`(기본 5, 후속 작업 3) · 작업의 `max_rounds` |
+| 회차 상한에 걸린 작업 닫기(마스터의 답대로) | 한계를 적고 병합: `python3 orchestration/tools/advance.py --accept <ID> --limits '<남기는 한계>'`(보류 해제 → 카드·의사결정기록에 한계 → 병합 관문 → 추적표 ◐). 보장 축소: `task_status.py <ID> --rm/--add guarantees …` 뒤 `advance.py --decide <ID> --narrow --note '<결정>'`(한 회차 더). 지정한 지적만 한 회차 더: `advance.py --extend <ID> --only H1,M1 --limits '<나머지를 한계로>'`(회차 상한 +1 → 한계를 작업의 `limits`·의사결정기록에 → 그 지적만 고치는 보완. 다음 검토 명세에 '알려진 한계'로 들어가 다시 차단 사유가 되지 않는다). 상한: `kit.yaml flow.max_rounds`(기본 5, 후속 작업 3) · 작업의 `max_rounds` |
+| 결정을 작업 변경으로(후속 작업·보장 문구·인계) | 작업 하나 보기: `python3 orchestration/tools/task_status.py <ID> --show`. 후속 작업: `task_status.py --new <새ID> --from <부모ID> --title '<제목>' --guarantee '<보장>' [--guarantee …] [--scope <경로> …] [--out '<범위 밖>'] [--dep <ID>] [--dep-of <통합·체계 작업 ID>] [--note '<인계>'] [--decision 'D-nn …']`(부모의 계층·모듈·기준 브랜치·요구를 물려받고 `tasks.yaml` 항목과 카드를 쓴다. `--dry-run`으로 미리 본다). 보장 n번 문구: `task_status.py <ID> --set-guarantee <n> '<문구>'`. 인계 한 줄: `task_status.py <ID> --note '<한 줄>'`(빼기: `--rm notes '<앞부분>'`). `tasks.yaml`·`*.extra.md`를 열지 않는다 |
+| 떨어진 관문·사전 시험을 다시 돌리기 | `python3 orchestration/tools/jobs.py --requeue <ID> [gate\|check]`(배경 줄에 다시 세운다. 결과는 다음 `--tick`이 받는다 — `gate.py`를 손으로 돌려 세션을 붙잡지 않는다). 흔들린 시험 목록: `python3 orchestration/tools/gate.py --flaky` |
 | 효과 지표(처리 시간·겹침·재작업·복구·자동 전이) | `python3 orchestration/tools/metrics.py --since 7d [--tokens]` (이정표마다 지표 문서에) |
 | 전체 시험 동시 수 제한 | `orchestration/tools/slot.sh test -- <시험 명령>` (줄은 status.py의 '슬롯 대기'·'슬롯 줄', 수는 kit.yaml `slots.test`) |
 | 작업의 지금 상태(카드: 회차·열린 지적·결정·다음 행동) | `python3 orchestration/tools/digest.py <ID>` — 지적 하나는 `'<ID>#H2'`, 보고서 머리 칸은 `<검토 ID> --head`. 상한 1.5천 자(`--full`은 절·앵커를 정했을 때만) |
@@ -56,10 +58,10 @@
 - **워커 질문:** 명세·요구·기존 결정으로 답할 수 있으면 `orca orchestration reply --id <msg> --body '...'`로 바로 답한다. **사용자 결정이 필요한 것만** `send --to run:<마스터 Run> --type question`으로 올린다. 추측으로 확정하지 않는다.
 - **사용자 결정 대기 목록:** 마스터가 사용자에게 올린 결정은 `orchestration/state/decisions_pending.md`에 `- [ ] <날짜> <결정할 것> — 선택지, 권고, 막히는 작업`으로 적고, 답이 오면 `[x]`로 닫은 뒤 의사결정기록에 행을 남긴다. 그 결정 없이 갈 수 있는 작업은 계속 내고, 막히는 작업에만 `hold`를 건다.
 - **인터페이스 변경:** 내부 인터페이스는 즉시 결정·반영하고 하류에 전파한다. 외부 시스템에 영향이 있을 때만 마스터에 보고한다.
-- **관례는 즉시 하류로.** 워커 보고에서 나온 관례는 계약 문서에 올리고, 아직 투입하지 않은 작업에는 `orchestration/specs/<ID>.extra.md`(인계 사항)로 넣는다. 렌더러가 명세 끝에 붙인다.
+- **관례는 즉시 하류로.** 워커 보고에서 나온 관례는 계약 문서에 올리고, 아직 투입하지 않은 작업에는 인계 한 줄로 넣는다: `task_status.py <ID> --note '<한 줄>'`(명세의 '인계 사항' 절에 들어간다). 긴 인계(표·여러 문단)만 `orchestration/specs/<ID>.extra.md`로 두고, 그것도 마스터·사람이 쓴다.
 - **공통 결함은 한 곳에서.** 여러 워커가 같은 인프라 결함을 보고하면 각자 우회시키지 말고 인프라 작업(F-xx)으로 고친다.
 - **지시와 후속 일 (L-06, L-07).** Orca에서 `send --to dispatch:<id>`는 일하는 워커에게는 현재 턴이 끝난 뒤 전달되고, 끝난 워커에게는 후속 Task로 열린다(receipt가 어느 쪽인지 말한다). 어느 쪽이든 원 명세의 범위에 섞이지 않는다.
-  - 범위를 넓히거나 끝난 작업 뒤에 생긴 일은 **tasks.yaml 항목·명세를 만들어 새 작업으로 낸다**(`launch.sh <새 ID>`, 지적 수정은 `--retry`). 정본·대시보드·정리 도구가 tasks.yaml을 기준으로 한다.
+  - 범위를 넓히거나 끝난 작업 뒤에 생긴 일은 **새 작업으로 만들어 낸다**(`task_status.py --new <새 ID> --from <부모 ID> …` → `launch.sh <새 ID>`, 지적 수정은 `--retry`). 정본·대시보드·정리 도구가 tasks.yaml을 기준으로 한다.
   - send는 짧은 정보(경로 정정, 참고 사실)에만 쓰고 receipt를 확인한다. **워커 터미널에 직접 입력하지 않는다**(미제출 초안으로 남아 양쪽이 서로를 기다린 사례).
   - 정리·해제 전에 `worker-show`로 그 워커에 남은 후속 디스패치가 없는지 본다. 상시 워커는 지시마다 디스패치가 새로 생기므로 보내기 전에 `worker-list`로 최신 디스패치를 확인한다.
 - **모델은 라우팅에 맡긴다.** `launch.sh`가 작업마다 난이도·태그를 분류해 구독·모델·effort를 고른다(`orchestration/models.yaml`). 투입 출력의 `라우팅:` 줄을 본다.
@@ -98,7 +100,7 @@
 - **조사는 조사 워커가 한다 — 매니저는 코드를 읽지 않는다.** 가벼운 하네스로 시작 문맥을 25k 줄였는데 매니저가 20분에 144k 느는 것은 그대로였다: 보완·검토 기준을 손으로 쓰려고 소스(`git show <브랜치>:<파일>`)·관문 시험 로그·검토 보고서 전문을 읽은 것이 95천 자였다(요약 도구의 상한을 돌아갔다). 그 글은 세션이 끝날 때까지 호출마다 다시 읽힌다.
   - **조사 답으로 정한다:** `advance.py --investigate <ID> '<질문>'`의 답이 `[판단] <ID>: 조사 답(qN)`으로 오면 그 한 줄로 정한다 — 범위 결정이면 `--decide`, 지적이 맞으면 보완이 이미 나가 있다, 사용자 몫이면 마스터에 질문. 답을 직접 확인하려고 코드를 열지 않는다(의심되면 질문을 좁혀 한 번 더 낸다).
   - **질문은 사실 하나로.** '이 구현이 맞나'가 아니라 '`load()`가 `data/` 밖 경로를 받는가, 받으면 어느 줄에서'. 볼 파일을 알면 `--files`로 준다.
-  - **회차별 기준 파일을 쓰지 않는다.** 검토 보고의 지적은 `advance.py`가 보완 명세로 넘긴다(`state/advance/<검토 ID>.report.md`). `orchestration/specs/<ID>.extra.md`는 **투입 전** 인계 사항(인터페이스 결정 등)에만 쓰고, 회차마다 새로 쓰지 않는다. 조사 워커의 근거를 보완 기준으로 쓰려면 그 파일을 넘긴다: `launch.sh --retry orchestration/state/advance/<ID>.ask-qN.md --suffix rN <ID>`.
+  - **회차별 기준 파일을 쓰지 않는다.** 검토 보고의 지적은 `advance.py`가 보완 명세로 넘긴다(`state/advance/<검토 ID>.report.md`). 투입 전 인계 사항(인터페이스 결정 등)은 `task_status.py <ID> --note '<한 줄>'`로 적고, `orchestration/specs/<ID>.extra.md`를 회차마다 새로 쓰지 않는다. 조사 워커의 근거를 보완 기준으로 쓰려면 그 파일을 넘긴다: `launch.sh --retry orchestration/state/advance/<ID>.ask-qN.md --suffix rN <ID>`.
   - **지킴이가 알린다.** 직접 읽으려 하면 `kit guard: …` 한 줄이 붙는다(`kit.yaml harness.guard`: warn 기본 · block이면 막는다). 정지 점검의 '매니저 직접 조사'는 이미 많이 읽었다는 뜻이다 — 그 뒤로는 조사 워커로만 본다.
 - **에이전트끼리 주고받는 글은 짧은 영문으로(kit.yaml `project.agent_lang`, 기본 en).** 마스터·워커에게 보내는 메일 본문, worker_done 본문, 보고서 머리 칸이 그렇다. 사람이 읽는 문서(`docs/`·추적표·의사결정기록)와 사용자에게 가는 보고(마스터가 쓴다)는 프로젝트 언어 그대로다. 프로젝트 언어로 되돌리려면 `agent_lang: ko`.
 

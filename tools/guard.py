@@ -85,6 +85,14 @@ def is_manager(sid, transcript):
 
 
 BOOK_PATH = re.compile(r"orchestration/tasks\.yaml$|요구사항추적표|의사결정기록")
+# 결정이 몰린 30분에 매니저가 tasks.yaml을 26번, 손으로 쓴 *.extra.md를 27번 만졌다(증가분의 70%) — 열어 보는 것도 알린다
+TASKS_PATH = re.compile(r"orchestration/tasks\.yaml$|orchestration/specs/[^/\s]+\.extra\.md$")
+TASKS_SHELL = re.compile(r"\b(?:cat|head|tail|less|more|sed|awk|grep|rg|vi|vim|nano)\b[^|;&]*(?:orchestration/tasks\.yaml|orchestration/specs/[^\s\"'|;&]*\.extra\.md)"
+                         r"|(?:>>?|\btee(?:\s+-a)?)\s*[\"']?[^\s\"'|;&]*(?:orchestration/tasks\.yaml|\.extra\.md)")
+ROUND_SPEC = re.compile(r"orchestration/specs/[^/\s\"']*\.(?:retry|review)-[^/\s\"']*\.md")   # 회차별 기준 파일: 종전 알림(HINT_WRITE)이 맞다
+HINT_TASKS = ("kit guard: the manager does not open tasks.yaml or hand-write *.extra.md (26 + 27 touches in one 30-minute swap). "
+              "One task: task_status.py <ID> --show. A decision that becomes a task: task_status.py --new <ID> --from <parent> --title '..' --guarantee '..' "
+              "[--scope <path>] [--dep-of <ID>]. Edits: --set-guarantee <n> '<text>' · --add|--rm <field> '<item>' · --note '<handoff line>' (rendered into the spec).")
 HINT_BOOK = ("kit guard: the manager does not hand-edit tasks.yaml, the requirement tracker or the decision log (the edit text stays in context and "
              "unchecked edits break fields). Use task_status.py <ID> --add|--rm deps|guarantees|out_of_scope '<item>' · rec.py decide '<one line>' --task <ID> · "
              "rec.py rtm <REQ> --mark pass|partial|fail [--limit '<one line>'].")
@@ -92,10 +100,15 @@ HINT_BOOK = ("kit guard: the manager does not hand-edit tasks.yaml, the requirem
 
 def judge(tool, inp):
     """→ 알릴 글 | None."""
-    if tool in ("Write", "Edit") and BOOK_PATH.search(str(inp.get("file_path") or "")):
+    fp = str(inp.get("file_path") or "")
+    if tool in ("Read", "Write", "Edit") and TASKS_PATH.search(fp) and not ROUND_SPEC.search(fp):
+        return HINT_TASKS
+    if tool in ("Write", "Edit") and BOOK_PATH.search(fp):
         return HINT_BOOK
     if tool == "Bash":
         cmd = str(inp.get("command") or "")
+        if any(TASKS_SHELL.search(part) and not RAW_OK.search(part) and not ROUND_SPEC.search(part) for part in re.split(r"&&|\|\||;|\n", cmd)):
+            return HINT_TASKS
         if WRITE_SPEC.search(cmd):
             return HINT_WRITE
         for part in re.split(r"&&|\|\||;|\n", cmd):
@@ -139,7 +152,8 @@ def main(argv=None):
     except OSError:
         pass
     if n > 3 and mode != "block":
-        msg = f"kit guard: raw read #{n} this session — digest.py / look.py / advance.py --investigate instead."
+        msg = (f"kit guard: tasks.yaml/extra.md touch #{n} this session — task_status.py <ID> --show / --new / --set-guarantee / --note instead." if msg is HINT_TASKS
+               else f"kit guard: raw read #{n} this session — digest.py / look.py / advance.py --investigate instead.")
     out = {"hookEventName": "PreToolUse"}
     if mode == "block":
         out.update(permissionDecision="deny", permissionDecisionReason=msg)

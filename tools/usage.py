@@ -304,6 +304,30 @@ def _grow_key(name, inp):
     return str(name)
 
 
+FILE_RX = re.compile(r"[\w./@+-]*[\w@+-]\.(?:md|ya?ml|tsv|jsonl?|py|log|txt|toml)\b")
+
+
+def _file_of(name, inp):
+    """이 도구 호출이 만진 파일(저장소 기준으로 줄인 경로) | ''. 읽기·쓰기·고치기와, 파일을 그대로 읽거나 쓰는 셸 명령만 본다(키트 도구 호출은 아니다)."""
+    inp = inp if isinstance(inp, dict) else {}
+    if name in ("Read", "Write", "Edit"):
+        f = str(inp.get("file_path") or "")
+    elif name in SHELL_TOOLS:
+        cmd = str(inp.get("command") or inp.get("cmd") or "")
+        if not re.search(r"(?:^|[;&|]\s*)(?:cat|sed|grep|head|tail|awk|rg|less|more)\s|>>?\s*\S|\btee\b", cmd) or "orchestration/tools/" in cmd.split("|")[0]:
+            return ""
+        m = FILE_RX.search(cmd)
+        f = m.group(0) if m else ""
+    else:
+        return ""
+    if not f:
+        return ""
+    for root in ("orchestration/", "docs/"):
+        if root in f:
+            return root + f.rsplit(root, 1)[-1]
+    return f.rsplit("/", 1)[-1]
+
+
 # 직접 읽기: 요약 도구(digest·look·mail·howto)를 거치지 않고 저장소 글을 그대로 읽은 것. 매니저에게는 역할 밖이다(소스·시험 로그·보고서 전문)
 RAW_RX = re.compile(r"^셸: (?:git (?:show|grep|diff|ls-tree)\b|(?:cat|sed|grep|head|tail|awk|rg)\s)|^읽기: ")
 RAW_OK_RX = re.compile(r"orchestration/(?:state|sessions|kit\.yaml|models\.yaml|tools)|MANAGER|--stat\b|--name-only\b|/dev/null")
@@ -344,12 +368,14 @@ def hook_injection(path, max_lines=60):
 
 def growth(path):
     """Claude 세션 기록 하나에서 문맥을 키운 것을 모은다 → {calls, first, last, groups[(이름, 글자, 횟수)], singles[(글자, 이름)], brief,
-    raw(직접 읽은 글자), raw_n(그 횟수), wrote(손으로 쓴 명세 파일 수), sent(도구 호출에 실어 보낸 글자)}.
+    raw(직접 읽은 글자), raw_n(그 횟수), wrote(손으로 쓴 명세 파일 수), sent(도구 호출에 실어 보낸 글자),
+    files[(경로, 글자, 횟수)] — 파일별로 읽은 결과 + 실어 보낸 입력(어느 문서·명세가 문맥을 키웠는가. 큰 것 8개)}.
     도구 결과와 받은 글(명세·메일 알림)의 글자 수로 센다(토큰은 호출 기록의 first·last). 같은 결과가 기록에 두 번 적힌 것은 한 번만 센다."""
     uses, groups, counts, singles, seen = {}, {}, {}, [], set()
     calls, first, last, brief = 0, 0, 0, 0
     wrote = set()
     sent, sent_by = 0, {}     # 도구 호출에 실어 보낸 글자(손으로 쓴 편집문·파일 본문·긴 명령): 이것도 문맥에 남는다
+    files, file_of = {}, {}   # 파일별 글자·횟수 / 도구 호출 ID → 파일
     try:
         fh = open(path, encoding="utf-8", errors="ignore")
     except OSError:
@@ -383,6 +409,12 @@ def growth(path):
                         n_in = sum(len(v) if isinstance(v, str) else len(json.dumps(v, ensure_ascii=False)) for v in inp.values()) if isinstance(inp, dict) else 0
                         sent_by[b.get("id")] = n_in
                         sent += n_in
+                        fk = _file_of(b.get("name"), inp)
+                        if fk:
+                            file_of[b.get("id")] = fk
+                            fe = files.setdefault(fk, [0, 0])
+                            fe[0] += n_in
+                            fe[1] += 1
                     if b.get("name") in ("Write", "Edit") and "orchestration/specs/" in str(inp.get("file_path") or ""):
                         wrote.add(str(inp.get("file_path")).rsplit("orchestration/specs/", 1)[-1])
                     elif b.get("name") in SHELL_TOOLS:
@@ -395,6 +427,8 @@ def growth(path):
                     t = b.get("content")
                     n = len(t) if isinstance(t, str) else sum(len(x.get("text", "")) for x in t or [] if isinstance(x, dict))
                     key = uses.get(b.get("tool_use_id"), "?")
+                    if b.get("tool_use_id") in file_of:
+                        files[file_of[b.get("tool_use_id")]][0] += n
                     groups[key] = groups.get(key, 0) + n
                     counts[key] = counts.get(key, 0) + 1
                     singles.append((n, key))
@@ -409,7 +443,13 @@ def growth(path):
     return {"calls": calls, "first": first, "last": last, "brief": brief,
             "groups": sorted(((k_, v, counts[k_]) for k_, v in groups.items()), key=lambda x: -x[1]),
             "singles": sorted(singles, reverse=True)[:5],
-            "raw": sum(v for v, _ in raw), "raw_n": sum(n for _, n in raw), "wrote": len(wrote), "sent": sent}
+            "raw": sum(v for v, _ in raw), "raw_n": sum(n for _, n in raw), "wrote": len(wrote), "sent": sent,
+            "files": sorted(((k_, v[0], v[1]) for k_, v in files.items()), key=lambda x: -x[1])[:8]}
+
+
+def files_text(files, n=3, floor=3000):
+    """'tasks.yaml 31천 자(26회) · I-API.extra.md 14천 자(13회)' — 문맥을 키운 파일(큰 것부터, floor 글자 미만은 뺀다)."""
+    return " · ".join(f"{str(p_).rsplit('/', 1)[-1]} {c / 1000:.0f}천 자({k}회)" for p_, c, k in (files or [])[:n] if c >= floor)
 
 
 MIX = [   # 문맥을 키운 것의 갈래(위에서부터 처음 맞는 것). 교체 때 이 구성을 남겨 판마다 견준다

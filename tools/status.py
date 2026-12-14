@@ -415,7 +415,7 @@ def collect(repo, cfg, a):
         out["scope_flags"] = []
     try:   # advance.py가 '구독이 모두 동시 상한·한도'라 미뤄 둔 투입(다음 실행이 낸다) — 고아·전이 누락으로 보지 않는다
         import store
-        wl = (store.kv_get(repo, "advance", {}) or {}).get("waiting") or []
+        wl = list((store.kv_get(repo, "advance", {}) or {}).get("waiting") or []) + list((store.kv_get(repo, "launch_wait", {}) or {}).get("items") or [])
         out["seat_wait"] = {str(w["tid"]): {"kind": w.get("kind"), "since": w.get("ts")} for w in wl if isinstance(w, dict) and w.get("tid")}
     except Exception:  # noqa: BLE001
         out["seat_wait"] = {}
@@ -426,6 +426,11 @@ def collect(repo, cfg, a):
             now_ = time.time()
             rv = sum(1 for r in routing.read_dispatch(repo, set(tasks)) if r.get("mode") == "review" and now_ - (started_ts(r.get("ts")) or 0) <= 3600)
             out["throughput"] = {"text": jobs.stats_text(jobs.stats(repo, now_)), "reviews": rv}
+            try:      # 흔들린 시험(떨어졌다가 그 시험만 따로 다시 돌려 통과): 되풀이되는 것은 시험을 고칠 일이다
+                import gate as gate_mod
+                out["throughput"]["flaky"] = gate_mod.flaky_text(gate_mod.flaky_stats(kitlib.slots_dir(repo).parent, now_ - 7 * 86400))
+            except Exception:  # noqa: BLE001
+                pass
         except Exception:  # noqa: BLE001
             out["throughput"] = {}
     except Exception:  # noqa: BLE001
@@ -960,6 +965,12 @@ def scope_flags(repo, cfg, tasks, n=None, extra=None, resolved=None):
     for f in list(routing.read_feedback(repo)) + list(extra or []):
         by.setdefault(f["kit_id"], []).append(f)
     rows = routing.read_dispatch(repo, set(tasks))
+    closed = _closed_decisions(repo)
+    try:      # 병합 관문 줄에 서 있는 작업(대기·도는 중·받지 않은 결과): 결정이 나서 닫히는 중이다
+        import jobs
+        gated = {str(j.get("tid")) for j in (jobs.snapshot(repo).get("items") or []) if j.get("kind") == "gate"}
+    except Exception:  # noqa: BLE001
+        gated = set()
     out = []
     for tid, fs in by.items():
         t = tasks.get(tid) or {}
@@ -980,11 +991,36 @@ def scope_flags(repo, cfg, tasks, n=None, extra=None, resolved=None):
             continue
         cat = sorted(common)[0] if common else ", ".join(sorted({x for f in blocks for x in split_cats(f["category"])}))
         after = _acted_after(rows, tid, blocks[0])
+        if not after:
+            # 마지막 차단 뒤에 결정이 났다(한계를 적고 병합 --accept · 범위 결정 --decide · 한 회차 더 --extend): 보완이 나가지 않는 결정도 있다(--accept는 바로 관문이다).
+            # 그런 작업을 계속 '검토 반복'·'범위 결정 필요'로 보이면 닫힌 물음에 두 번째 결정을 부른다(현장: 결정 뒤 병합 관문이 도는 동안 계속 떴다)
+            ts_ = str(blocks[0].get("ts") or "").replace("T", " ")
+            hit = next((k for at, k in reversed(closed.get(tid, [])) if at >= ts_), "")
+            after = hit or ("관문 줄" if tid in gated else "")
         if after:
             if resolved is not None:
                 resolved.append((tid, cat, after))
             continue
         out.append((tid, kind, len(blocks), cat))
+    return out
+
+
+def _closed_decisions(repo):
+    """작업별로 '결정이 난 시각' → {작업 ID: [(시각 'YYYY-MM-DD HH:MM:SS', 무슨 결정)]} — advance.py가 남긴 이력(--accept · --decide · --extend)에서."""
+    out = {}
+    try:
+        import store
+        for e in store.events(repo, "advance:"):
+            kind = str(e.get("kind") or "")
+            if kind == "advance:결정":
+                what = "한 회차 더" if e.get("extend") else "보장 축소" if e.get("narrow") else "범위 결정"
+            elif kind == "advance:상한" and str(e.get("stage") or "") == "accept":
+                what = "한계를 적고 병합"
+            else:
+                continue
+            out.setdefault(str(e.get("task") or ""), []).append((str(e.get("ts") or "").replace("T", " "), what))
+    except Exception:  # noqa: BLE001 — 이력을 못 읽으면 예전처럼 본다
+        return {}
     return out
 
 
@@ -1271,7 +1307,10 @@ def print_report(s, a):
     for i, why in s["held"]:
         print(f"- 보류 {i}: {why}")
     for tid, cat, did in s.get("scope_resolved") or []:   # 정지 점검에서는 내렸다(결정이 반영돼 보완이 나갔다) — 무슨 일인지는 여기 남긴다
-        print(f"- 결정 반영됨 {tid}: '{cat}' 차단 뒤 보완 투입({did}) → 그 보완의 검토가 다시 막기 전까지 '범위 결정 필요'를 내린다")
+        if not re.search(r"[가-힣]", str(did)):      # 투입 dispatch ID
+            print(f"- 결정 반영됨 {tid}: '{cat}' 차단 뒤 보완 투입({did}) → 그 보완의 검토가 다시 막기 전까지 '범위 결정 필요'를 내린다")
+        else:
+            print(f"- 결정 반영됨 {tid}: '{cat}' 차단 뒤 {did} → 다음 검토가 다시 막기 전까지 '범위 결정 필요'·'검토 반복'을 내린다")
     o = s.get("orca")
     if o is not None:
         for label, m in o["mail"].items():
@@ -1325,6 +1364,8 @@ def print_report(s, a):
     th = s.get("throughput") or {}
     if th.get("text") or th.get("reviews"):
         print(f"- 관문 처리(최근 1시간): {th.get('text') or '끝난 배경 작업 없음'} · 검토 투입 {th.get('reviews', 0)}건")
+        if th.get("flaky"):
+            print(f"- 흔들린 시험(최근 7일): {th['flaky']} → python3 orchestration/tools/gate.py --flaky")
     for name, pid, ts, ph in s.get("tools_running") or []:
         if name == "advance" and pid != os.getpid() and ts and time.time() - float(ts) > 120:
             print(f"- 바퀴 도는 중: advance {int((time.time() - float(ts)) // 60)}분째(pid {pid}" + (f" · {ph} 중" if ph else "") + ")")
@@ -1387,7 +1428,8 @@ def context_lines(ci):
             + (f" · {usage.mix_text(r.get('mix') or {})}" if r.get("mix") else "")
             + (f" · 직접 읽기 {r['raw'] / 1000:.0f}천 자" if r.get("raw") else "") + (f" · 손으로 쓴 명세 {r['wrote']}" if r.get("wrote") else "")
             + (f" · 도구 입력 {r['sent'] / 1000:.0f}천 자" if (r.get("sent") or 0) >= 5000 else "")
-            + (f" · 시작 훅 {r['hook'] / 1000:.1f}천 자" if (r.get("hook") or 0) >= 2000 else "") for r in sw))
+            + (f" · 시작 훅 {r['hook'] / 1000:.1f}천 자" if (r.get("hook") or 0) >= 2000 else "")
+            + (f" · 파일 {usage.files_text(r.get('files'), 2)}" if usage.files_text(r.get("files"), 2) else "") for r in sw))
     return out
 
 
