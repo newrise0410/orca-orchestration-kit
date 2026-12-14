@@ -90,6 +90,10 @@ flow:
   max_age_hours: 24            # 이보다 오래된 worker_done은 건너뛴다
   auto_gate: true              # 검토 통과(또는 review: false 작업의 구현 통과) → 병합 관문(gate.py)까지 자동. 미리 띄워 둔 L1 통합 세션이 병합을 맡으면(l1_launch: standing) 끈다
   l1_launch: gate              # L1 모듈 통합 세션을 언제 띄우나: gate(모듈의 req가 모두 merged일 때 모듈 게이트로. req 병합은 병합 관문이 한다) | standing(G-0 뒤에 미리 띄워 두고 req마다 머지를 지시 — 대기 중에도 터미널을 차지한다)
+  ask:                         # 조사 워커(advance.py --investigate <ID> '<질문>'): 매니저가 코드를 읽는 대신 질문 하나를 맡기고 한 줄 답을 받는다
+    minutes: 10                # 시간 상한(명세에 적힌다)
+    max_open: 2                # 한 작업에서 답을 기다릴 수 있는 질문 수
+  rtm_on_merge: auto           # 병합 관문이 추적표의 그 요구 행(작업의 reqs)을 맞춘다: auto = 첫 검증 단계 칸(verification_stages) | <열 이름> | off. 그 요구의 작업이 모두 merged이고 남은 한계가 없으면 ●, 아니면 ◐. 이미 ●·✕인 칸은 건드리지 않는다
   tick:                        # advance.py --tick(매니저의 한 바퀴: 전이 → 투입 → 상태 커밋 → 정지 점검을 한 번의 호출로)
     launch: true               # 투입 가능한 작업을 스스로 낸다
     max_running: 6             # running·review(hold 제외) 작업이 이만큼이면 더 내지 않는다(구독별 상한은 models.yaml routing.max_concurrent)
@@ -138,6 +142,8 @@ harness:
     plugins: []                # 남길 플러그인('이름' 또는 '이름@마켓')
     mcp: []                    # 남길 사용자 MCP 서버 이름
     connectors: false          # claude.ai 커넥터(Gmail·Docs 등)를 남길지
+    hooks: []                  # 세션 시작 때 글을 넣는 훅 가운데 남길 것(아는 것: ai-memory). 비우면 그 훅의 끄기 표식(.ai-memory.toml)을 메인 체크아웃과 워크트리 부모 폴더에 쓴다(넣는 글만 끈다. 수집은 그대로). Orca 에이전트 훅은 대상이 아니다
+  guard: warn                  # 매니저 지킴이(tools/guard.py, PreToolUse 훅): 매니저 세션이 소스·시험 로그·보고서 전문을 직접 읽거나 명세 파일을 손으로 쓰려 하면 warn = 대신 쓸 명령을 알린다 | block = 막는다 | off. 매니저가 아닌 세션에는 아무것도 하지 않는다
 
 # 보고서 머리 칸(보고서 맨 위의 YAML 요약: 판정·지적·보장·남은 일). digest.py·작업 카드가 이것만 읽는다
 report:
@@ -151,6 +157,7 @@ status:
   mail_stale_hours: 2          # 마스터 메일함의 미처리 메일이 이 시간을 넘기면 정지 점검이 알린다(Orca 알림 누락 대비). 0이면 끈다
   transition_grace_min: 10     # 워커가 보고한 뒤 이 시간 안에는 running인데 워커가 없어도 '고아'로 보지 않는다(매니저가 검토 투입·상태 갱신 중). 넘기면 '전이 누락'
   context_warn_k: 300          # 진행 중 워커의 지금 문맥이 이 천 토큰을 넘으면 '문맥 큼'
+  manager_raw_warn_k: 20       # 정지 점검 '매니저 직접 조사': 매니저가 요약 도구(digest·look·mail) 밖에서 읽은 글이 이 천 자를 넘으면(또는 손으로 쓴 명세 파일 3개) 알린다. 0이면 끔
   manager_context_grow_k: 130  # 매니저 교체 기준(기본선 기준): 그 세션의 첫 호출 문맥 + 이 천 토큰을 넘으면 '매니저 문맥 큼'. 0이면 아래 절대 상한만 본다
   manager_context_warn_k: 200  # 매니저 세션(첫 글에 orca.manager_dispatch가 든 세션. 마스터 세션과 가린다)의 지금 문맥이 이 천 토큰을 넘으면 '매니저 문맥 큼'(handoff.py로 넘긴다)
   inotify_warn_pct: 80         # 이 사용자의 inotify 인스턴스가 한도(fs.inotify.max_user_instances)의 이 %를 넘으면 정지 점검이 알린다(병렬 에이전트 세션이 나눠 쓴다. Linux만. 0이면 끈다)

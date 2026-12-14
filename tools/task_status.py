@@ -214,6 +214,64 @@ def unset_field(text, tid, key):
     return checked(_unset_field(text, tid, key), text)
 
 
+LIST_KEYS = ("deps", "guarantees", "out_of_scope", "counterexamples", "reqs")
+
+
+def edit_lists(repo, cfg, tid, adds, rms):
+    """작업의 목록 칸(deps·guarantees·out_of_scope·counterexamples·reqs)에 항목을 더하거나 뺀다 — 쓰기 전에 확인한다.
+    현장: tasks.yaml을 손으로 고치다 선행 작업 ID가 guarantees에 들어갔고, 나중의 정정 메일로야 드러났다. 편집문도 문맥에 남는다.
+    확인: 칸 이름 · deps는 있는 작업 ID(자기 자신·순환 금지) · 문구 칸에 작업 ID만 덩그러니 넣지 않는다 · 뺄 항목은 하나만 맞아야 한다."""
+    import store
+    import validate_dag
+    _, tasks = kitlib.all_tasks(repo, cfg)
+    t = tasks.get(tid)
+    if t is None:
+        raise SystemExit(f"작업 ID {tid}를 찾지 못했다")
+    cur = {k: [str(x) for x in kitlib.as_list(t.get(k))] for k in LIST_KEYS}
+    done = []
+    for key, val in rms:
+        val = " ".join(str(val).split())
+        if key not in LIST_KEYS:
+            raise SystemExit(f"--rm: 모르는 칸 '{key}' ({' · '.join(LIST_KEYS)})")
+        hit = [x for x in cur[key] if x == val] or [x for x in cur[key] if " ".join(x.split()).startswith(val)]
+        if len(hit) != 1:
+            raise SystemExit(f"{tid}.{key}: '{val[:60]}'에 맞는 항목이 {len(hit)}개다 — 바꾸지 않았다(지금 {len(cur[key])}개: " + " / ".join(x[:40] for x in cur[key][:6]) + ")")
+        cur[key].remove(hit[0])
+        done.append(f"{key} -1")
+    for key, val in adds:
+        val = " ".join(str(val).split())
+        if key not in LIST_KEYS:
+            raise SystemExit(f"--add: 모르는 칸 '{key}' ({' · '.join(LIST_KEYS)})")
+        if not val:
+            raise SystemExit(f"{tid}.{key}: 빈 항목은 넣지 않는다")
+        if key == "deps":
+            if val == tid or val not in tasks:
+                raise SystemExit(f"{tid}.deps: '{val}'은(는) " + ("자기 자신이다" if val == tid else "없는 작업 ID다") + " — 바꾸지 않았다")
+        elif key != "reqs" and val in tasks:
+            raise SystemExit(f"{tid}.{key}: '{val}'은(는) 작업 ID다 — 선행 작업이면 --add deps {val} (문구 칸에는 넣지 않는다). 바꾸지 않았다")
+        if val in cur[key]:
+            continue
+        cur[key].append(val)
+        done.append(f"{key} +1")
+    if not done:
+        print(f"{tid}: 바꿀 것이 없다(이미 그대로다)")
+        return 0
+    changes = {k: (v or None) for k, v in cur.items() if v != [str(x) for x in kitlib.as_list(t.get(k))]}
+
+    def check(new_tasks):
+        ids = [str(x.get("id")) for x in new_tasks]
+        deps = {str(x.get("id")): [str(d) for d in kitlib.as_list(x.get("deps")) if str(d) in ids] for x in new_tasks}
+        cyc = validate_dag.find_cycles(ids, deps)
+        return [f"순환 의존: {' → '.join(c)}" for c in cyc[:2]]
+    ok, why = store.update_task(repo, cfg, tid, changes, validate=check)
+    if not ok:
+        raise SystemExit(f"{tid}: 바꾸지 않았다 — {why}")
+    kitlib.log_event(repo, "task:edit", tid, change=", ".join(done))
+    after = kitlib.all_tasks(repo, cfg)[1].get(tid) or {}
+    print(f"{tid}: " + " · ".join(done) + " → " + " · ".join(f"{k} {len(kitlib.as_list(after.get(k)))}개" for k in changes))
+    return 0
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("id")
@@ -221,11 +279,19 @@ def main(argv=None):
     g = ap.add_mutually_exclusive_group()
     g.add_argument("--hold", help="보류 사유 설정")
     g.add_argument("--unhold", action="store_true", help="보류(hold) 해제")
+    ap.add_argument("--add", nargs=2, action="append", metavar=("KEY", "VALUE"), default=[],
+                    help="목록 칸에 항목 하나 더하기: deps <작업 ID> · guarantees|out_of_scope|counterexamples|reqs '<문구>' (여러 번 줄 수 있다)")
+    ap.add_argument("--rm", nargs=2, action="append", metavar=("KEY", "VALUE"), default=[],
+                    help="목록 칸에서 항목 하나 빼기(문구 전체 또는 앞부분 — 하나만 맞아야 한다)")
     ap.add_argument("--tasks"), ap.add_argument("--repo"), ap.add_argument("--config")
     a = ap.parse_args(argv)
-    if not a.status and a.hold is None and not a.unhold:
-        ap.error("status 또는 --hold/--unhold 중 하나는 지정해야 한다")
+    if not a.status and a.hold is None and not a.unhold and not a.add and not a.rm:
+        ap.error("status, --hold/--unhold, --add/--rm 중 하나는 지정해야 한다")
     repo = kitlib.repo_root(a.repo)
+    if a.add or a.rm:
+        if a.tasks or a.status or a.hold is not None or a.unhold:
+            ap.error("--add/--rm은 따로 부른다(status·hold와 같이, 또는 --tasks와 같이 쓰지 않는다)")
+        return edit_lists(repo, kitlib.load_config(repo, a.config), a.id, a.add, a.rm)
     p = kitlib.tasks_path(repo, kitlib.load_config(repo, a.config), a.tasks)
     cfg = kitlib.load_config(repo, a.config)
     if a.tasks:   # 다른 파일을 지정하면 그 파일만 줄 단위로 고친다(저장소 밖)

@@ -487,6 +487,7 @@ def collect(repo, cfg, a):
             w["agent"], w["key"], w["mode"] = r.get("agent", ""), r.get("key", ""), r.get("mode", "")
             w["model_id"] = r.get("model", "")
             w["started"] = started_ts(r.get("ts"))
+            w["title"] = w.get("title") or str(r.get("title") or "")   # Orca가 제목을 주지 않은 투입(조사 워커 등)은 투입 기록의 제목으로
             if r.get("agent"):
                 t_ = tasks.get(r.get("kit_id")) or {}
                 waiting_l1 = str(t_.get("layer")) == "L1" and any(
@@ -548,6 +549,13 @@ def collect(repo, cfg, a):
                 out["root_context"] = {"last": ru["last"], "calls": ru["calls"], "total": ru["total"], "over": ru["last"] > lim, "warn": lim,
                                        "session": Path(ms["file"]).stem[:8], "exact": bool(ms["current"]), "base": base,
                                        "by": "base" if lim < mwarn else "cap"}
+                # 역할 경계: 매니저가 요약 도구를 거치지 않고 직접 읽은 양(소스·시험 로그·보고서 전문)과 손으로 쓴 명세 파일 수
+                if ms["kind"] == "claude":
+                    gr_ = usage.growth(ms["file"]) or {}
+                    rk = kitlib.cfg_get(cfg, "status.manager_raw_warn_k", 20)
+                    rlim = float(20 if rk in (None, "") else rk) * 1000
+                    out["root_context"].update(raw=gr_.get("raw", 0), raw_n=gr_.get("raw_n", 0), wrote=gr_.get("wrote", 0),
+                                               raw_over=bool(rlim > 0 and (gr_.get("raw", 0) > rlim or gr_.get("wrote", 0) >= 3)))
         except Exception:  # noqa: BLE001
             pass
         try:
@@ -1012,15 +1020,20 @@ def cooldown_lines(s):
 
 def root_context_lines(s):
     rc_ = s.get("root_context") or {}
+    edge = []
+    if rc_.get("raw_over"):
+        edge = [f"매니저 직접 조사(세션 {rc_.get('session') or '?'}): 요약 도구 밖에서 읽은 글 {rc_.get('raw', 0) / 1000:.0f}천 자({rc_.get('raw_n', 0)}회)"
+                + (f" · 손으로 쓴 명세 {rc_['wrote']}개" if rc_.get("wrote") else "") + " → 매니저는 소스·시험 로그·보고서 전문을 읽지 않는다. "
+                "digest.py <ID>·'<ID>#H1'로 보고, 더 알아야 하면 python3 orchestration/tools/advance.py --investigate <ID> '<질문>' (조사 워커가 한 줄로 답한다)"]
     if not rc_.get("over"):
-        return []
+        return edge
     sid = rc_.get("session") or "?"
     how = "" if rc_.get("exact", True) else " · dispatch ID로는 못 찾아 매니저 명세로 시작한 가장 최근 세션을 쟀다"
     base = rc_.get("base") or 0
     crit = (f"기준 {int(rc_['warn'] // 1000)}k = 기본 {base // 1000}k + 증가 허용" if rc_.get("by") == "base" else f"기준 {int(rc_['warn'] // 1000)}k")
     return [f"매니저 문맥 큼(세션 {sid}{how}): 지금 {rc_['last'] // 1000}k(기본 {base // 1000}k + 증가 {max(0, rc_['last'] - base) // 1000}k) · 호출 {rc_['calls']} ({crit}) → "
             "호출마다 이만큼 다시 읽는다. 일의 경계에서 python3 orchestration/tools/handoff.py --note '<도구가 모르는 것>' --commit --send "
-            "(마스터: kit.py bootstrap --step swap — 띄우기·기동 확인·해제를 한 번에)"]
+            "(마스터: kit.py bootstrap --step swap — 띄우기·기동 확인·해제를 한 번에)"] + edge
 
 
 def stall_lines(s, stale_min):
@@ -1090,6 +1103,12 @@ def stall_lines(s, stale_min):
             sw_ = w["slot_wait"]
             lines.append(f"슬롯 대기 {who}: '{sw_['name']}' {int((now - sw_['since']) // 60)}분째 · {sw_['pos']}번째 · "
                          f"사용 중 {sw_['used']}/{sw_['n']} → 차례를 기다리는 중(멈춘 것 아님)")
+        elif str(w.get("title") or "").startswith("ASK "):
+            # 조사 워커는 커밋하지 않는다: '커밋 없음' 대신 시간 상한의 두 배를 넘겼을 때만 알린다
+            am = kitlib.cfg_get(s.get("_cfg") or {}, "flow.ask.minutes", 10)
+            am = float(10 if am in (None, "") else am)
+            if w.get("started") and now - w["started"] > (am * 2 + 5) * 60:
+                lines.append(f"조사 시간 넘김 {who}: 투입 {ago(w['started'])} (상한 {am:g}분) → worker-read로 화면 끝 확인. 멈췄으면 닫고 질문을 좁혀 다시 낸다")
         elif w["last_commit"] and now - max(w["last_commit"], w.get("started") or 0) > stale_min * 60:
             lines.append(f"커밋 없음 {who}: 마지막 커밋 {ago(w['last_commit'])}"
                          + (f" · 투입 {ago(w['started'])}" if w.get("started") else "") + " → worker-read로 화면 끝 확인")
@@ -1266,7 +1285,10 @@ def context_lines(ci):
         import usage
         out.append("매니저 문맥(최근 교체): " + " | ".join(
             f"{r['ts'][5:]} 기본 {r['base'] // 1000}k → {r['last'] // 1000}k · {r['calls']}호출" + (f" {r['minutes']}분" if r.get("minutes") else "")
-            + (f" · {usage.mix_text(r.get('mix') or {})}" if r.get("mix") else "") for r in sw))
+            + (f" · {usage.mix_text(r.get('mix') or {})}" if r.get("mix") else "")
+            + (f" · 직접 읽기 {r['raw'] / 1000:.0f}천 자" if r.get("raw") else "") + (f" · 손으로 쓴 명세 {r['wrote']}" if r.get("wrote") else "")
+            + (f" · 도구 입력 {r['sent'] / 1000:.0f}천 자" if (r.get("sent") or 0) >= 5000 else "")
+            + (f" · 시작 훅 {r['hook'] / 1000:.1f}천 자" if (r.get("hook") or 0) >= 2000 else "") for r in sw))
     return out
 
 

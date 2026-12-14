@@ -394,6 +394,12 @@ def run_one(repo, cfg, tasks, tid, a):
         kitlib.log_event(repo, "gate", tid, result="pass", commit=commit, text=text)
         kitlib.log_event(repo, "status", tid, status="merged")
         rel = kitlib.release_merged_terminals(repo, cfg, tid)
+        try:   # 추적표의 그 요구 행을 맞춘다(매니저가 문서를 열어 손으로 고치지 않게)
+            import rec
+            for ln in rec.rtm_on_merge(repo, cfg, tid, kitlib.all_tasks(repo, cfg)[1]):
+                print(ln)
+        except Exception as e:   # noqa: BLE001 — 문서 갱신 실패가 병합 결과를 바꾸지 않는다
+            print(f"[참고] 추적표 갱신을 건너뛴다: {str(e)[:120]}")
         swept = 0
         if kitlib.cfg_get(cfg, "cleanup.gate_sweep", True) and not os.environ.get("KIT_NO_SWEEP"):
             # 병합으로 안전이 확정된 순간이다: 이 작업의 구현·보완·검토 회차 워크트리를 그 자리에서 치운다(변경 없음·진행 중 디스패치 없음은 그대로 본다)
@@ -474,6 +480,14 @@ def run_one(repo, cfg, tasks, tid, a):
                 # 실패는 없고 오류뿐인데 사유가 '시험 임시 폴더가 사라짐'이다: 다른 세션이 공용 임시 폴더를 지운 것이지 구현 탓이 아니다 → 한 번 다시 돌린다
                 print(f"[참고] {tid}: 시험 임시 폴더가 도중에 사라졌다(실패 0·오류만, FileNotFoundError) → 한 번 다시 돌린다 · 앞 로그 {log}")
                 rc, sec, log, out = stage(repo, wt, name, cmd, limit, logdir, slot)
+            elif rc not in (0, 124, 126, 127) and name == "test" and clean_tail(log):
+                # 시험 요약은 '실패 0'으로 끝났는데 종료 코드가 0이 아니다: 도는 도중에 스크립트가 바뀌었거나(업그레이드) 감싼 도구가 깨진 모양이다.
+                # 구현 탓으로 보완을 내기 전에 한 번 다시 돌린다(현장: 585 passed · rc 2로 헛보완 투입). 다시 같은 꼴이면 구현 실패로 적지 않고 판단으로 올린다(rc 6)
+                print(f"[참고] {tid}: 시험 요약은 실패 0인데 종료 코드 {rc} → 한 번 다시 돌린다 · 앞 로그 {log}")
+                rc, sec, log, out = stage(repo, wt, name, cmd, limit, logdir, slot)
+                if rc not in (0, 124, 126, 127) and clean_tail(log):
+                    return stop(6, f"시험 요약은 실패 0인데 종료 코드 {rc}(두 번 돌려 같다, {sec:.0f}초) — 구현 탓으로 보지 않는다 · HEAD {head[:9]} · 로그 {log}\n"
+                                   + "\n".join(out.splitlines()[-4:]))
             res.append((name, rc, sec))
             if rc != 0:
                 tail = "\n".join(out.splitlines()[-12:])
@@ -536,6 +550,20 @@ def run_one(repo, cfg, tasks, tid, a):
             pushed = f" · {rem} 반영"
         git(wt, "checkout", "-q", "--detach", new)
     return finish(new, f"{src} → {dst} {new[:9]} · {summary}{pushed}" + (f" · 범위 밖 변경 {len(outside)}개(경고)" if outside else ""))
+
+
+def clean_tail(log):
+    """시험 로그가 '통과만 있고 실패·오류 0'인 요약 줄로 끝났는가(요약 뒤에 다른 단계의 출력이 이어지면 False — 그 단계가 떨어진 것일 수 있다)."""
+    try:
+        with open(log, encoding="utf-8", errors="replace") as fh:
+            lines = [ln.strip() for ln in fh.read()[-6000:].splitlines() if ln.strip()]
+    except (OSError, TypeError):
+        return False
+    lines = [ln for ln in lines if not ln.startswith(("[run_logged]", "run_logged:", "# run_logged"))][-6:]
+    for ln in lines[-3:]:
+        if re.search(r"\b[1-9]\d* passed\b", ln) and re.search(r"\bin [0-9.]+ ?s", ln) and not re.search(r"\b(?:failed|errors?)\b", ln):
+            return True
+    return False
 
 
 def tmp_vanished(log):
@@ -611,4 +639,4 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(kitlib.guarded_main(main, "gate", wait=600, busy_rc=2))

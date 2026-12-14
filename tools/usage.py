@@ -290,7 +290,7 @@ def find_session(repo, cfg, prefix, since=0):
 
 
 GROW_RX = re.compile(r"((?:status|advance|launch|digest|mail|look|howto|kitcfg|handoff|harness|usage|models|gate|quota_\w+|worktree_sweep|validate_dag|task_status|render_spec)\.(?:py|sh)[^|;&\n]{0,40}"
-                     r"|orca(?:\S*)? orchestration \S+|orca(?:\S*)? skills get \S+|git (?:show|diff|log|status|fetch|grep)\b[^|;&\n]{0,50}"
+                     r"|orca(?:\S*)? orchestration \S+|orca(?:\S*)? skills get \S+|git (?:show|diff|log|status|fetch|grep|ls-tree)\b[^|;&\n]{0,50}"
                      r"|(?:cat|sed|grep|head|tail|awk|rg)\s[^|;&\n]{0,60})")
 
 
@@ -304,11 +304,52 @@ def _grow_key(name, inp):
     return str(name)
 
 
+# 직접 읽기: 요약 도구(digest·look·mail·howto)를 거치지 않고 저장소 글을 그대로 읽은 것. 매니저에게는 역할 밖이다(소스·시험 로그·보고서 전문)
+RAW_RX = re.compile(r"^셸: (?:git (?:show|grep|diff|ls-tree)\b|(?:cat|sed|grep|head|tail|awk|rg)\s)|^읽기: ")
+RAW_OK_RX = re.compile(r"orchestration/(?:state|sessions|kit\.yaml|models\.yaml|tools)|MANAGER|--stat\b|--name-only\b|/dev/null")
+# 손으로 쓴 명세·기준 파일: orchestration/specs/ 아래에 세션이 직접 쓴 것(도구가 렌더한 것은 도구가 쓴다)
+SPEC_WRITE_RX = re.compile(r"(?:>>?|\btee(?:\s+-a)?)\s*[\"']?[^\s\"'|;&]*orchestration/specs/[^\s\"'|;&]+")
+
+
+def hook_injection(path, max_lines=60):
+    """세션이 시작할 때 훅이 문맥에 넣은 글자 수 → (합, {훅 명령의 첫 낱말: 글자}). Claude 세션 기록의 맨 앞만 읽는다."""
+    tot, by = 0, {}
+    try:
+        with open(path, encoding="utf-8", errors="ignore") as fh:
+            for n, line in enumerate(fh):
+                if n > max_lines:
+                    break
+                if '"SessionStart' not in line:
+                    continue
+                try:
+                    a = (json.loads(line).get("attachment") or {})
+                except ValueError:
+                    continue
+                if a.get("type") == "hook_success":
+                    c = len(str(a.get("stdout") or ""))
+                    who = os.path.basename((str(a.get("command") or "?").split() or ["?"])[0])[:30]
+                elif a.get("type") == "hook_additional_context":
+                    t = a.get("content")
+                    c = len(t) if isinstance(t, str) else sum(len(str(x)) for x in t or [])
+                    who = "additional_context"
+                else:
+                    continue
+                if c:
+                    tot += c
+                    by[who] = by.get(who, 0) + c
+    except OSError:
+        pass
+    return tot, by
+
+
 def growth(path):
-    """Claude 세션 기록 하나에서 문맥을 키운 것을 모은다 → {calls, first, last, groups[(이름, 글자, 횟수)], singles[(글자, 이름)], brief}.
+    """Claude 세션 기록 하나에서 문맥을 키운 것을 모은다 → {calls, first, last, groups[(이름, 글자, 횟수)], singles[(글자, 이름)], brief,
+    raw(직접 읽은 글자), raw_n(그 횟수), wrote(손으로 쓴 명세 파일 수), sent(도구 호출에 실어 보낸 글자)}.
     도구 결과와 받은 글(명세·메일 알림)의 글자 수로 센다(토큰은 호출 기록의 first·last). 같은 결과가 기록에 두 번 적힌 것은 한 번만 센다."""
     uses, groups, counts, singles, seen = {}, {}, {}, [], set()
     calls, first, last, brief = 0, 0, 0, 0
+    wrote = set()
+    sent, sent_by = 0, {}     # 도구 호출에 실어 보낸 글자(손으로 쓴 편집문·파일 본문·긴 명령): 이것도 문맥에 남는다
     try:
         fh = open(path, encoding="utf-8", errors="ignore")
     except OSError:
@@ -337,6 +378,16 @@ def growth(path):
                     continue
                 if b.get("type") == "tool_use":
                     uses[b.get("id")] = _grow_key(b.get("name"), b.get("input"))
+                    inp = b.get("input") or {}
+                    if b.get("id") not in sent_by:
+                        n_in = sum(len(v) if isinstance(v, str) else len(json.dumps(v, ensure_ascii=False)) for v in inp.values()) if isinstance(inp, dict) else 0
+                        sent_by[b.get("id")] = n_in
+                        sent += n_in
+                    if b.get("name") in ("Write", "Edit") and "orchestration/specs/" in str(inp.get("file_path") or ""):
+                        wrote.add(str(inp.get("file_path")).rsplit("orchestration/specs/", 1)[-1])
+                    elif b.get("name") in SHELL_TOOLS:
+                        for m_ in SPEC_WRITE_RX.finditer(str(inp.get("command") or inp.get("cmd") or "")):
+                            wrote.add(m_.group(0).rsplit("orchestration/specs/", 1)[-1])
                 elif b.get("type") == "tool_result":
                     if b.get("tool_use_id") in seen:
                         continue
@@ -354,9 +405,11 @@ def growth(path):
                     key = "받은 글(명세·알림)"
                     groups[key] = groups.get(key, 0) + n
                     counts[key] = counts.get(key, 0) + 1
+    raw = [(v, counts[k_]) for k_, v in groups.items() if v and RAW_RX.search(k_) and not RAW_OK_RX.search(k_)]
     return {"calls": calls, "first": first, "last": last, "brief": brief,
             "groups": sorted(((k_, v, counts[k_]) for k_, v in groups.items()), key=lambda x: -x[1]),
-            "singles": sorted(singles, reverse=True)[:5]}
+            "singles": sorted(singles, reverse=True)[:5],
+            "raw": sum(v for v, _ in raw), "raw_n": sum(n for _, n in raw), "wrote": len(wrote), "sent": sent}
 
 
 MIX = [   # 문맥을 키운 것의 갈래(위에서부터 처음 맞는 것). 교체 때 이 구성을 남겨 판마다 견준다

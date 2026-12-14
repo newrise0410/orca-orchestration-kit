@@ -324,6 +324,9 @@ def card_lines(card, live=None):
         out.append(f"  minor: {len(c['minor'])} (M/L)")
     for d in c.get("decisions") or []:
         out.append(f"  decision: {d}")
+    for x in c.get("answers") or []:      # 조사 워커의 한 줄 답(advance.py --investigate)
+        if isinstance(x, dict):
+            out.append(f"  answer {str(x.get('q') or '')[:90]} → {str(x.get('a') or '')[:300]}")
     if c.get("log"):
         out.append("  log: " + " / ".join(c["log"][-4:]))
     return out

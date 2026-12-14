@@ -114,6 +114,106 @@ def test_slots(ans):
                "시험 하나가 쓰는 메모리를 재 보고 조정한다. 줄이 길면 status.py가 '슬롯 줄'로 알린다")
 
 
+def write_atomic(p, text, mode=None):
+    """임시 파일에 쓰고 rename으로 바꾼다. 제자리에 덮어쓰면 그 파일을 실행 중인 bash가 바뀐 내용을 이어 읽는다(시험은 통과했는데 rc 2)."""
+    p = Path(p)
+    tmp = p.with_name(p.name + ".kit-tmp")
+    tmp.write_text(text, encoding="utf-8")
+    try:
+        if mode:
+            os.chmod(tmp, int(str(mode), 8))
+        elif p.exists():
+            os.chmod(tmp, p.stat().st_mode & 0o7777)
+    except OSError:
+        pass
+    os.replace(tmp, p)
+
+
+def _locks_dir(target):
+    out = git(target, "rev-parse", "--git-common-dir")
+    if not out:
+        return None
+    g = Path(out)
+    return (g if g.is_absolute() else Path(target) / g).resolve() / "orca-kit" / "locks"
+
+
+def _alive(pid):
+    try:
+        os.kill(int(pid), 0)
+        return True
+    except (OSError, ValueError, TypeError):
+        return False
+
+
+def upgrade_lock(target, wait):
+    """도는 키트 도구(advance·gate·launch: tools/kitlib.py run_guard의 공유 잠금)가 끝나기를 wait초까지 기다려 단독 잠금을 쥔다 → 잠금 | None.
+    먼저 '기다리는 중' 표식을 써서 새로 시작하는 도구가 물러나게 한다. 시간 안에 못 쥐면 도는 것을 알리고 끝낸다(아무것도 바꾸지 않는다)."""
+    d = _locks_dir(target)
+    try:
+        import fcntl
+    except ImportError:
+        return None
+    if d is None:
+        return None
+    d.mkdir(parents=True, exist_ok=True)
+    pend = d / "upgrade.pending"
+    try:
+        other = json.loads(pend.read_text(encoding="utf-8"))
+        if _alive(other.get("pid")) and int(other.get("pid")) != os.getpid() and time.time() - float(other.get("ts") or 0) < 1800:
+            raise SystemExit(f"다른 upgrade --apply가 돌고 있다(pid {other.get('pid')}). 끝난 뒤 다시 한다")
+    except (OSError, ValueError):
+        pass
+    pend.write_text(json.dumps({"pid": os.getpid(), "ts": time.time()}), encoding="utf-8")
+    fh = open(d / "run.lock", "a+")
+    end, told = time.time() + max(0, wait), False
+
+    def holders():
+        out = []
+        for f in sorted(d.glob("run.[0-9]*")):
+            try:
+                name, ts = (f.read_text(encoding="utf-8").strip().split("\t") + ["0"])[:2]
+                pid = int(f.name.split(".", 1)[1])
+            except (OSError, ValueError):
+                continue
+            if _alive(pid):
+                out.append(f"{name}(pid {pid}, {int((time.time() - float(ts or 0)) // 60)}분째)")
+        return out
+    while True:
+        try:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return fh, pend
+        except OSError:
+            pass
+        if time.time() >= end:
+            fh.close()
+            try:
+                pend.unlink()
+            except OSError:
+                pass
+            raise SystemExit(f"키트 도구가 돌고 있어 적용하지 않았다: {', '.join(holders()) or '?'} — 끝난 뒤 다시 하거나 더 기다린다(--wait <초>, 지금 {wait}). "
+                             "아무것도 바꾸지 않았다")
+        if not told:
+            print(f"  도는 키트 도구를 기다린다({', '.join(holders()) or '?'}) — 최대 {wait}초. 그동안 새로 시작하는 advance·gate·launch는 물러난다", flush=True)
+            told = True
+        time.sleep(1)
+
+
+def upgrade_unlock(lk):
+    if not lk:
+        return
+    fh, pend = lk
+    try:
+        pend.unlink()
+    except OSError:
+        pass
+    try:
+        import fcntl
+        fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+    except (ImportError, OSError):
+        pass
+    fh.close()
+
+
 def harness_apply(target):
     """에이전트 세션의 깔린 문맥 줄이기(tools/harness.py --apply): kit.yaml harness.mode(기본 lean)대로 메인 체크아웃의
     .claude/settings.local.json에 반영한다(커밋되지 않는다). 실패해도 설치는 계속한다."""
@@ -457,9 +557,7 @@ def cmd_init(a):
             record[dst] = sha(text)
             if not a.dry_run:
                 p.parent.mkdir(parents=True, exist_ok=True)
-                p.write_text(text, encoding="utf-8")
-                if e.get("mode"):
-                    os.chmod(p, int(str(e["mode"]), 8))
+                write_atomic(p, text, e.get("mode"))
         elif dst in record:
             pass
     for d in (man.get("dirs") or []) + v["_DOC_DIRS"]:
@@ -1149,38 +1247,42 @@ def cmd_upgrade(a):
               " 키트 판으로 덮어쓰려면 --overwrite-conflicts)")
         print("(적용 직전에 매니저에게 알린다: 적용이 끝날 때까지 기록 커밋을 미루거나 경로를 지정해 담게 한다 — 키트 변경이 엉뚱한 커밋에 섞이지 않게)")
         return 0
-    touched = []
-    for dst, state, cur, new, merged, e in changes:
-        if new is None or state.startswith("삭제됨"):
-            continue
-        p = target / dst
-        p.parent.mkdir(parents=True, exist_ok=True)
-        side = state.startswith(("충돌", "키트 밖")) or "seed(" in state
-        if side and not (a.overwrite_conflicts and "seed(" not in state):
-            text = merged if merged is not None and state.startswith("충돌") else new
-            p.with_name(p.name + ".kit-new").write_text(text, encoding="utf-8")
-            print(f"  ! {dst}.kit-new (직접 합친 뒤 지운다)")
-            touched.append(dst)   # 합친 결과가 이 경로에 들어간다
-            continue
-        p.write_text(merged if state.startswith("자동 병합") else new, encoding="utf-8")
-        if e.get("mode"):
-            os.chmod(p, int(str(e["mode"]), 8))
-        base[dst] = sha(new)
-        touched.append(dst)
-        print(f"  ~ {dst}" + ("  (자동 병합)" if state.startswith("자동 병합") else ""))
-    if gi_state:
-        touched.append(".gitignore")
-        (target / ".gitignore").write_text(gi_new, encoding="utf-8")
-        print(f"  ~ .gitignore  (키트 블록 {gi_state}. 이제 무시되지 않는 파일은 'git status'로 보고 git add 한다)")
-    inst["files"], inst["kit_version"] = base, v["KIT_VERSION"]
-    inst["kit_commit"] = kit_commit()
-    ip.write_text(json.dumps(inst, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    touched.append(".orca-kit/installed.json")
-    harness_apply(target)
-    print(f"적용 완료. .kit-new가 있으면 합친 뒤 지우고, 매니저에게 커밋을 지시한다: '[L0] orchestration kit v{v['KIT_VERSION']} upgrade'")
-    print("매니저 커밋은 키트가 바꾼 경로만 담는다(그사이 매니저 기록 변경이 섞이지 않게, 키트 변경이 기록 커밋에 섞이지 않게):")
-    print("  git add -- " + " ".join(shlex.quote(x) for x in sorted(set(touched))))
-    print(f"  git commit -m '[L0] orchestration kit v{v['KIT_VERSION']} upgrade'")
+    # 도는 advance·gate·launch가 있으면 끝나기를 기다린다: 도는 도중에 도구가 바뀌면 옛 판과 새 판이 섞이고, bash가 읽던 스크립트가 바뀌면
+    # 통과한 시험이 엉뚱한 종료 코드로 끝난다(현장: 585 passed · rc 2 → 헛보완). 기다리는 동안 새로 시작하는 도구는 이 업그레이드를 보고 물러난다
+    lk = None if a.no_lock else upgrade_lock(target, a.wait)
+    try:
+        touched = []
+        for dst, state, cur, new, merged, e in changes:
+            if new is None or state.startswith("삭제됨"):
+                continue
+            p = target / dst
+            p.parent.mkdir(parents=True, exist_ok=True)
+            side = state.startswith(("충돌", "키트 밖")) or "seed(" in state
+            if side and not (a.overwrite_conflicts and "seed(" not in state):
+                text = merged if merged is not None and state.startswith("충돌") else new
+                p.with_name(p.name + ".kit-new").write_text(text, encoding="utf-8")
+                print(f"  ! {dst}.kit-new (직접 합친 뒤 지운다)")
+                touched.append(dst)   # 합친 결과가 이 경로에 들어간다
+                continue
+            write_atomic(p, merged if state.startswith("자동 병합") else new, e.get("mode"))
+            base[dst] = sha(new)
+            touched.append(dst)
+            print(f"  ~ {dst}" + ("  (자동 병합)" if state.startswith("자동 병합") else ""))
+        if gi_state:
+            touched.append(".gitignore")
+            (target / ".gitignore").write_text(gi_new, encoding="utf-8")
+            print(f"  ~ .gitignore  (키트 블록 {gi_state}. 이제 무시되지 않는 파일은 'git status'로 보고 git add 한다)")
+        inst["files"], inst["kit_version"] = base, v["KIT_VERSION"]
+        inst["kit_commit"] = kit_commit()
+        ip.write_text(json.dumps(inst, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        touched.append(".orca-kit/installed.json")
+        harness_apply(target)
+        print(f"적용 완료. .kit-new가 있으면 합친 뒤 지우고, 매니저에게 커밋을 지시한다: '[L0] orchestration kit v{v['KIT_VERSION']} upgrade'")
+        print("매니저 커밋은 키트가 바꾼 경로만 담는다(그사이 매니저 기록 변경이 섞이지 않게, 키트 변경이 기록 커밋에 섞이지 않게):")
+        print("  git add -- " + " ".join(shlex.quote(x) for x in sorted(set(touched))))
+        print(f"  git commit -m '[L0] orchestration kit v{v['KIT_VERSION']} upgrade'")
+    finally:
+        upgrade_unlock(lk)
     return 0
 
 
@@ -1231,6 +1333,8 @@ def main(argv=None):
     pu = sub.add_parser("upgrade", help="키트 새 버전 반영 (diff → 확인 → --apply)")
     pu.add_argument("--target", default=".")
     pu.add_argument("--apply", action="store_true"), pu.add_argument("--include-seed", action="store_true", help="seed 파일 diff도 본다(적용은 .kit-new로만)")
+    pu.add_argument("--wait", type=int, default=300, help="--apply: 도는 키트 도구(advance·gate·launch)가 끝나기를 기다릴 최대 초(기본 300). 넘으면 적용하지 않는다")
+    pu.add_argument("--no-lock", dest="no_lock", action="store_true", help="--apply: 도는 도구를 기다리지 않고 바로 적용한다(권하지 않는다)")
     pu.add_argument("--overwrite-conflicts", action="store_true"), pu.add_argument("--summary", action="store_true",
                                                                                    help="diff 없이 목록만")
     pt = sub.add_parser("setup", help="역할별 모델·effort 설정(기획·구현·검토·판단). 인자 없이 부르면 지금 값을 보인다",

@@ -39,6 +39,9 @@
 | 작업의 지금 상태(카드: 회차·열린 지적·결정·다음 행동) | `python3 orchestration/tools/digest.py <ID>` — 지적 하나는 `'<ID>#H2'`, 보고서 머리 칸은 `<검토 ID> --head`. 상한 1.5천 자(`--full`은 절·앵커를 정했을 때만) |
 | 메일 한 건의 본문 | `python3 orchestration/tools/mail.py <msg_id>` (새 메일 요약은 `--tick`이 끝에 붙여 준다. `orca orchestration check`·`inbox --full`을 부르지 않는다) |
 | 결정·추적표·TBD·작업의 한 줄 | `python3 orchestration/tools/look.py <ID\|D-nn\|낱말>` (문서를 grep으로 훑지 않는다) |
+| 코드·시험 로그에 있는 사실 하나(조사 워커) | `python3 orchestration/tools/advance.py --investigate <ID> '<질문>' [--files a.py,b.py] [--minutes 10]` — 읽기 전용 워커가 그 작업의 브랜치에서 답을 찾아 `[판단] <ID>: 조사 답(qN): …`으로 돌려준다(카드의 `answer`). 근거 줄은 `orchestration/state/advance/<ID>.ask-qN.md`. 낸 질문과 답: `python3 orchestration/tools/ask.py --list [<ID>]`. 한 작업에 답을 기다리는 질문은 둘까지 |
+| 기록 문서에 한 줄 쓰기(문서를 열지 않는다) | 결정: `python3 orchestration/tools/rec.py decide '<결정 한 줄>' --task <ID> [--area 요구] [--by 사용자\|마스터\|매니저] [--why '<근거>'] [--supersede D-nn]` → D-nn을 매겨 행을 더하고 개정이력에 한 줄. 추적표: `rec.py rtm <REQ> --mark pass\|partial\|fail\|none [--stage <열>] [--limit '<한계>']`. 둘 다 `--dry-run`·`--commit`. 병합 관문은 그 작업의 `reqs` 행을 스스로 맞춘다(`kit.yaml flow.rtm_on_merge`) |
+| 작업의 선행·보장·범위 밖 고치기(검증 뒤에 쓴다) | `python3 orchestration/tools/task_status.py <ID> --add deps <작업 ID>` · `--add guarantees '<문구>'` · `--rm guarantees '<문구 앞부분>'` (칸: deps · guarantees · out_of_scope · counterexamples · reqs). 없는 작업 ID·순환·문구 칸에 작업 ID를 넣는 것은 거절한다 |
 | 절차 문서의 항목 하나 | `python3 orchestration/tools/howto.py '<찾는 말>'` (목록 `--list`) |
 | 깔린 문맥 줄이기(플러그인·스킬·MCP) | `python3 orchestration/tools/harness.py` (상태) · `--apply` · `--measure` |
 
@@ -88,10 +91,15 @@
 - **커밋:** 메시지는 `[작업ID]`, `[L0]`, `[G]`(머지)로 시작한다. rebase·force push 금지. 끝에 프로젝트가 정한 공동 작성자 줄을 붙인다.
 - **기록 커밋은 경로를 지정해 담는다:** `git add -- <바꾼 파일>`. `git add -A`·`git add .`·`git add orchestration/`·`git commit -a`는 쓰지 않는다(다른 세션이 같은 작업 트리를 바꾸는 중이면 그 변경이 섞인다). 마스터가 '키트 적용 시작'을 알리면 '끝' 알림까지 `orchestration/tools`·`templates`·`sessions`는 담지 않고, 끝나면 마스터가 넘긴 `git add -- …` 그대로 `[L0] orchestration kit v<버전> upgrade`로 따로 커밋한다.
 - **금지:** 배포 제한 파일 커밋·외부 업로드, 개인 이메일을 파일에 넣기.
+- **조사는 조사 워커가 한다 — 매니저는 코드를 읽지 않는다.** 가벼운 하네스로 시작 문맥을 25k 줄였는데 매니저가 20분에 144k 느는 것은 그대로였다: 보완·검토 기준을 손으로 쓰려고 소스(`git show <브랜치>:<파일>`)·관문 시험 로그·검토 보고서 전문을 읽은 것이 95천 자였다(요약 도구의 상한을 돌아갔다). 그 글은 세션이 끝날 때까지 호출마다 다시 읽힌다.
+  - **조사 답으로 정한다:** `advance.py --investigate <ID> '<질문>'`의 답이 `[판단] <ID>: 조사 답(qN)`으로 오면 그 한 줄로 정한다 — 범위 결정이면 `--decide`, 지적이 맞으면 보완이 이미 나가 있다, 사용자 몫이면 마스터에 질문. 답을 직접 확인하려고 코드를 열지 않는다(의심되면 질문을 좁혀 한 번 더 낸다).
+  - **질문은 사실 하나로.** '이 구현이 맞나'가 아니라 '`load()`가 `data/` 밖 경로를 받는가, 받으면 어느 줄에서'. 볼 파일을 알면 `--files`로 준다.
+  - **회차별 기준 파일을 쓰지 않는다.** 검토 보고의 지적은 `advance.py`가 보완 명세로 넘긴다(`state/advance/<검토 ID>.report.md`). `orchestration/specs/<ID>.extra.md`는 **투입 전** 인계 사항(인터페이스 결정 등)에만 쓰고, 회차마다 새로 쓰지 않는다. 조사 워커의 근거를 보완 기준으로 쓰려면 그 파일을 넘긴다: `launch.sh --retry orchestration/state/advance/<ID>.ask-qN.md --suffix rN <ID>`.
+  - **지킴이가 알린다.** 직접 읽으려 하면 `kit guard: …` 한 줄이 붙는다(`kit.yaml harness.guard`: warn 기본 · block이면 막는다). 정지 점검의 '매니저 직접 조사'는 이미 많이 읽었다는 뜻이다 — 그 뒤로는 조사 워커로만 본다.
 - **에이전트끼리 주고받는 글은 짧은 영문으로(kit.yaml `project.agent_lang`, 기본 en).** 마스터·워커에게 보내는 메일 본문, worker_done 본문, 보고서 머리 칸이 그렇다. 사람이 읽는 문서(`docs/`·추적표·의사결정기록)와 사용자에게 가는 보고(마스터가 쓴다)는 프로젝트 언어 그대로다. 프로젝트 언어로 되돌리려면 `agent_lang: ko`.
 
 ## 과정 기록 (`docs/07_process/`)
-- 결정이 나면(사용자·마스터·매니저) `02_의사결정기록_*.md`에 행을 추가한다. 뒤집히면 지우지 않고 새 행 + 이전 행 '대체됨'.
+- 결정이 나면(사용자·마스터·매니저) `rec.py decide '<한 줄>' --task <ID> --by <결정자>`로 의사결정기록에 행을 추가한다(문서를 열어 손으로 쓰지 않는다 — 읽은 문서와 편집문이 모두 문맥에 남는다). 뒤집히면 지우지 않고 `--supersede D-nn`(새 행 + 이전 행 '대체됨').
 - 문제가 생기면 `03_운영이슈-교훈_*.md`에 현상·원인·조치·교훈으로 추가한다. 키트 교훈(L-nn, 키트 `docs/LESSONS.md`)과 같은 일이면 번호를 적는다. `orchestration/state/issues.md`는 작업 메모, 03은 정리본이다.
 - 이정표마다 `01_*.md` 지표 표에 행을 추가한다(완료 작업 수, 시험 수, 동시 세션 수, 머신별 사용률, 실패·재작업 수). 대시보드 스냅샷: `orchestration/tools/dashboard/snapshot.sh <이정표>`.
 - 문서를 고치면 개정이력과 `docs/README.md` 문서 목록의 판 표기를 같이 고친다.

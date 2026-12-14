@@ -126,6 +126,156 @@ class locked:
 TRUST_REASON = "작업 폴더 신뢰 확인 창"   # 이 사유로 건 쿨다운은 신뢰가 등록되면 launch.py가 푼다
 
 
+class KitBusy(RuntimeError):
+    """키트 업그레이드가 돌고 있어(또는 차례를 기다리고 있어) 지금은 도구를 돌리지 않는다."""
+
+
+def lock_dir(repo):
+    """업그레이드와 도는 도구가 서로를 보는 자리: <git 공용 폴더>/orca-kit/locks (커밋되지 않고 워크트리가 함께 본다). 못 구하면 None."""
+    try:
+        p = subprocess.run(["git", "-C", str(repo), "rev-parse", "--git-common-dir"], capture_output=True, text=True, timeout=10)
+        out = p.stdout.strip()
+        if p.returncode != 0 or not out:
+            return None
+        g = Path(out)
+        return (g if g.is_absolute() else Path(repo) / g).resolve() / "orca-kit" / "locks"
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+
+
+def _alive(pid):
+    try:
+        os.kill(int(pid), 0)
+        return True
+    except (OSError, ValueError, TypeError):
+        return False
+
+
+def upgrade_pending(repo, d=None):
+    """돌고 있거나 차례를 기다리는 kit.py upgrade --apply → {pid, ts} | None. 죽은 것·30분 넘은 것은 치운다."""
+    d = d or lock_dir(repo)
+    if d is None:
+        return None
+    f = d / "upgrade.pending"
+    try:
+        info = json.loads(f.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not _alive(info.get("pid")) or time.time() - float(info.get("ts") or 0) > 1800:
+        try:
+            f.unlink()
+        except OSError:
+            pass
+        return None
+    return info
+
+
+def run_holders(repo, d=None):
+    """지금 도는 키트 도구(공유 잠금을 쥔 것) → [(이름, pid, 시작 시각)]."""
+    d = d or lock_dir(repo)
+    out = []
+    for f in sorted(d.glob("run.[0-9]*")) if d and d.is_dir() else []:
+        try:
+            name, ts = (f.read_text(encoding="utf-8").strip().split("\t") + ["0"])[:2]
+            pid = int(f.name.split(".", 1)[1])
+        except (OSError, ValueError):
+            continue
+        if _alive(pid):
+            out.append((name, pid, float(ts or 0)))
+        else:
+            try:
+                f.unlink()
+            except OSError:
+                pass
+    return out
+
+
+class run_guard:
+    """키트 도구가 도는 동안 `kit.py upgrade --apply`가 도구·템플릿을 바꾸지 못하게 한다(공유 잠금). 반대로 업그레이드가 돌거나 차례를
+    기다리는 중이면 wait초까지 기다린 뒤 KitBusy — 도는 도중에 판이 바뀌어 옛 판과 새 판이 섞이거나(현장), bash가 읽던 스크립트가
+    바뀌어 통과한 시험이 rc 2로 끝나는 일(현장: 585 passed인데 헛보완 투입)을 막는다. 자식 프로세스는 부모의 잠금 아래에서 돈다(KIT_RUN_LOCKED)."""
+
+    def __init__(self, repo, name, wait=0):
+        self.repo, self.name, self.wait, self.fh, self.mark = repo, name, wait, None, None
+
+    def __enter__(self):
+        if os.environ.get("KIT_RUN_LOCKED") or os.environ.get("KIT_NO_RUN_LOCK") or DRY or os.environ.get("KIT_DRY") == "1":
+            return self
+        try:
+            import fcntl
+        except ImportError:
+            return self
+        d = lock_dir(self.repo)
+        if d is None:
+            return self
+        try:
+            d.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            return self
+        end = time.time() + max(0, self.wait)
+        while True:
+            pend = upgrade_pending(self.repo, d)
+            if not pend:
+                fh = open(d / "run.lock", "a+")
+                try:
+                    fcntl.flock(fh.fileno(), fcntl.LOCK_SH | fcntl.LOCK_NB)
+                    self.fh = fh
+                    break
+                except OSError:
+                    fh.close()
+            if time.time() >= end:
+                raise KitBusy(f"키트 업그레이드가 돌고 있다(pid {(pend or {}).get('pid', '?')}) — {self.name}는 끝난 뒤에 돈다")
+            time.sleep(1)
+        self.mark = d / f"run.{os.getpid()}"
+        try:
+            self.mark.write_text(f"{self.name}\t{time.time():.0f}", encoding="utf-8")
+        except OSError:
+            self.mark = None
+        os.environ["KIT_RUN_LOCKED"] = "1"
+        return self
+
+    def __exit__(self, *exc):
+        if self.fh is None:
+            return False
+        os.environ.pop("KIT_RUN_LOCKED", None)
+        try:
+            if self.mark:
+                self.mark.unlink()
+        except OSError:
+            pass
+        try:
+            import fcntl
+            fcntl.flock(self.fh.fileno(), fcntl.LOCK_UN)
+        except (ImportError, OSError):
+            pass
+        self.fh.close()
+        self.fh = None
+        return False
+
+
+def guarded_main(main, name, wait=20, busy_rc=0):
+    """도구의 진입점을 업그레이드 잠금 아래에서 돌린다(미리 보기는 잠그지 않는다). 업그레이드 중이면 한 줄 알리고 busy_rc."""
+    argv = sys.argv[1:]
+    if any(x in argv for x in ("--dry-run", "--plan", "--help", "-h", "--list")):
+        return main()
+    repo = argv[argv.index("--repo") + 1] if "--repo" in argv[:-1] else "."
+    try:
+        wait = float(os.environ.get("KIT_RUN_WAIT", wait))      # 시험·급할 때: 기다릴 초
+    except ValueError:
+        pass
+    try:
+        guard = run_guard(repo, name, wait=wait)
+        guard.__enter__()
+    except KitBusy as e:
+        print(f"[참고] {e}. 판이 섞이지 않게 이번에는 돌리지 않는다 — 다음 바퀴에 다시 돈다" if busy_rc == 0 else f"{e} → 끝난 뒤 다시 돌린다",
+              file=sys.stdout if busy_rc == 0 else sys.stderr)
+        return busy_rc
+    try:
+        return main()
+    finally:
+        guard.__exit__(None, None, None)
+
+
 def main_repo_root(repo):
     """연결된 워크트리가 아니라 메인 체크아웃의 루트(에이전트의 폴더 신뢰·Orca의 저장소 이름은 여기 기준이다). 못 구하면 repo 그대로.
     `--git-common-dir`(상대 경로일 수 있다)의 부모가 메인 체크아웃이다. `--path-format`은 git 2.31부터라 쓰지 않는다."""
