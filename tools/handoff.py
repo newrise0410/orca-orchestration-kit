@@ -91,15 +91,28 @@ def ctx_record(repo, cfg):
     new = not f.is_file()
     with open(f, "a", encoding="utf-8") as fh:
         if new:
-            fh.write("# ts\tsession\tbase\tlast\tcalls\tminutes\tmix\traw_chars\tspecs_written\thook_chars\tinput_chars\n")
+            fh.write("# ts\tsession\tbase\tlast\tcalls\tminutes\tmix\traw_chars\tspecs_written\thook_chars\tinput_chars\tfiles\n")
         hook = usage.hook_injection(ms["file"])[0]
         fh.write("\t".join([time.strftime("%Y-%m-%d %H:%M"), Path(ms["file"]).stem[:8], str(gr["first"]), str(gr["last"]), str(su.get("calls") or gr["calls"]),
-                            str(mins), json.dumps(mix, ensure_ascii=False), str(gr.get("raw") or 0), str(gr.get("wrote") or 0), str(hook), str(gr.get("sent") or 0)]) + "\n")
+                            str(mins), json.dumps(mix, ensure_ascii=False), str(gr.get("raw") or 0), str(gr.get("wrote") or 0), str(hook), str(gr.get("sent") or 0),
+                            json.dumps([list(x) for x in gr.get("files") or []], ensure_ascii=False)]) + "\n")
     # 역할 경계의 회귀 신호: 매니저가 요약 도구를 거치지 않고 직접 읽은 양과 손으로 쓴 명세 파일 수(판마다 견준다)
     edge = (f" · 직접 읽기 {gr['raw'] / 1000:.0f}천 자({gr.get('raw_n', 0)}회)" if gr.get("raw") else "") + (f" · 손으로 쓴 명세 {gr['wrote']}개" if gr.get("wrote") else "")
     edge += f" · 도구 입력 {gr['sent'] / 1000:.0f}천 자" if (gr.get("sent") or 0) >= 5000 else ""
+    ft = usage.files_text(gr.get("files"))
+    edge += f" · 파일 {ft}" if ft else ""      # 어느 문서·명세가 키웠는가(파일별)
     return (f"이 매니저의 문맥: 기본 {gr['first'] // 1000}k → {gr['last'] // 1000}k (+{max(0, gr['last'] - gr['first']) // 1000}k) · 호출 {su.get('calls') or gr['calls']}"
             + (f" · {mins}분" if mins else "") + (f" · {usage.mix_text(mix)}" if usage.mix_text(mix) else "") + edge + f" → {CTX_REL}")
+
+
+def _files(cell):
+    """교체 기록의 파일 칸(JSON) → [(경로, 글자, 횟수)]. 예전 줄(칸 없음)·깨진 칸은 []."""
+    import json
+    try:
+        v = json.loads(cell) if cell.strip() else []
+        return [(str(x[0]), int(x[1]), int(x[2])) for x in v if isinstance(x, list) and len(x) >= 3]
+    except (ValueError, TypeError):
+        return []
 
 
 def ctx_rows(repo, n=5):
@@ -117,7 +130,7 @@ def ctx_rows(repo, n=5):
         try:
             num = lambda i: int(c[i]) if len(c) > i and c[i].strip().isdigit() else 0  # noqa: E731 — 뒤 칸은 v0.29부터
             out.append({"ts": c[0], "session": c[1], "base": int(c[2]), "last": int(c[3]), "calls": int(c[4]), "minutes": int(c[5]), "mix": json.loads(c[6]),
-                        "raw": num(7), "wrote": num(8), "hook": num(9), "sent": num(10)})
+                        "raw": num(7), "wrote": num(8), "hook": num(9), "sent": num(10), "files": _files(c[11] if len(c) > 11 else "")})
         except ValueError:
             continue
     return out[-n:]

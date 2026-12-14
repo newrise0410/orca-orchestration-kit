@@ -205,6 +205,31 @@ def build_parser():
     return ap
 
 
+def seat_wait_note(repo, a, tid, mode):
+    """손으로 낸 보완·검토 투입이 자리 대기로 미뤄졌으면 적어 둔다 → 다음 advance가 대기 목록에 합쳐 자리가 날 때 낸다 → 화면에 붙일 말.
+    advance가 부른 투입(KIT_ADVANCE=1)은 advance가 스스로 대기 목록에 둔다. 전에는 손으로 낸 --retry가 rc 1로 끝나고 아무도 이어받지 않아 매니저가 기억했다가 다시 냈다(현장)."""
+    if os.environ.get("KIT_ADVANCE") == "1" or mode not in ("retry", "review") or a.dry_run:
+        return ""
+    try:
+        import store
+        notes = ""
+        if mode == "retry":
+            np_ = Path(a.retry).resolve()
+            try:
+                notes = str(np_.relative_to(Path(repo).resolve()))
+            except ValueError:
+                notes = str(np_)
+        args = (["--review"] if mode == "review" else ["--retry", notes]) + (["--suffix", a.suffix] if a.suffix else []) + [str(tid)]
+        with kitlib.locked(repo):
+            cur = [w for w in ((store.kv_get(repo, "launch_wait", {}) or {}).get("items") or [])
+                   if isinstance(w, dict) and not (w.get("tid") == tid and w.get("kind") == mode)]
+            cur.append({"tid": str(tid), "kind": mode, "args": args, "after": "running" if mode == "retry" else "review", "ts": time.time()})
+            store.kv_set(repo, "launch_wait", {"items": cur[-50:]}, indent=1)
+        return " 대기 목록에 넣었다: 자리가 나면 다음 advance.py --tick이 낸다(손으로 다시 내지 않는다)."
+    except Exception:  # noqa: BLE001 — 적지 못해도 투입 보류 안내는 그대로 나간다
+        return ""
+
+
 def main(argv=None):
     a = build_parser().parse_args(argv)
     kitlib.set_dry(a.dry_run)
@@ -427,13 +452,14 @@ def main(argv=None):
                     if dec["alts"]:
                         print("    다음 후보: " + ", ".join(f"{k}({s})" for k, s in dec["alts"]))
             elif dec.get("quota_blocked"):
-                print(f"  보류[자리 대기] {tid}: {routing.describe(dec)} — 쓸 수 있는 구독의 한도가 모두 찼다. 초기화 뒤 다시 띄운다 (--agent로 강제)", file=sys.stderr)
+                print(f"  보류[자리 대기] {tid}: {routing.describe(dec)} — 쓸 수 있는 구독의 한도가 모두 찼다. 초기화 뒤 다시 띄운다 (--agent로 강제)"
+                      + seat_wait_note(repo, a, tid, mode), file=sys.stderr)
                 rc = 1
                 continue
             elif dec.get("cap_blocked"):
                 # 모두 동시 상한: 넘겨 내지 않고 기다린다(advance.py가 대기 목록에 두고 다음 바퀴에 다시 낸다)
                 print(f"  보류[자리 대기] {tid}: {routing.describe(dec)} — 쓸 수 있는 구독이 모두 동시 상한이다. 자리가 나면 다시 낸다 "
-                      f"(넘겨 내려면 models.yaml routing.overcommit, 이번만이면 --agent)", file=sys.stderr)
+                      f"(넘겨 내려면 models.yaml routing.overcommit, 이번만이면 --agent)" + seat_wait_note(repo, a, tid, mode), file=sys.stderr)
                 rc = 1
                 continue
             else:

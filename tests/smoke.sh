@@ -5133,7 +5133,7 @@ o=$($K6 python3 $T/status.py --stall --no-read 2>&1)
 check "status.manager_raw_warn_k: 0이면 알리지 않는다" bash -c '! grep -q "매니저 직접 조사" <<<"$0"' "$o"
 sedi 's/^  manager_raw_warn_k: 0/  manager_raw_warn_k: 20/' orchestration/kit.yaml
 o=$($K6 python3 $T/handoff.py --note '시험' --commit --no-orca 2>&1); o2=$($K6 python3 $T/status.py --no-read 2>&1)
-check "handoff·현황: 교체 기록에 직접 읽은 양·손으로 쓴 명세 수·시작 훅 크기를 남기고 보인다(판마다 견주는 회귀 신호)" bash -c 'grep -q "이 매니저의 문맥: .* · 직접 읽기 24천 자(3회) · 손으로 쓴 명세 3개" <<<"$0" && tail -1 orchestration/state/manager_ctx.tsv | grep -Eq "	24000	3	3000	[0-9]+$" && grep -q "^## 매니저 문맥(최근 교체): .*직접 읽기 24천 자 · 손으로 쓴 명세 3 · 시작 훅 3.0천 자" <<<"$1"' "$o" "$o2"
+check "handoff·현황: 교체 기록에 직접 읽은 양·손으로 쓴 명세 수·시작 훅 크기를 남기고 보인다(판마다 견주는 회귀 신호)" bash -c 'grep -q "이 매니저의 문맥: .* · 직접 읽기 24천 자(3회) · 손으로 쓴 명세 3개" <<<"$0" && tail -1 orchestration/state/manager_ctx.tsv | grep -Eq "	24000	3	3000	[0-9]+	\[.*\]$" && grep -q "^## 매니저 문맥(최근 교체): .*직접 읽기 24천 자 · 손으로 쓴 명세 3 · 시작 훅 3.0천 자" <<<"$1"' "$o" "$o2"
 cp "$W/kf5-kit.pre2" orchestration/kit.yaml
 
 # ── KF-44·45: 업그레이드와 도는 도구의 잠금
@@ -5241,7 +5241,7 @@ t = kitlib.all_tasks(kitlib.repo_root(), kitlib.load_config(kitlib.repo_root()))
 assert kitlib.as_list(t.get(\"guarantees\")) == [\"허용한 키만 받는다\", \"오류는 사유만 알린다\"] and not kitlib.as_list(t.get(\"deps\")), t" && python3 orchestration/tools/validate_dag.py 2>&1 | grep -q "오류 0"' "$o1" "$r1" "$o2" "$r2" "$o3" "$r3" "$o4" "$r4" "$o5" "$r5" "$o6" "$r6"
 o=$(TMPDIR="$GD" KIT_GUARD_ROLE=manager python3 $T/guard.py <<<'{"session_id":"s9","tool_name":"Edit","tool_input":{"file_path":"/r/orchestration/tasks.yaml"}}')
 o2=$(TMPDIR="$GD" KIT_GUARD_ROLE=manager python3 $T/guard.py <<<'{"session_id":"s9","tool_name":"Edit","tool_input":{"file_path":"/r/docs/07_process/02_의사결정기록_20260101.md"}}')
-check "guard: 매니저가 tasks.yaml·추적표·의사결정기록을 손으로 고치려 하면 쓰기 도구를 알린다" bash -c 'grep -q "does not hand-edit tasks.yaml" <<<"$0" && grep -q "task_status.py <ID> --add|--rm" <<<"$0" && grep -q "rec.py decide" <<<"$1"' "$o" "$o2"
+check "guard: 매니저가 tasks.yaml·추적표·의사결정기록을 손으로 고치려 하면 쓰기 도구를 알린다" bash -c 'grep -q "does not open tasks.yaml" <<<"$0" && grep -q -- "--add|--rm <field>" <<<"$0" && grep -q "does not hand-edit" <<<"$1" && grep -q "rec.py decide" <<<"$1"' "$o" "$o2"
 echo "[kf6] v0.30 배경 관문·사전 시험(KF-52) · 일시 용량 오류(KF-49) · 회차 상한(KF-50) · 추적표 한계만 바꾸기"
 G="$W/kf3"; cd "$G"; T=orchestration/tools
 K6="$K5 KIT_RUN_WAIT=5 KIT_GATE_SYNC= KIT_GATE_ROOT=$W/kf6-gate KIT_GATE_PARALLEL=1"   # 동시 실행은 [kf7]에서 본다
@@ -5595,7 +5595,7 @@ json.dump({"run_w3": [{"id": "msg_r1a", "type": "worker_done", "subject": "ASK X
 PY
 : > "$W/kf3.log"
 o=$($K6 python3 $T/advance.py 2>&1); o2=$($K6 python3 $T/advance.py 2>&1)
-check "회차 상한: 조사 답이 오면 마스터에 선택지 둘(한계를 적고 병합 | 보장 축소)을 질문으로 올린다 — 한 번만" bash -c 'grep -q "^\[판단\] X-R1b: 회차 상한 조사 답(q1): same family; not reachable .* → 마스터에 질문을 올렸다(한계를 적고 병합 | 보장 축소)" <<<"$0" && test "$(grep -c "^orchestration send --to run:run_m3 --type question --subject round cap: X-R1b review 3/3" "$2")" = 1 && grep -q "advance.py --accept X-R1b --limits" "$2" && grep -q "advance.py --decide X-R1b --narrow" "$2" && grep -q "Investigation: same family; not reachable" "$2" && ! grep -q "X-R1b" <<<"$1"' "$o" "$o2" "$W/kf3.log"
+check "회차 상한: 조사 답이 오면 마스터에 선택지 셋(한계를 적고 병합 | 보장 축소 | 지정한 지적만 한 회차 더)을 질문으로 올린다 — 한 번만" bash -c 'grep -q "^\[판단\] X-R1b: 회차 상한 조사 답(q1): same family; not reachable .* → 마스터에 질문을 올렸다(한계를 적고 병합 | 보장 축소 | 지정한 지적만 한 회차 더)" <<<"$0" && test "$(grep -c "^orchestration send --to run:run_m3 --type question --subject round cap: X-R1b review 3/3" "$2")" = 1 && grep -q "advance.py --accept X-R1b --limits" "$2" && grep -q "advance.py --decide X-R1b --narrow" "$2" && grep -q "Investigation: same family; not reachable" "$2" && ! grep -q "X-R1b" <<<"$1"' "$o" "$o2" "$W/kf3.log"
 o1=$($K6 python3 $T/advance.py --decide X-R1b --note '한 번 더 조인다' 2>&1); r1=$?; o2=$($K6 python3 $T/advance.py --accept X-R1b 2>&1); r2=$?
 o3=$($K6 python3 $T/advance.py --accept X-R1b --limits 'dict 입력은 시험 하네스에서만 온다 — 형 검사는 다음 작업으로' --dry-run 2>&1)
 check "회차 상한에 걸린 작업: 조이는 결정(--decide)으로 보완을 또 내지 못한다 · --accept는 한계 한 줄이 있어야 한다 · --dry-run은 그대로" bash -c 'test "$1" = 2 && grep -q "검토 회차 상한에 걸린 작업이다" <<<"$0" && test "$3" = 2 && grep -q -- "--limits" <<<"$2" && grep -q "^\[자동\] X-R1b: 한계를 적고 병합 → 보류 해제 · 한계 기록 · 병합 관문(배경)(dry-run)" <<<"$4" && grep -A16 "id: X-R1b" orchestration/tasks.yaml | grep -q "hold:"' "$o1" "$r1" "$o2" "$r2" "$o3"
@@ -5931,6 +5931,460 @@ assert ws.tmp_state({"status": {"tmp_free_warn_pct": 0}}) is None
 PY
 unset KF7_LOG
 cp "$W/kf7-kit.yaml" orchestration/kit.yaml; cp "$W/kf7-tasks.yaml" orchestration/tasks.yaml; git add -A orchestration >/dev/null 2>&1; git commit -qm "kf7 restore" >/dev/null 2>&1
+
+echo "[kf8] v0.32 결정 → 작업 변경(KF-61) · 지정한 지적만 한 회차 더(KF-58) · 흔들린 시험·다시 줄 세우기(KF-60) · 닫힌 결정의 정지 점검 줄(KF-59) · 손 투입의 자리 대기(KF-51)"
+G="$W/kf3"; cd "$G"; T=orchestration/tools
+K8="$K5 KIT_RUN_WAIT=5 KIT_GATE_SYNC= KIT_GATE_ROOT=$W/kf8-gate KIT_JOBS_POLL=0.2 KIT_GATE_POLL=0.2 KIT_GATE_PARALLEL=1"
+cp orchestration/kit.yaml "$W/kf8-kit.yaml"; cp orchestration/tasks.yaml "$W/kf8-tasks.yaml"
+cat > orchestration/tools/launch.sh <<'SH'
+#!/usr/bin/env bash
+for last; do :; done
+echo "$*" >> "${KF3_LAUNCH_LOG:-/dev/null}"; echo "[$last]"; echo "  투입됨"
+SH
+chmod +x orchestration/tools/launch.sh
+check "init: kit.yaml에 새 키(flow.gate.flaky_rerun · flaky_max · flaky_cmd) · 명세·절차 문서(--new · --extend · --requeue · --flaky) — MANAGER.md는 8천 자 안 · launch_wait.json은 커밋하지 않는다" python3 - <<'PY'
+import subprocess, yaml
+assert subprocess.run(["git", "check-ignore", "-q", "orchestration/state/launch_wait.json"]).returncode == 0, "launch_wait.json이 .gitignore에 없다"
+g = yaml.safe_load(open("orchestration/kit.yaml", encoding="utf-8"))["flow"]["gate"]
+assert (g["flaky_rerun"], g["flaky_max"], g["flaky_cmd"]) == (1, 5, ""), g
+R = lambda p: open("orchestration/sessions/" + p, encoding="utf-8").read()
+m = R("MANAGER.md")
+assert len(m) <= 8000, len(m)
+assert "task_status.py --new <새ID> --from <부모ID>" in m and "task_status.py <ID> --show" in m and "advance.py --extend <ID> --only" in m and "선택지 셋" in m
+ms = R("MASTER.md"); assert "셋 중 하나로 답한다" in ms and "다) 지정한 지적만 한 회차 더" in ms and "--extend --only" in ms
+ops = R("procedures/manager-ops.md")
+assert "jobs.py --requeue <ID>" in ops and "gate.py --flaky" in ops and "--set-guarantee <n>" in ops and "--note '<한 줄>'" in ops and "advance.py --extend <ID> --only H1,M1" in ops
+st = R("procedures/stall.md"); assert "실패 n(<ID>)" in st and "지정한 지적만 한 회차 더" in st
+PY
+
+# ── KF-61: 결정 → 작업 변경을 도구 한 번으로
+check "task_status.insert_task: 부모 항목 바로 뒤에 끼운다(주석·빈 줄·다음 절의 머리 주석 그대로) · 흐름형 부모 · 부모가 없으면 마지막 항목 뒤 · 항목이 없으면 거부 — 여러 줄 목록 칸을 고쳐도 그 줄만" python3 - <<'PY'
+import sys, yaml; sys.path.insert(0, "orchestration/tools")
+import task_status as ts
+src = """# 머리 주석
+tasks:
+  # ── W1 ──
+  - id: R-1
+    title: 하나   # 주석
+    acceptance: >
+      여러 줄
+      본문
+    status: review
+
+  - id: R-2
+    title: 둘
+    status: todo
+
+  # ── W2 ──
+  - {id: I-1, title: 통합, deps: [R-1, R-2], status: todo}
+"""
+new = {"id": "R-1b", "title": "후속: 입력 '검증'", "layer": "L2", "deps": ["R-1"], "guarantees": ["a: b만 받는다", "그 밖은 거부"], "status": "todo"}
+out = ts.insert_task(src, new, "R-1")
+d = yaml.safe_load(out)["tasks"]
+assert [t["id"] for t in d] == ["R-1", "R-1b", "R-2", "I-1"] and d[1] == new, d
+L = out.split("\n")
+i = L.index("  - id: R-1b")
+assert L[i - 1] == "" and L[i - 2] == "    status: review" and L[i + 1] == '    title: "후속: 입력 \'검증\'"' and L[i + 6] == "" and L[i + 7] == "  - id: R-2", L[i - 2:i + 8]
+assert "    title: 하나   # 주석" in L and "  # ── W2 ──" in L and out.count("#") == src.count("#")
+o2 = ts.insert_task(src, dict(new, id="R-9"), "I-1")          # 흐름형 부모 뒤
+d2 = yaml.safe_load(o2)["tasks"]; assert [t["id"] for t in d2] == ["R-1", "R-2", "I-1", "R-9"], d2
+o3 = ts.insert_task(src, dict(new, id="R-8"), "NOPE")          # 부모가 이 파일에 없다(보관됨): 마지막 항목 뒤
+assert [t["id"] for t in yaml.safe_load(o3)["tasks"]][-1] == "R-8"
+try:
+    ts.insert_task("tasks: []\n", new, ""); raise AssertionError("빈 목록에 끼웠다")
+except SystemExit:
+    pass
+# 여러 줄로 적힌 목록 칸(deps 아래 '- G-0')을 고쳐도 그 줄만 바뀐다(남은 항목 줄 때문에 파일을 통째 다시 쓰지 않는다)
+blk = "tasks:\n- id: A\n  deps:\n  - G-0\n  - G-1\n\n  write_scope:\n  - a/\n  status: todo   # 주석\n- id: B\n  deps: []\n"
+o4 = ts._set_field(blk, "A", "deps", '["G-0", "X"]'); d4 = yaml.safe_load(o4)["tasks"]
+assert d4[0]["deps"] == ["G-0", "X"] and d4[0]["write_scope"] == ["a/"] and d4[1]["deps"] == [] and "# 주석" in o4 and "- G-1" not in o4, o4
+o5 = ts._unset_field(blk, "A", "write_scope"); d5 = yaml.safe_load(o5)["tasks"]; assert "write_scope" not in d5[0] and d5[0]["deps"] == ["G-0", "G-1"] and d5[0]["status"] == "todo", o5
+assert ts._yval("req/R-1b") == "req/R-1b" and ts._yval("true") == '"true"' and ts._yval("a: b") == '"a: b"' and ts._yval(["x", "y"]) == '["x", "y"]' and ts._yval(3) == "3"
+PY
+nc=$(grep -c '^ *#' orchestration/tasks.yaml)
+od=$(python3 $T/task_status.py --new X-B1b --from X-B1 --title '입력 검증 후속' --guarantee '문자열·정수만 받고 그 밖은 거부한다' --dry-run 2>&1); rd=$?; cmp -s orchestration/tasks.yaml "$W/kf8-tasks.yaml"; same=$?
+o=$(python3 $T/task_status.py --new X-B1b --from X-B1 --title '입력 검증 후속' --guarantee '문자열·정수만 받고 그 밖은 거부한다' --guarantee '거부할 때 오류 코드 E-INPUT을 돌려준다' \
+     --scope api/b1.py --scope tests/api/test_b1b.py --dep-of I-API --note 'D-107: 검증은 b1.py의 parse() 한 곳에서만' --decision 'D-107 입력 검증을 따로 낸다' 2>&1); rc=$?
+check "task_status --new: 후속 작업 하나를 부모 바로 뒤에 쓴다 — 계층·모듈·기준 브랜치·요구는 물려받고 브랜치는 새 ID로 · 통합 작업의 deps에 더한다 · 카드 · 주석은 그대로 · --dry-run은 쓰지 않는다" bash -c 'test "$1" = 0 && test "$3$4" = 00 && grep -q "^(dry-run) X-B1b: 새 작업(부모 X-B1)" <<<"$2" && grep -q "^X-B1b: 새 작업(부모 X-B1) · req/X-B1b ← int/api · deps X-B1 · 보장 2 · 쓰기 범위 2 · I-API.deps +1$" <<<"$0" && ! grep -q "통째 다시 썼다" <<<"$0" && test "$(grep -c "^ *#" orchestration/tasks.yaml)" = "$5" && python3 - <<PY
+import sys, yaml; sys.path.insert(0, "orchestration/tools")
+import kitlib, validate_dag
+repo = kitlib.repo_root(); cfg = kitlib.load_config(repo)
+data, tasks = kitlib.all_tasks(repo, cfg)
+ids = [str(t["id"]) for t in data["tasks"]]
+assert ids[ids.index("X-B1") + 1] == "X-B1b", ids
+t, p = tasks["X-B1b"], tasks["X-B1"]
+assert (t["layer"], t["module"], t["base"], t["branch"], t["status"]) == (p["layer"], p["module"], p["base"], "req/X-B1b", "todo"), t
+assert t["deps"] == ["X-B1"] and t["write_scope"] == ["api/b1.py", "tests/api/test_b1b.py"] and len(t["guarantees"]) == 2 and t["out_of_scope"] == p["out_of_scope"], t
+assert t["notes"] == ["D-107: 검증은 b1.py의 parse() 한 곳에서만"] and "G1 ~ G2" in t["acceptance"] and "agent" not in t and "hold" not in t, t
+assert "X-B1b" in tasks["I-API"]["deps"]
+c = yaml.safe_load(open("orchestration/state/cards/X-B1b.yaml", encoding="utf-8"))
+assert c["status"] == "todo" and "created from X-B1" in c["next"] and "D-107" in c["decisions"][0], c
+res = validate_dag.validate(open("orchestration/tasks.yaml", encoding="utf-8").read(), cfg, kitlib.load_archive(repo, cfg))
+assert not res["errors"], res["errors"]
+assert yaml.safe_load(open("orchestration/tasks.yaml", encoding="utf-8"))["tasks"][ids.index("X-B1b")] == t
+PY' "$o" "$rc" "$od" "$rd" "$same" "$nc"
+cp orchestration/tasks.yaml "$W/kf8-tasks.after"
+e1=$(python3 $T/task_status.py --new X-B1b --from X-B1 --title t --guarantee g 2>&1); r1=$?
+e2=$(python3 $T/task_status.py --new X-B1c --title t --guarantee g 2>&1); r2=$?
+e3=$(python3 $T/task_status.py --new X-B1c --from X-B1 --title t 2>&1); r3=$?
+e4=$(python3 $T/task_status.py --new X-B1c --from X-B1 --title t --guarantee g --dep-of X-B1 2>&1); r4=$?
+e5=$(python3 $T/task_status.py --new X-B1c --from X-B1 --title t --guarantee g --dep NOPE-1 2>&1); r5=$?
+e6=$(python3 $T/task_status.py --new 'X B1c' --from X-B1 --title t --guarantee g 2>&1); r6=$?
+e7=$(python3 $T/task_status.py --new X-B1c --from X-B1 --title t --guarantee X-B2 2>&1); r7=$?
+check "task_status --new: 쓰기 전에 모두 확인한다 — 있는 ID · 부모 없음 · 보장 없음 · 순환(--dep-of 부모) · 없는 선행 · ID 꼴 · 문구 칸의 작업 ID는 거부하고 아무것도 바꾸지 않는다" bash -c 'test "$1$2$3$4$5$6$7" = 1111111 && grep -q "이미 있는 작업 ID" <<<"$0" && grep -q -- "--from <부모 작업 ID>가 필요하다" <<<"$8" && grep -q -- "--guarantee" <<<"$9" && grep -q "순환 의존이 생긴다" <<<"${10}" && grep -q "없는 작업 ID다" <<<"${11}" && grep -q "작업 ID 꼴이 아니다" <<<"${12}" && grep -q "작업 ID다 — 문구 칸에 넣지 않는다" <<<"${13}" && cmp -s orchestration/tasks.yaml "${14}"' "$e1" "$r1" "$r2" "$r3" "$r4" "$r5" "$r6" "$r7" "$e2" "$e3" "$e4" "$e5" "$e6" "$e7" "$W/kf8-tasks.after"
+o1=$(python3 $T/task_status.py X-B1b --set-guarantee 2 '거부할 때 오류 코드 E-INPUT과 받은 타입을 돌려준다' 2>&1); r1=$?
+o2=$(python3 $T/task_status.py X-B1b --set-guarantee 5 'x' 2>&1); r2=$?
+o3=$(python3 $T/task_status.py X-B1b --note '시험은 tests/api/test_b1b.py에만 둔다' 2>&1); r3=$?
+o4=$(python3 $T/task_status.py X-B1b --show 2>&1); r4=$?
+sp=$(python3 $T/render_spec.py X-B1b --stdout 2>&1)
+o5=$(python3 $T/task_status.py X-B1b --rm notes 'D-107' 2>&1); r5=$?
+check "task_status --set-guarantee · --note · --show: 보장 n번 문구를 바꾸고, 인계 한 줄은 명세의 '인계 사항'에 들어간다(*.extra.md 없이) · 작업 하나만 짧게 본다" bash -c 'test "$1$3$5$7$9" = 01000 && grep -q "^X-B1b: G2 바꿈(보장 2개)" <<<"$0" && grep -q "보장 5번이 없다(지금 2개)" <<<"$2" && grep -q "^X-B1b: notes +1 → notes 2개" <<<"$4" && grep -q "^X-B1b 입력 검증 후속 · status todo" <<<"$6" && grep -q "^  G2: 거부할 때 오류 코드 E-INPUT과 받은 타입을 돌려준다" <<<"$6" && grep -q "^  note: 시험은 tests/api/test_b1b.py에만 둔다" <<<"$6" && grep -q "^  deps: X-B1" <<<"$6" && test "$(wc -l <<<"$6")" -le 12 && grep -q "^## 인계 사항 (매니저)" <<<"${10}" && grep -q "^- D-107: 검증은 b1.py의 parse() 한 곳에서만" <<<"${10}" && grep -q "^- G2: 거부할 때 오류 코드 E-INPUT과 받은 타입을 돌려준다" <<<"${10}" && grep -q "^X-B1b: notes -1 → notes 1개" <<<"$8" && test ! -e orchestration/specs/X-B1b.extra.md' "$o1" "$r1" "$o2" "$r2" "$o3" "$r3" "$o4" "$r4" "$o5" "$r5" "$sp"
+check "guard: 매니저가 tasks.yaml·*.extra.md를 열거나 고치면 알린다(읽기·고치기·cat·grep·덧쓰기) — 도구 호출(task_status.py --show)과 렌더된 명세 경고는 그대로" env KIT_GUARD_ROLE=manager TMPDIR="$W/kf8-guard" python3 - <<'PY'
+import json, os, subprocess, sys; sys.path.insert(0, "orchestration/tools")
+import guard
+os.makedirs(os.environ["TMPDIR"], exist_ok=True)
+J = guard.judge
+for tool, inp in (("Read", {"file_path": "/r/orchestration/tasks.yaml"}), ("Edit", {"file_path": "orchestration/tasks.yaml"}), ("Read", {"file_path": "/r/orchestration/specs/I-API.extra.md"}),
+                  ("Write", {"file_path": "orchestration/specs/S-01.extra.md"}), ("Bash", {"command": "grep -n 'R-API-003' orchestration/tasks.yaml"}),
+                  ("Bash", {"command": "cd /r && sed -n '120,160p' orchestration/tasks.yaml"}), ("Bash", {"command": "cat orchestration/specs/I-WEB.extra.md"}),
+                  ("Bash", {"command": "echo '- 한 줄' >> orchestration/specs/I-WEB.extra.md"})):
+    assert J(tool, inp) is guard.HINT_TASKS, (tool, inp, J(tool, inp))
+assert "task_status.py <ID> --show" in guard.HINT_TASKS and "--new <ID> --from <parent>" in guard.HINT_TASKS and "--note" in guard.HINT_TASKS
+for tool, inp in (("Bash", {"command": "python3 orchestration/tools/task_status.py R-1 --show"}), ("Bash", {"command": "python3 orchestration/tools/task_status.py --new R-1b --from R-1 --title t --guarantee g"}),
+                  ("Bash", {"command": "python3 orchestration/tools/validate_dag.py"}), ("Read", {"file_path": "orchestration/kit.yaml"}), ("Bash", {"command": "git status --short"})):
+    assert J(tool, inp) is None, (tool, inp, J(tool, inp))
+assert J("Read", {"file_path": "orchestration/specs/R-1.md"}) and J("Read", {"file_path": "orchestration/specs/R-1.md"}) is not guard.HINT_TASKS
+assert J("Edit", {"file_path": "docs/07_process/02_의사결정기록_v1.md"}) is guard.HINT_BOOK
+assert J("Write", {"file_path": "orchestration/specs/R-1.retry-r2.extra.md"}) is guard.HINT_WRITE and J("Bash", {"command": "cat > orchestration/specs/R-1.retry-r2.extra.md <<EOF\nc\nEOF"}) is guard.HINT_WRITE
+run = lambda: subprocess.run([sys.executable, "orchestration/tools/guard.py"], input=json.dumps({"session_id": "kf8s", "transcript_path": "", "tool_name": "Read",
+                             "tool_input": {"file_path": "orchestration/tasks.yaml"}}), capture_output=True, text=True).stdout
+o = json.loads(run())["hookSpecificOutput"]
+assert o["hookEventName"] == "PreToolUse" and "does not open tasks.yaml" in o["additionalContext"], o
+for _ in range(3):
+    last = run()
+assert "tasks.yaml/extra.md touch #4" in last and "--show" in last, last
+PY
+check "usage.growth: 문맥을 키운 것을 파일별로도 센다(읽은 결과 + 실어 보낸 입력) — 교체 기록(manager_ctx.tsv)의 파일 칸 · 예전 줄도 읽힌다" python3 - "$W/kf8-growth.jsonl" <<'PY'
+import json, sys; sys.path.insert(0, "orchestration/tools")
+import handoff, usage
+rows, n = [], 0
+def call(name, inp, result):
+    global n
+    n += 1
+    rows.append({"message": {"role": "assistant", "usage": {"input_tokens": 1000 * n}, "content": [{"type": "tool_use", "id": f"t{n}", "name": name, "input": inp}]}})
+    rows.append({"message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": f"t{n}", "content": result}]}})
+call("Read", {"file_path": "/r/orchestration/tasks.yaml"}, "x" * 9000)
+call("Edit", {"file_path": "/r/orchestration/tasks.yaml", "old_string": "a" * 500, "new_string": "b" * 500}, "ok")
+call("Edit", {"file_path": "/r/orchestration/specs/I-API.extra.md", "old_string": "a" * 2000, "new_string": "b" * 2500}, "ok")
+call("Bash", {"command": "sed -n '1,80p' docs/07_process/02_의사결정기록_v1.md"}, "y" * 4000)
+call("Bash", {"command": "python3 orchestration/tools/status.py --stall"}, "z" * 3000)
+call("Bash", {"command": "python3 orchestration/tools/task_status.py R-1 --show | head -3"}, "w" * 300)
+open(sys.argv[1], "w", encoding="utf-8").write("\n".join(json.dumps(r, ensure_ascii=False) for r in rows) + "\n")
+g = usage.growth(sys.argv[1])
+f = {p: (c, k) for p, c, k in g["files"]}
+assert list(f)[0] == "orchestration/tasks.yaml" and f["orchestration/tasks.yaml"][1] == 2 and 10000 < f["orchestration/tasks.yaml"][0] < 10200, g["files"]
+assert f["orchestration/specs/I-API.extra.md"][1] == 1 and 4500 <= f["orchestration/specs/I-API.extra.md"][0] < 4700, g["files"]
+assert any(p.startswith("docs/07_process/") for p in f) and len(f) == 3, g["files"]
+t = usage.files_text(g["files"]); assert t.startswith("tasks.yaml 10천 자(2회) · I-API.extra.md 5천 자(1회)"), t
+assert usage.files_text([("a.md", 100, 1)]) == ""
+assert handoff._files(json.dumps([list(x) for x in g["files"]]))[0][0] == "orchestration/tasks.yaml" and handoff._files("") == [] and handoff._files("{bad") == []
+PY
+
+# ── KF-58: 회차 상한 질문의 세 번째 답 — 지정한 지적만 한 회차 더
+taske() {   # ID 보장…
+  cat >> orchestration/tasks.yaml <<YAML
+- id: $1
+  title: 한 회차 더 시험 $1
+  layer: L2
+  module: api
+  branch: req/$1
+  base: int/api
+  deps: []
+  reqs: [R-WEB-001]
+  write_scope: [api/]
+  acceptance: [동작한다]
+  guarantees: [정상 종료는 DONE으로 끝난다]
+  out_of_scope: [나머지]
+  agent: claude
+  model: claude-test
+  status: review
+  hold: "회차 상한: 검토 3회(상한 3)"
+YAML
+}
+taske X-E1c; taske X-E2c
+for b in X-E1c X-E2c; do git branch -f "req/$b" int/api >/dev/null 2>&1; done
+for b in X-E1c X-E2c; do
+  low=$(printf '%s' "$b" | tr 'A-Z-' 'a-z_')
+  D3 "$b" "ctx_${low}_new" "$(ago 5000)"; D3 "$b-RV" "ctx_${low}_rv1" "$(ago 4500)"; D3 "$b retry-r1" "ctx_${low}_r1" "$(ago 4000)"; D3 "$b-RV-r2" "ctx_${low}_rv2" "$(ago 3500)"
+  D3 "$b retry-r2" "ctx_${low}_r2" "$(ago 3000)"; D3 "$b-RV-r3" "ctx_${low}_rv3" "$(ago 600)"
+done
+python3 - <<'PY'
+import sys; sys.path.insert(0, "orchestration/tools")
+import kitlib, report
+repo = kitlib.repo_root()
+for tid in ("X-E1c", "X-E2c"):
+    report.write_card(repo, tid, {"id": tid, "status": "review", "review_report": f"{tid}-RV-r3", "open": [
+        {"id": "H1", "sev": "H", "family": "state", "one": "normal finish ends LOST instead of DONE"},
+        {"id": "M1", "sev": "M", "family": "state", "one": "finally path skips the close hook"},
+        {"id": "M3", "sev": "M", "family": "log", "one": "log line lacks the run id"},
+        {"id": "L1", "sev": "L", "family": "doc", "one": "docstring is stale"}]})
+    p = repo / "orchestration/state/advance" / f"{tid}-RV-r3.report.md"
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text("## Findings\n- H1 normal finish ends LOST\n- M1 finally path\n- M3 log line\n- L1 docstring\n", encoding="utf-8")
+PY
+git add -A orchestration >/dev/null 2>&1; git commit -qm "kf8 extend setup" >/dev/null 2>&1
+: > "$W/kf3-launch.log"; : > "$W/kf3.log"
+e1=$($K8 python3 $T/advance.py --extend X-E1c 2>&1); r1=$?
+e2=$($K8 python3 $T/advance.py --extend X-E1c --only H1,M1 2>&1); r2=$?
+e3=$($K8 python3 $T/advance.py --extend X-E1c --only H1,M9 --limits x 2>&1); r3=$?
+e4=$($K8 python3 $T/advance.py --extend X-B1 --only H1 --limits x 2>&1); r4=$?
+e5=$($K8 python3 $T/advance.py --decide X-E1c --note '한 번 더' 2>&1); r5=$?
+od=$($K8 python3 $T/advance.py --extend X-E1c --only H1,M1 --limits 'M3·L1: 로그·문서는 다음 작업으로' --dry-run 2>&1)
+check "advance --extend: 고칠 지적(--only)이 있어야 하고, 고치지 않는 지적이 남으면 --limits가 있어야 한다 · 카드에 없는 지적 ID·상한에 걸리지 않은 작업은 거부 · 아무것도 내지 않는다" bash -c 'test "$1$2$3$4$5" = 22222 && grep -q -- "--only <지적 ID,…>가 필요하다" <<<"$0" && grep -q "이번에 고치지 않는 지적이 있다(M3, L1)" <<<"$6" && grep -q "카드의 남은 지적에 없는 ID다(M9) — 있는 것: H1, M1, M3, L1" <<<"$7" && grep -q "검토 회차 상한에 걸린 작업이 아니다" <<<"$8" && grep -q "advance.py --extend X-E1c --only <지적 ID,…>" <<<"$9" && grep -q "^\[자동\] X-E1c: 한 회차 더(마스터 결정) → 보류 해제(회차 상한: 검토 3회(상한 3)) · 회차 상한 4 · 고칠 지적 H1, M1 · 한계 2건 기록 · 보완 투입 --suffix r3 · 마스터에 status(dry-run)" <<<"${10}" && test ! -s "${11}" && grep -A17 "id: X-E1c" orchestration/tasks.yaml | grep -q "hold:" && ! grep -q "^  max_rounds" orchestration/tasks.yaml' "$e1" "$r1" "$r2" "$r3" "$r4" "$r5" "$e2" "$e3" "$e4" "$e5" "$od" "$W/kf3-launch.log"
+o=$($K8 python3 $T/advance.py --extend X-E1c --only h1,M1 --limits 'M3·L1: 로그·문서는 다음 작업으로' 2>&1); rc=$?
+rv=$(python3 $T/render_spec.py X-E1c --review --suffix r4 --stdout 2>&1)
+check "advance --extend: 그 작업의 회차 상한 +1 · 한계를 작업(limits)·의사결정기록에 · 지정한 지적만 고치는 보완 투입 · 마스터에 status — 다음 검토 명세에 '알려진 한계'로 들어간다" bash -c 'test "$1" = 0 && grep -q "^\[자동\] X-E1c: 한 회차 더(마스터 결정) → 보류 해제 · 회차 상한 4 · 보완 투입 --suffix r3 · 마스터에 status" <<<"$0" && grep -q "^\[자동\] X-E1c: 의사결정기록 D-[0-9]* 기록: " <<<"$0" && f=orchestration/state/advance/X-E1c.decision-r3.md && grep -q "^# 한 회차 더 (마스터 결정" $f && grep -q "^- H1: normal finish ends LOST instead of DONE" $f && grep -q "^- M1: finally path" $f && grep -q "알려진 한계로 남긴다 — 고치지 않는다" $f && grep -q "^- M3: log line lacks the run id" $f && grep -q "^- 결정문: M3·L1: 로그·문서는 다음 작업으로" $f && grep -q "^## 앞 검토(X-E1c-RV-r3)의 지적" $f && grep -qx -- "--retry $f --suffix r3 X-E1c" "$2" && grep -q "^orchestration send --to run:run_m3 --type status --subject one more round (as approved): X-E1c" "$3" && grep -q "한 회차 더: H1, M1만 고친다. 한계: M3·L1" docs/07_process/02_의사결정기록_*.md && grep -q "^### 알려진 한계 (결정으로 남긴 것)" <<<"$4" && grep -q "^- M3·L1: 로그·문서는 다음 작업으로" <<<"$4" && grep -q "차단 사유(H)로 삼지 않고" <<<"$4" && python3 - <<PY
+import json, sys; sys.path.insert(0, "orchestration/tools")
+import advance, kitlib
+repo = kitlib.repo_root(); cfg = kitlib.load_config(repo)
+t = kitlib.all_tasks(repo, cfg)[1]["X-E1c"]
+assert t.get("hold") in (None, "") and t["max_rounds"] == 4 and t["limits"] == ["M3·L1: 로그·문서는 다음 작업으로"] and t["status"] == "running", t
+assert advance.round_cap(cfg, t, "X-E1c") == 4
+ev = [json.loads(x) for x in open("orchestration/state/events.jsonl", encoding="utf-8") if "X-E1c" in x]
+assert any(e["kind"] == "advance:결정" and e.get("extend") and e.get("by") == "master" for e in ev), ev[-3:]
+PY' "$o" "$rc" "$W/kf3-launch.log" "$W/kf3.log" "$rv"
+: > "$W/kf3.log"
+check "회차 상한 질문: 선택지 셋(한계를 적고 병합 | 보장 축소 | 지정한 지적만 한 회차 더) — 조사 답이 지적을 분류했고 과제 목적에 닿는 지적이 열려 있으면 '한 회차 더'를 권고하고 명령을 채운다" $K8 python3 - "$W/kf3.log" <<'PY'
+import sys; sys.path.insert(0, "orchestration/tools")
+import advance, kitlib
+repo = kitlib.repo_root(); cfg = kitlib.load_config(repo)
+C = advance.classify_findings
+assert C("same family; reachable. class: H1=purpose, M1=new, M3 = carried, L1:carried") == {"H1": "purpose", "M1": "new", "M3": "carried", "L1": "carried"}
+assert C("같은 계열 · 닿음. 분류: H1=목적, M1=새 경우, M3=이월") == {"H1": "purpose", "M1": "new", "M3": "carried"} and C("no classes here") == {}
+r1 = advance.cap_question(repo, cfg, "X-E2c", {"n": 3, "cap": 3}, "new cases; reachable — smoke path. class: H1=purpose, M1=new, M3=carried, L1=carried", "orchestration/state/advance/X-E2c.ask-q1.md")
+r2 = advance.cap_question(repo, cfg, "X-E2c", {"n": 3, "cap": 3}, "same family; not reachable")
+log = open(sys.argv[1], encoding="utf-8").read()
+q = [b for b in log.split("orchestration send ")[1:] if "--type question" in b]
+assert len(q) == 2 and "round cap: X-E2c review 3/3" in q[0], log[-600:]
+assert "advance.py --accept X-E2c --limits" in q[0] and "advance.py --decide X-E2c --narrow" in q[0]
+assert "C) One more round limited to named findings" in q[0] and "advance.py --extend X-E2c --only H1,M1 --limits 'M3, L1: <one line>'" in q[0] and "Suggested: C — a task-purpose finding is still open (H1)" in q[0], q[0]
+assert "advance.py --extend X-E2c --only <finding IDs> --limits '<the rest, one line>'" in q[1] and "Suggested" not in q[1], q[1]
+assert "권고: 한 회차 더" in r1 and "권고" not in r2 and "--extend --only" in r2, (r1, r2)
+PY
+
+# ── KF-60: 부하에서만 떨어지는 시험 — 떨어진 시험만 따로 다시 돌린다 · 배경 줄에 다시 세우기
+cat > "$W/kf8-test.sh" <<'SH'
+#!/bin/sh
+# 시험 대역: 받은 인자를 적는다. FLAKY가 있으면 전체(시험 ID 없이)로 돌 때 한 건이 떨어지고, 그 시험만(::) 다시 돌리면 통과한다 — REAL_FAIL이 있으면 다시 돌려도 떨어진다. MANY면 여섯 건이 떨어진다
+echo "$(basename "$PWD") args=[$*]" >> "$KF8_LOG"
+case "$*" in
+  *::*) if ls */REAL_FAIL >/dev/null 2>&1; then echo "FAILED tests/api/test_f.py::test_timing - AssertionError: 0.31 > 0.25"; echo "1 failed in 0.02s"; exit 1; fi
+        echo "1 passed in 0.02s"; exit 0 ;;
+esac
+if ls */MANY >/dev/null 2>&1; then for i in 1 2 3 4 5 6; do echo "FAILED tests/api/test_m.py::test_$i - AssertionError"; done; echo "6 failed, 1 passed in 0.10s"; exit 1; fi
+if ls */FLAKY >/dev/null 2>&1; then
+  echo "=========================== short test summary info ============================"
+  echo "FAILED tests/api/test_f.py::test_timing[fast path] - AssertionError: 0.31 > 0.25"; echo "1 failed, 2 passed in 0.10s"; exit 1
+fi
+echo "3 passed in 0.10s"
+SH
+python3 - "$W" <<'PY'
+import re, sys
+p = "orchestration/kit.yaml"; s = open(p, encoding="utf-8").read()
+s = re.sub(r"(?m)^  build_cmd:.*$", '  build_cmd: ""', s)
+s = re.sub(r"(?m)^  test_cmd:.*$", f'  test_cmd: "sh {sys.argv[1]}/kf8-test.sh"', s)
+s = re.sub(r"(?m)^  test_before_review:.*$", "  test_before_review: true", s)
+s = re.sub(r"(?m)^    cmd: \"\"(\s+# 시험 경로를 받는 명령.*)$", f'    cmd: "sh {sys.argv[1]}/kf8-test.sh {{tests}}"', s)
+assert "kf8-test.sh {tests}" in s, "kit.yaml 꼴이 바뀌었다"
+open(p, "w", encoding="utf-8").write(s)
+PY
+task8() {   # ID 모듈 통합브랜치 상태
+  cat >> orchestration/tasks.yaml <<YAML
+- id: $1
+  title: 흔들린 시험 $1
+  layer: L2
+  module: $2
+  branch: req/$1
+  base: $3
+  deps: []
+  write_scope: [$2/, tests/$2/]
+  acceptance: [동작한다]
+  guarantees: [한 가지]
+  out_of_scope: [나머지]
+  agent: claude
+  model: claude-test
+  status: $4
+YAML
+}
+task8 Z-F1 web int/web review; task8 Z-F2 api int/api running; task8 Z-F3 api int/api running; task8 Z-G1 api int/api review; task8 Z-C1 api int/api running; task8 Z-S1 api int/api review; task8 Z-S2 api int/api review; task8 Z-W1 api int/api review
+rm -rf "$W/kf8-wt"; git worktree add -q "$W/kf8-wt" --detach int/api 2>/dev/null
+mk8() { local id=$1 base=$2; shift 2; (cd "$W/kf8-wt" && git checkout -q -B "req/$id" "$base" && eval "$*" && git add -A && git commit -qm "[$id] impl"); }
+mk8 Z-F1 int/web 'mkdir -p web tests/web && echo "x = 1" > web/zf1.js && : > web/FLAKY && echo t > tests/web/zf1.test.js'
+mk8 Z-F2 int/api 'mkdir -p api tests/api && echo "x = 2" > api/zf2.py && : > api/FLAKY && : > api/REAL_FAIL && echo "def test_a(): pass" > tests/api/test_zf2.py'
+mk8 Z-F3 int/api 'mkdir -p api tests/api && echo "x = 3" > api/zf3.py && : > api/MANY && echo "def test_a(): pass" > tests/api/test_zf3.py'
+mk8 Z-G1 int/api 'mkdir -p api tests/api && echo "x = 4" > api/zg1.py && echo "def test_a(): pass" > tests/api/test_zg1.py'
+mk8 Z-C1 int/api 'mkdir -p api tests/api && echo "x = 5" > api/zc1.py && echo "def test_a(): pass" > tests/api/test_zc1.py'
+git worktree remove --force "$W/kf8-wt" 2>/dev/null
+git add -A orchestration >/dev/null 2>&1; git commit -qm "kf8 gate setup" >/dev/null 2>&1
+export KF8_LOG="$W/kf8.log"; : > "$KF8_LOG"; rm -rf "$W/kf8-gate"
+check "gate.failed_tests: 시험 요약에서 실패·오류 시험의 ID를 읽는다(매개변수의 빈칸 · 모으기 오류 파일) — 시험 ID가 아닌 줄은 건너뛴다" python3 - "$W/kf8-ft.log" <<'PY'
+import sys; sys.path.insert(0, "orchestration/tools")
+import gate
+open(sys.argv[1], "w", encoding="utf-8").write("""collected 5 items
+tests/a.py F.
+=== short test summary info ===
+FAILED tests/a.py::test_x[a b] - AssertionError: 1 != 2
+FAILED tests/a.py::TestK::test_y
+ERROR tests/b.py - ImportError: no module
+FAILED (failures=1)
+ERROR: usage: pytest
+FAILED tests/a.py::test_x[a b] - again
+2 failed, 1 passed, 1 error in 0.30s
+""")
+assert gate.failed_tests(sys.argv[1]) == ["tests/a.py::test_x[a b]", "tests/a.py::TestK::test_y", "tests/b.py"], gate.failed_tests(sys.argv[1])
+assert gate.failed_tests("/nonexistent/x.log") == []
+PY
+o=$($K8 KIT_NO_FETCH=1 python3 $T/gate.py --no-push Z-F1 2>&1); rc=$?
+fl=$($K8 python3 $T/gate.py --flaky 2>&1)
+check "gate: 시험이 떨어지면 떨어진 시험만 한 번 따로 다시 돌린다 — 통과하면 관문은 통과 · 요약과 관문 기록에 '흔들림' · 흔들린 시험 목록(gate.py --flaky)에 쌓인다" bash -c 'test "$1" = 0 && grep -q "^\[참고\] Z-F1: 흔들림 — 떨어진 시험 1개만 따로 다시 돌려 통과했다(tests/api/test_f.py::test_timing\[fast path\])" <<<"$0" && grep -q "^관문 통과(Z-F1): .*흔들림 1(tests/api/test_f.py::test_timing\[fast path\]: 따로 다시 돌려 통과)" <<<"$0" && test "$(wc -l < "$2")" = 2 && test "$(sed -n 1p "$2")" = "int-web args=[]" && test "$(sed -n 2p "$2")" = "int-web args=[tests/api/test_f.py::test_timing[fast path]]" && git merge-base --is-ancestor req/Z-F1 int/web && git show int/web:docs/06_evidence/I-WEB/merge_Z-F1.md | grep -q "^- \`tests/api/test_f.py::test_timing\[fast path\]\`" && grep -q "^흔들린 시험 1개(최근 7일" <<<"$3" && grep -q "^- tests/api/test_f.py::test_timing\[fast path\]: 1회 · .* · Z-F1" <<<"$3" && python3 orchestration/tools/status.py 2>/dev/null | grep -q "^- 흔들린 시험(최근 7일): 1개 — tests/api/test_f.py::test_timing\[fast path\] 1회 → python3 orchestration/tools/gate.py --flaky"' "$o" "$rc" "$KF8_LOG" "$fl"
+: > "$KF8_LOG"
+o=$($K8 python3 $T/gate.py --check Z-F2 2>&1); rc=$?; n2=$(wc -l < "$KF8_LOG"); : > "$KF8_LOG"
+o3=$($K8 python3 $T/gate.py --check Z-F3 2>&1); r3=$?; n3=$(grep -c "args=\[.*::" "$KF8_LOG"); : > "$KF8_LOG"
+python3 - <<'PY'
+import re
+p = "orchestration/kit.yaml"; s = open(p, encoding="utf-8").read()
+s2 = re.sub(r"(?m)^    flaky_rerun: 1", "    flaky_rerun: 0", s); assert s2 != s
+open(p, "w", encoding="utf-8").write(s2)
+PY
+o4=$($K8 python3 $T/gate.py --check Z-F2 2>&1); r4=$?; n4=$(grep -c "args=\[.*::" "$KF8_LOG"); : > "$KF8_LOG"
+python3 - <<'PY'
+p = "orchestration/kit.yaml"; s = open(p, encoding="utf-8").read()
+open(p, "w", encoding="utf-8").write(s.replace("    flaky_rerun: 0", "    flaky_rerun: 1"))
+PY
+check "gate: 다시 돌려도 떨어지면 실패 그대로(rc 1, 무엇을 다시 돌렸는지 함께) · 떨어진 시험이 flaky_max를 넘으면 다시 돌리지 않는다 · flaky_rerun: 0이면 끔 — 목록에 쌓지 않는다" bash -c 'test "$1" = 1 && grep -q "^사전 시험 실패(Z-F2): test 실패(rc 1, .*떨어진 시험 1개를 따로 다시 돌려도 실패(rc 1, 로그 .*test-rerun.log)" <<<"$0" && test "$2" -ge 2 && test "$4" = 1 && ! grep -q "따로 다시" <<<"$3" && test "$5" = 0 && test "$7" = 1 && ! grep -q "따로 다시" <<<"$6" && test "$8" = 0 && test "$(python3 orchestration/tools/gate.py --flaky | grep -c "^- ")" = 1' "$o" "$rc" "$n2" "$o3" "$r3" "$n3" "$o4" "$r4" "$n4"
+check "jobs.stats_text: 실패(rc 1 — 시험·빌드)와 멈춤(그 밖 — 충돌·통합 브랜치 움직임)을 가르고 작업 ID를 함께 보인다 · 깨우는 메일 제목도 같다" python3 - <<'PY'
+import json, sys, time; sys.path.insert(0, "orchestration/tools")
+import jobs, kitlib
+repo = kitlib.repo_root()
+d = jobs.jobs_dir(repo); d.mkdir(parents=True, exist_ok=True)
+h = d / "history.jsonl"; keep = h.read_text(encoding="utf-8") if h.is_file() else None
+now = time.time()
+row = lambda tid, rc, kind="gate": {"key": f"{kind}:{tid}", "kind": kind, "tid": tid, "queued": now - 300, "started": now - 200, "ended": now - 100, "rc": rc, "base": "int/api"}
+h.write_text("\n".join(json.dumps(r) for r in (row("Z-A", 0), row("R-API-004e", 1), row("Z-B", 3), row("Z-D", 4), row("Z-P", 1, "check"))) + "\n", encoding="utf-8")
+try:
+    st = jobs.stats(repo, now)
+    assert st["gate"]["failed"] == ["R-API-004e"] and st["gate"]["stopped"] == ["Z-B", "Z-D"] and st["gate"]["fail"] == 3, st
+    t = jobs.stats_text(st)
+    assert "관문 4건(" in t and "· 실패 1(R-API-004e) · 멈춤 2(Z-B, Z-D))" in t and "사전 시험 1건(" in t and "· 실패 1(Z-P))" in t and t.index("사전 시험") < t.index("관문"), t
+    assert "멈춤 2)" in jobs.stats_text({"gate": {"n": 2, "wait_avg": 1, "wait_max": 1, "run_avg": 1, "fail": 2}})      # 예전 꼴(ID 없음)도 읽힌다
+finally:
+    h.write_text(keep, encoding="utf-8") if keep is not None else h.unlink()
+PY
+D3 "Z-G1" ctx_zg1_new "$(ago 3000)"; D3 "Z-G1-RV" ctx_zg1_rv1 "$(ago 2000)"; D3 "Z-C1" ctx_zc1_new "$(ago 900)"
+python3 - "$W" <<'PY'
+import json, sys; sys.path.insert(0, "orchestration/tools")
+import kitlib, store
+W = sys.argv[1]
+json.dump({"run_w3": [{"id": "msg_zc1", "type": "worker_done", "subject": "Z-C1", "body": "result: pass\nreport docs/06_evidence/Z-C1/report.md", "read": 0, "created_at": "NOW",
+                       "payload": json.dumps({"dispatchId": "ctx_zc1_new", "outcome": "succeeded"})}]}, open(f"{W}/kf3-inbox.json", "w"))
+json.dump([], open(f"{W}/kf3-workers.json", "w"))
+repo = kitlib.repo_root()
+st = store.kv_get(repo, "advance", {}) or {}
+st["processed"] = list(st.get("processed") or []) + ["msg_zc1"]       # 그 보고는 앞 바퀴가 이미 처리했다(사전 시험이 떨어져 [판단]으로 남았다)
+store.kv_set(repo, "advance", st, indent=1)
+PY
+wait8() { python3 - <<'PY'
+import sys, time; sys.path.insert(0, "orchestration/tools")
+import jobs, kitlib
+repo = kitlib.repo_root()
+for _ in range(300):
+    if not any(j.get("state") in ("queued", "running") for j in jobs.snapshot(repo)["items"]):
+        break
+    time.sleep(0.2)
+PY
+}
+: > "$W/kf3-launch.log"; : > "$W/kf3.log"; : > "$KF8_LOG"
+python3 -c "
+import sys; sys.path.insert(0, 'orchestration/tools')
+import jobs, kitlib
+d = jobs.jobs_dir(kitlib.repo_root()); d.mkdir(parents=True, exist_ok=True)
+for n in ('queue.json', 'history.jsonl'):
+    (d / n).unlink(missing_ok=True)"
+o1=$($K8 python3 $T/jobs.py --requeue Z-G1 2>&1); r1=$?
+o2=$($K8 python3 $T/jobs.py --requeue Z-C1 check 2>&1); r2=$?
+pr=$(python3 -c "import json; print('msg_zc1' in json.load(open('orchestration/state/advance.json')).get('processed', []))")
+e1=$($K8 python3 $T/jobs.py --requeue X-B3 2>&1); x1=$?; e2=$($K8 python3 $T/jobs.py --requeue X-E2c 2>&1); x2=$?; e3=$($K8 python3 $T/jobs.py --requeue Z-G1 check 2>&1); x3=$?; e4=$($K8 python3 $T/jobs.py --requeue Z-G1 nope 2>&1); x4=$?
+wait8
+oa=$($K8 python3 $T/advance.py 2>&1); ra=$?
+check "jobs --requeue: 병합 관문·사전 시험을 배경 줄에 다시 세운다(매니저가 gate.py를 붙잡고 돌리지 않는다) — 다음 바퀴가 결과를 받아 잇는다(관문 통과 → merged · 사전 시험 통과 → 검토 투입)" bash -c 'test "$1$3" = 00 && grep -q "^\[자동\] Z-G1: 관문을 배경 줄에 다시 세웠다" <<<"$0" && grep -q "^\[자동\] Z-C1: 사전 시험을 배경 줄에 다시 세웠다" <<<"$2" && test "$4" = False && test "$6" = 0 && grep -q "^\[자동\] Z-G1: 다시 돌림(--requeue) → 병합 관문 통과 · status merged" <<<"$5" && grep -q "^\[자동\] Z-C1: 구현 통과 → status review · 검토 투입" <<<"$5" && git merge-base --is-ancestor req/Z-G1 int/api && grep -qx -- "--review Z-C1" "$7" && grep -q "jobs:requeue" orchestration/state/events.jsonl && python3 orchestration/tools/jobs.py | grep -q "^배경 작업 없음"' "$o1" "$r1" "$o2" "$r2" "$pr" "$oa" "$ra" "$W/kf3-launch.log"
+check "jobs --requeue: 끝난 작업 · 보류 중인 작업 · 마지막 투입이 검토인 작업의 사전 시험 · 모르는 종류는 거부한다" bash -c 'test "$1$3$5" = 222 && test "$7" != 0 && grep -q "이미 merged다" <<<"$0" && grep -q "보류 중이다(hold: 회차 상한" <<<"$2" && grep -q "마지막 투입이 구현 쪽이 아니다(review)" <<<"$4" && grep -q -- "--requeue <ID> \[gate|check\]" <<<"$6"' "$e1" "$x1" "$e2" "$x2" "$e3" "$x3" "$e4" "$x4"
+
+# ── KF-59: 결정이 난 작업은 '검토 반복'·'범위 결정 필요'에서 뺀다
+D3 "Z-S1" ctx_zs1_new "$(ago 9000)"; D3 "Z-S1-RV" ctx_zs1_rv1 "$(ago 8000)"; D3 "Z-S2" ctx_zs2_new "$(ago 9000)"; D3 "Z-S2-RV" ctx_zs2_rv1 "$(ago 8000)"
+check "status.scope_flags: 마지막 차단 뒤에 결정(한계를 적고 병합 · 범위 결정 · 한 회차 더)이 났거나 병합 관문 줄에 선 작업은 '범위 결정 필요'·'검토 반복'에서 뺀다 — 차단보다 앞선 결정은 풀지 않는다" python3 - <<'PY'
+import sys, time; sys.path.insert(0, "orchestration/tools")
+import jobs, kitlib, status, store
+repo = kitlib.repo_root(); cfg = kitlib.load_config(repo)
+tasks = kitlib.all_tasks(repo, cfg)[1]
+ago = lambda s, f="%Y-%m-%d %H:%M:%S": time.strftime(f, time.localtime(time.time() - s))
+kitlib.log_event(repo, "advance:결정", "Z-S2", text="옛 결정", by="manager")          # 차단보다 앞선 결정으로 만들려고 아래 판정은 '지금'보다 뒤 시각으로 적는다
+later = lambda s: time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(time.time() + s))
+for tid in ("Z-S1", "Z-S2"):
+    for k in (3, 2, 1):
+        store.add_feedback(repo, later(10 - k), tid, 0.3, note="advance: 검토 차단 H 1", category="input-shape", did="")
+F = lambda: {f[0]: f for f in status.scope_flags(repo, cfg, tasks, resolved=res)}
+res = []; f = F()
+assert f["Z-S1"][1] == "범위 결정 필요" and f["Z-S1"][2] == 3 and "Z-S2" in f and not [r for r in res if r[0] in ("Z-S1", "Z-S2")], (f, res)
+# 한계를 적고 병합(--accept): 보완이 나가지 않는 결정이다
+store.add_event(repo, {"ts": time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(time.time() + 60)), "kind": "advance:상한", "task": "Z-S1", "stage": "accept", "text": "한계", "by": "master"})
+res = []; f = F()
+assert "Z-S1" not in f and "Z-S2" in f and ("Z-S1", "input-shape", "한계를 적고 병합") in res, (f, res)
+# 병합 관문 줄에 서 있다
+rec, new = jobs.enqueue(repo, "gate", "Z-S2", lead="시험")
+res = []; f = F()
+assert new and "Z-S2" not in f and ("Z-S2", "input-shape", "관문 줄") in res, (f, res)
+with jobs._open(repo) as o:
+    o.q[:] = [j for j in o.q if j["tid"] != "Z-S2"]; o.dirty = True
+res = []; assert "Z-S2" in F()
+store.add_event(repo, {"ts": time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(time.time() + 60)), "kind": "advance:결정", "task": "Z-S2", "text": "한 회차 더: H1만", "by": "master", "extend": True})
+res = []; f = F()
+assert "Z-S2" not in f and ("Z-S2", "input-shape", "한 회차 더") in res, (f, res)
+lines = status.scope_lines({"scope_flags": status.scope_flags(repo, cfg, tasks)})
+assert not [x for x in lines if "Z-S1" in x or "Z-S2" in x], lines
+PY
+
+# ── KF-51(뒤 절반): 손으로 낸 보완·검토 투입이 자리 대기로 미뤄지면 다음 바퀴가 낸다
+D3 "Z-W1" ctx_zw1_new "$(ago 5000)"; D3 "Z-W1-RV" ctx_zw1_rv1 "$(ago 4000)"
+mkdir -p orchestration/state/advance; echo "- H1 고칠 것" > orchestration/state/advance/Z-W1.manual.md
+python3 - "$W" <<'PY'
+import json, sys
+json.dump({"run_w3": []}, open(f"{sys.argv[1]}/kf3-inbox.json", "w"))
+PY
+: > "$W/kf3-launch.log"
+check "launch.seat_wait_note: 손으로 낸 --retry·--review가 자리 대기로 미뤄지면 적어 둔다(advance가 부른 투입·새 작업 투입·dry-run은 적지 않는다)" python3 - <<'PY'
+import argparse, json, os, sys; sys.path.insert(0, "orchestration/tools")
+import kitlib, launch, store
+repo = kitlib.repo_root()
+A = lambda **k: argparse.Namespace(**dict({"retry": None, "review": False, "suffix": "", "dry_run": False}, **k))
+os.environ["KIT_ADVANCE"] = "1"
+assert launch.seat_wait_note(repo, A(retry="orchestration/state/advance/Z-W1.manual.md", suffix="r1"), "Z-W1", "retry") == ""
+del os.environ["KIT_ADVANCE"]
+assert launch.seat_wait_note(repo, A(), "Z-W1", "new") == "" and launch.seat_wait_note(repo, A(review=True, dry_run=True), "Z-W1", "review") == ""
+assert not (store.kv_get(repo, "launch_wait", {}) or {}).get("items")
+msg = launch.seat_wait_note(repo, A(retry=str(repo / "orchestration/state/advance/Z-W1.manual.md"), suffix="r1"), "Z-W1", "retry")
+assert "대기 목록에 넣었다" in msg and "다음 advance.py --tick이 낸다" in msg, msg
+launch.seat_wait_note(repo, A(retry="orchestration/state/advance/Z-W1.manual.md", suffix="r1"), "Z-W1", "retry")      # 같은 것을 또 내도 하나다
+it = store.kv_get(repo, "launch_wait", {})["items"]
+assert len(it) == 1 and it[0]["args"] == ["--retry", "orchestration/state/advance/Z-W1.manual.md", "--suffix", "r1", "Z-W1"] and it[0]["after"] == "running", it
+PY
+sw=$(python3 $T/status.py 2>/dev/null | grep "^- 자리 대기")
+o=$($K8 python3 $T/advance.py 2>&1); rc=$?
+check "advance: 손 투입의 자리 대기를 대기 목록에 합쳐 자리가 나면 낸다 — 현황에는 그동안 '자리 대기'로 보이고, 낸 뒤에는 목록이 빈다" bash -c 'test "$1" = 0 && grep -q "Z-W1(보완)" <<<"$3" && grep -q "^\[자동\] Z-W1: 대기하던 보완 투입(자리가 났다)" <<<"$0" && grep -qx -- "--retry orchestration/state/advance/Z-W1.manual.md --suffix r1 Z-W1" "$2" && python3 -c "
+import json
+assert json.load(open(\"orchestration/state/launch_wait.json\"))[\"items\"] == []
+assert not json.load(open(\"orchestration/state/advance.json\")).get(\"waiting\")" && grep -A14 "id: Z-W1" orchestration/tasks.yaml | grep -q "status: running"' "$o" "$rc" "$W/kf3-launch.log" "$sw"
+unset KF8_LOG
+cp "$W/kf8-kit.yaml" orchestration/kit.yaml; cp "$W/kf8-tasks.yaml" orchestration/tasks.yaml; git add -A orchestration docs >/dev/null 2>&1; git commit -qm "kf8 restore" >/dev/null 2>&1
 cp "$W/kf5-launch.real" orchestration/tools/launch.sh
 cd "$W"
 

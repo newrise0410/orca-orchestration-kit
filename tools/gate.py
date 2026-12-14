@@ -20,6 +20,8 @@
   비어 있는 워크트리(<브랜치> → <브랜치>.c1 → …)를 골라 flow.gate.parallel(기본 = slots.test)개까지 함께 돈다. 1이면 종전대로 하나씩.
 - 사전 시험의 범위(v0.31): 바뀐 모듈의 시험과 늘 도는 시험(계약·공용)만 돌린다(flow.pretest). 전체 시험은 병합 관문에서 돈다.
   어느 모듈에도 들지 않는 변경(공용·계약·설정)이 있으면 전체를 돌린다. `--check --dry-run <ID>`가 무엇을 돌릴지 보인다.
+- 흔들린 시험(v0.32, 교훈 L-69): 시험이 떨어지면 실패한 시험만 한 번 따로 다시 돌린다(flow.gate.flaky_rerun, 기본 켬 · 실패가 flaky_max 5개 이하일 때).
+  다시 돌려 통과하면 관문은 통과로 보고 요약에 '흔들림'을 적는다. 흔들린 시험은 <공용 git>/orca-kit/gate/flaky.jsonl에 쌓인다(`gate.py --flaky`).
 - 종료 코드: 0 통과 · 1 관문 실패(build·test·smoke·범위) · 2 전제 불충족 · 3 충돌 · 4 통합 브랜치가 그 사이 움직임
   · 5 (사전 시험만) 통합 브랜치 단독으로도 같은 단계가 떨어진다 — 구현 탓이 아니다(flow.gate.baseline_check)
 """
@@ -469,6 +471,74 @@ def no_tests_ran(log):
     return bool(re.search(r"no tests ran|collected 0 items", tail)) and not re.search(r"\b[1-9]\d* (?:failed|errors?)\b", tail)
 
 
+FAILED_RX = re.compile(r"^(?:FAILED|ERROR) (\S.*?)(?: - .*)?$", re.M)
+
+
+def failed_tests(log):
+    """시험 로그의 요약(pytest 'short test summary')에서 실패·오류 시험의 노드 ID(순서대로, 겹침 없이). 못 읽으면 []."""
+    try:
+        with open(log, encoding="utf-8", errors="replace") as fh:
+            text = fh.read()[-400000:]
+    except (OSError, TypeError):
+        return []
+    out = []
+    for m in FAILED_RX.finditer(text):
+        nid = m.group(1).strip()
+        if (("::" in nid) or re.search(r"\.py$", nid)) and not nid.startswith("-") and nid not in out:
+            out.append(nid)
+    return out
+
+
+def flaky_path(common):
+    return common / "gate" / "flaky.jsonl"
+
+
+def flaky_add(common, tid, kind, tests):
+    """흔들린 시험(떨어졌다가 따로 다시 돌려 통과)을 적는다. 커지면 뒤쪽만 남긴다."""
+    f = flaky_path(common)
+    try:
+        f.parent.mkdir(parents=True, exist_ok=True)
+        with kitlib.locked(None, "gateflaky", path=common / "gate" / ".flaky.lock"):
+            with open(f, "a", encoding="utf-8") as fh:
+                fh.write(json.dumps({"ts": time.time(), "tid": tid, "kind": kind, "tests": tests[:20], "load": kitlib.load_now()}, ensure_ascii=False) + "\n")
+            if f.stat().st_size > 200000:
+                keep = f.read_text(encoding="utf-8").splitlines()[-400:]
+                tmp = f.with_name("flaky.jsonl.kit-tmp")
+                tmp.write_text("\n".join(keep) + "\n", encoding="utf-8")
+                os.replace(tmp, f)
+    except OSError:
+        pass
+
+
+def flaky_stats(common, since=0):
+    """흔들린 시험 → [(시험, 횟수, 마지막 시각, 작업들)] 많이 흔들린 것부터."""
+    by = {}
+    try:
+        for ln in flaky_path(common).read_text(encoding="utf-8").splitlines():
+            try:
+                r = json.loads(ln)
+            except ValueError:
+                continue
+            if not isinstance(r, dict) or float(r.get("ts") or 0) < since:
+                continue
+            for t_ in r.get("tests") or []:
+                e = by.setdefault(str(t_), [0, 0.0, []])
+                e[0] += 1
+                e[1] = max(e[1], float(r.get("ts") or 0))
+                if r.get("tid") and r["tid"] not in e[2]:
+                    e[2].append(str(r["tid"]))
+    except OSError:
+        pass
+    return sorted(((k, v[0], v[1], v[2]) for k, v in by.items()), key=lambda x: (-x[1], -x[2]))
+
+
+def flaky_text(rows, n=3):
+    """'3개(7일) — tests/a.py::test_x 4회 · …' | ''."""
+    if not rows:
+        return ""
+    return f"{len(rows)}개 — " + " · ".join(f"{k[-70:]} {c}회" for k, c, _, _ in rows[:n]) + (" …" if len(rows) > n else "")
+
+
 def stage(repo, wt, name, cmd, limit, logdir, slot):
     """명령 하나를 run_logged로. (rc, 초, 로그 경로, 출력 끝)"""
     log = logdir / f"{name}.log"
@@ -713,7 +783,13 @@ def run_one(repo, cfg, tasks, tid, a):
             git(wt, "merge", "--abort", check=False)
             return stop(3, f"충돌 {src} → {dst}: " + (", ".join(files[:8]) or (m.stderr or m.stdout).strip()[:200]))
         head = git(wt, "rev-parse", "HEAD")
-        res = []
+        res, flaky = [], []
+        fr = kitlib.cfg_get(cfg, "flow.gate.flaky_rerun", 1)
+        flaky_n = 0 if str(fr).lower() in ("0", "false", "no", "off") else 1
+        try:
+            flaky_max = int(kitlib.cfg_get(cfg, "flow.gate.flaky_max", 5) or 5)
+        except (TypeError, ValueError):
+            flaky_max = 5
         test_run, sc = test, None
         if check and test:
             # 사전 시험은 바뀐 모듈의 시험과 늘 도는 시험만(전체는 병합 관문이 돌린다). 확실하지 않으면 전체다
@@ -741,6 +817,23 @@ def run_one(repo, cfg, tasks, tid, a):
                 if rc not in (0, 124, 126, 127) and clean_tail(log):
                     return stop(6, f"시험 요약은 실패 0인데 종료 코드 {rc}(두 번 돌려 같다, {sec:.0f}초) — 구현 탓으로 보지 않는다 · HEAD {head[:9]} · 로그 {log}\n"
                                    + "\n".join(out.splitlines()[-4:]))
+            again = ""
+            if rc not in (0, 124, 126, 127) and name == "test" and flaky_n:
+                # 실패한 시험만 한 번 따로 다시 돌린다: 관문 여럿이 함께 도는 부하에서만 떨어지는 시험(시간 단정 등)이 있다(현장: 부하 27.6에서 1건 실패, 혼자서는 3/3 통과)
+                ft = failed_tests(log)
+                tmpl = str(kitlib.cfg_get(cfg, "flow.gate.flaky_cmd", "") or "").strip() or str(kitlib.cfg_get(cfg, "flow.pretest.cmd", "") or "").strip() \
+                    or auto_pretest_cmd(test, FsTree(wt))
+                if ft and len(ft) <= flaky_max and "{tests}" in tmpl:
+                    rcmd = "export PYTEST_XDIST_AUTO_NUM_WORKERS=1; " + tmpl.replace("{tests}", " ".join(shlex.quote(x) for x in ft))
+                    rc2, sec2, log2, _o2 = stage(repo, wt, "test-rerun", rcmd, limit, logdir, slot)
+                    if rc2 == 0 and not no_tests_ran(log2):
+                        flaky += ft
+                        flaky_add(common, tid, "check" if check else "gate", ft)
+                        print(f"[참고] {tid}: 흔들림 — 떨어진 시험 {len(ft)}개만 따로 다시 돌려 통과했다({', '.join(x[-60:] for x in ft[:3])}{' …' if len(ft) > 3 else ''}) "
+                              f"· 처음 로그 {log} · 다시 돌린 로그 {log2}")
+                        rc, sec = 0, sec + sec2
+                    else:
+                        again = f" · 떨어진 시험 {len(ft)}개를 따로 다시 돌려도 실패(rc {rc2}, 로그 {log2})"
             res.append((name, rc, sec))
             if rc != 0:
                 tail = "\n".join(out.splitlines()[-12:])
@@ -757,12 +850,14 @@ def run_one(repo, cfg, tasks, tid, a):
                     if b and b[0] == name:
                         return stop(5, f"통합 브랜치 {dst}({d[:9]}) 단독으로도 {b[0]} 실패(rc {b[1]}) — 구현 탓이 아니다 · 로그 {b[2]}\n"
                                        f"(합친 상태: {name} 실패(rc {rc}, {sec:.0f}초) · 로그 {log})\n{tail}")
-                return stop(1, f"{name} 실패(rc {rc}{', 시간 제한' if rc == 124 else ''}, {sec:.0f}초) · HEAD {head[:9]} · 로그 {log}\n{tail}")
+                return stop(1, f"{name} 실패(rc {rc}{', 시간 제한' if rc == 124 else ''}, {sec:.0f}초) · HEAD {head[:9]} · 로그 {log}{again}\n{tail}")
         if git(wt, "rev-parse", "HEAD") != head or git(wt, "status", "--porcelain", "--untracked-files=no"):
             return stop(1, f"관문이 도는 동안 워크트리가 바뀌었다(HEAD {head[:9]}) — 이 회차는 버린다")
         summary = " · ".join(f"{n} 통과({sec:.0f}초)" for n, _, sec in res) or "돌린 명령 없음"
         if sc:
             summary += " · 시험 범위 " + ("전체" if sc["full"] else f"{len(sc['tests'])}곳({sc['why']})" if sc["tests"] else "없음")
+        if flaky:
+            summary += f" · 흔들림 {len(flaky)}({', '.join(x[-50:] for x in flaky[:2])}{' …' if len(flaky) > 2 else ''}: 따로 다시 돌려 통과)"
         if check:
             git(wt, "checkout", "-q", "-f", "--detach", d)   # 시험용 병합은 버린다(통합 브랜치·status·기록 그대로)
             kitlib.log_event(repo, "pretest", tid, result="pass", commit=s, text=summary)
@@ -775,7 +870,8 @@ def run_one(repo, cfg, tasks, tid, a):
             p.write_text(f"# 병합 관문 기록: {src} → {dst}\n\n- 작업: {tid} {t.get('title', '')}\n- 시각: {time.strftime('%Y-%m-%d %H:%M:%S')}\n"
                          f"- 병합 커밋(시험 대상 HEAD): `{head}`\n- 원천: `{src}` `{s[:9]}` · 대상: `{dst}` `{d[:9]}`\n"
                          f"- 도구: orchestration/tools/gate.py(판단 없이 순서만)\n\n| 단계 | 결과 | 걸린 시간 | 명령 |\n|---|---|---|---|\n{rows}"
-                         + (f"\n범위 밖 변경(경고): {', '.join(outside)}\n" if outside else ""), encoding="utf-8")
+                         + (f"\n범위 밖 변경(경고): {', '.join(outside)}\n" if outside else "")
+                         + ("\n흔들린 시험(처음에 떨어졌고, 그 시험만 따로 다시 돌려 통과):\n" + "".join(f"- `{x}`\n" for x in flaky) if flaky else ""), encoding="utf-8")
             git(wt, "add", "--", str(rec))
             git(wt, "commit", "-q", "-m", f"[{l1}] {src} 병합 관문 기록{co}")
         new = git(wt, "rev-parse", "HEAD")
@@ -852,12 +948,23 @@ def main(argv=None):
     ap.add_argument("--dry-run", dest="dry_run", action="store_true")
     ap.add_argument("--no-push", dest="no_push", action="store_true")
     ap.add_argument("--force", action="store_true", help="status가 review·running이 아니어도 돈다")
+    ap.add_argument("--flaky", action="store_true", help="흔들린 시험(떨어졌다가 따로 다시 돌려 통과한 것) 목록 — 최근 7일")
     ap.add_argument("--repo"), ap.add_argument("--config")
     a = ap.parse_args(argv)
     kitlib.set_dry(a.dry_run or a.plan)
     repo = kitlib.repo_root(a.repo)
     cfg = kitlib.load_config(repo, a.config)
     _, tasks = kitlib.all_tasks(repo, cfg)
+    if a.flaky:
+        rows = flaky_stats(kitlib.slots_dir(repo).parent, time.time() - 7 * 86400)
+        if not rows:
+            print("흔들린 시험 없음(최근 7일)")
+            return 0
+        print(f"흔들린 시험 {len(rows)}개(최근 7일: 떨어졌다가 그 시험만 따로 다시 돌려 통과)")
+        for k, c, ts, tids in rows[:30]:
+            print(f"- {k}: {c}회 · 마지막 {time.strftime('%m-%d %H:%M', time.localtime(ts))} · {', '.join(tids[:4])}")
+        print("되풀이되는 것은 시험을 고친다(시간 단정·공유 자원·순서 의존). 끄기: kit.yaml flow.gate.flaky_rerun: 0")
+        return 0
     if a.plan:
         rem = kitlib.git_remote(cfg)
         if rem and not a.dry_run:

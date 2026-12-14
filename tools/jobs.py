@@ -3,6 +3,7 @@
 
   python3 orchestration/tools/jobs.py               # 줄 보기(도는 것 · 기다리는 것 · 아직 받지 않은 결과)
   python3 orchestration/tools/jobs.py --drop <ID>   # 그 작업의 대기 중인 것·끝난 결과를 뺀다(도는 것은 그대로 끝난다)
+  python3 orchestration/tools/jobs.py --requeue <ID> [gate|check]   # 병합 관문(기본)·사전 시험을 배경 줄에 다시 세운다(손으로 gate.py를 돌리지 않는다)
 
 advance.py가 넣고 실행기(--run)를 띄운다. 사람이 --run을 부를 일은 없다.
 실행기는 하나만 돌고, 그 실행기가 여러 일을 함께 돌린다(v0.31, 교훈 L-66): 병합 관문은 통합 브랜치마다 하나씩(서로 다른 통합 브랜치는 함께),
@@ -238,20 +239,29 @@ def stats(repo, now=None, window_s=3600):
             w, t = float(r["started"]) - float(r["queued"]), float(r["ended"]) - float(r["started"])
         except (KeyError, TypeError, ValueError):
             continue
-        g = out.setdefault(str(r.get("kind")), {"n": 0, "wait": [], "run": [], "fail": 0})
+        g = out.setdefault(str(r.get("kind")), {"n": 0, "wait": [], "run": [], "fail": 0, "failed": [], "stopped": []})
         g["n"] += 1
         g["wait"].append(max(0.0, w))
         g["run"].append(max(0.0, t))
         g["fail"] += 1 if r.get("rc") else 0
-    return {k: {"n": g["n"], "wait_avg": sum(g["wait"]) / g["n"], "wait_max": max(g["wait"]), "run_avg": sum(g["run"]) / g["n"], "fail": g["fail"]}
-            for k, g in out.items()}
+        if r.get("rc"):     # rc 1 = 시험·빌드 실패, 그 밖(충돌 3 · 통합 브랜치 움직임 4 · 전제 2 …)은 돌지 못하고 멈춘 것
+            g["failed" if r.get("rc") == 1 else "stopped"].append(str(r.get("tid") or "?"))
+    return {k: {"n": g["n"], "wait_avg": sum(g["wait"]) / g["n"], "wait_max": max(g["wait"]), "run_avg": sum(g["run"]) / g["n"], "fail": g["fail"],
+                "failed": g["failed"], "stopped": g["stopped"]} for k, g in out.items()}
 
 
 def stats_text(st):
     """'사전 시험 6건(대기 평균 2분·최대 7분 · 실행 평균 3분) · 관문 2건(…)' — 없으면 빈 문자열."""
     m = lambda x: f"{x / 60:.0f}분" if x >= 90 else f"{x:.0f}초"  # noqa: E731
+    ids = lambda xs: ", ".join(list(dict.fromkeys(xs))[:3]) + (" …" if len(set(xs)) > 3 else "")  # noqa: E731
+
+    def bad(g):
+        f, st_ = g.get("failed") or [], g.get("stopped") or []
+        if not f and not st_:
+            return f" · 멈춤 {g['fail']}" if g.get("fail") else ""
+        return (f" · 실패 {len(f)}({ids(f)})" if f else "") + (f" · 멈춤 {len(st_)}({ids(st_)})" if st_ else "")
     return " · ".join(f"{KIND.get(k, k)} {g['n']}건(대기 평균 {m(g['wait_avg'])}·최대 {m(g['wait_max'])} · 실행 평균 {m(g['run_avg'])}"
-                      + (f" · 멈춤 {g['fail']}" if g["fail"] else "") + ")" for k, g in sorted(st.items(), key=lambda kv: kv[0] != "check"))
+                      + bad(g) + ")" for k, g in sorted(st.items(), key=lambda kv: kv[0] != "check"))
 
 
 def prune(repo, keep=()):
@@ -345,7 +355,8 @@ def _notify(repo, cfg, d, done, left):
     en = kitlib.agent_lang(cfg) == "en"
 
     def one(j):
-        res = ("pass" if j.get("rc") == 0 else f"rc {j.get('rc')}") if en else ("통과" if j.get("rc") == 0 else f"멈춤(rc {j.get('rc')})")
+        res = ("pass" if j.get("rc") == 0 else "failed" if j.get("rc") == 1 else f"stopped (rc {j.get('rc')})") if en \
+            else ("통과" if j.get("rc") == 0 else "실패" if j.get("rc") == 1 else f"멈춤(rc {j.get('rc')})")
         kind = {"gate": "merge gate", "check": "pre-test"}.get(j["kind"], j["kind"]) if en else KIND.get(j["kind"], j["kind"])
         return f"{kind} {j['tid']} {res}"
     head = one(done[0]) if len(done) == 1 else (f"{len(done)} jobs — " if en else f"{len(done)}건 — ") + ", ".join(one(j) for j in done[:4]) + (" …" if len(done) > 4 else "")
@@ -509,10 +520,71 @@ def run(repo, cfg):
             return 0
 
 
+def requeue(repo, cfg, tid, kind="gate"):
+    """병합 관문·사전 시험을 배경 줄에 다시 세운다 → (rc, 줄). 매니저가 gate.py를 자기 세션의 자식으로 돌리면 끝날 때까지 붙잡히고 교체도 밀린다(현장).
+    관문: 줄에 넣고 실행기를 띄운다 — 결과는 다음 --tick이 받는다(통과 → merged, 실패 → [판단]).
+    사전 시험: 그 작업의 마지막 구현 보고를 '아직 처리하지 않음'으로 되돌리고 줄에 넣는다 — 다음 --tick이 결과를 받아 검토를 내거나 보완을 낸다."""
+    import routing
+    import store
+    _, tasks = kitlib.all_tasks(repo, cfg)
+    t = tasks.get(tid)
+    name = KIND.get(kind, kind)
+    if not t or str(t.get("status", "")).lower() == "merged":
+        return 2, f"{tid}: 없는 작업이거나 이미 merged다"
+    if not kitlib.is_gate_target(t, cfg):
+        return 2, f"{tid}: 병합 관문 대상이 아니다(branch {t.get('branch') or '?'} → base {t.get('base') or '?'})"
+    if t.get("hold"):
+        return 2, f"{tid}: 보류 중이다(hold: {str(t['hold'])[:80]}) — 보류를 먼저 푼다"
+    if jobs_dir(repo) is None:
+        return 2, "배경 줄을 둘 자리(git 공용 폴더)를 찾지 못했다"
+    if not enabled(cfg):
+        return 2, f"배경 줄이 꺼져 있다(flow.gate_background: false) — orchestration/tools/gate.py {'--check ' if kind == 'check' else ''}{tid}"
+    did = mid = ""
+    if kind == "check":
+        rows = [r for r in routing.read_dispatch(repo, set(tasks)) if r["kit_id"] == tid]
+        if not rows or rows[-1]["mode"] == "review":
+            return 2, f"{tid}: 마지막 투입이 구현 쪽이 아니다({rows[-1]['mode'] if rows else '투입 기록 없음'}) — 사전 시험은 구현 보고 뒤, 검토 투입 전에 돈다. 병합 관문이면 --requeue {tid} gate"
+        did = rows[-1]["did"]
+        wr = kitlib.cfg_get(cfg, "orca.work_run", "")
+        try:
+            p = subprocess.run([kitlib.orca_cli(), "orchestration", "inbox", "--terminal", f"run:{wr}", "--limit", str(int(kitlib.cfg_get(cfg, "flow.inbox_limit", 500) or 500)), "--full", "--json"],
+                               capture_output=True, text=True, timeout=60)
+            out_ = (p.stdout or "").strip()
+            try:
+                d_ = json.loads(out_ or "{}")
+            except ValueError:
+                d_ = json.loads(out_.splitlines()[-1])
+            msgs = ((d_.get("result") or {}).get("messages") or []) if isinstance(d_, dict) and d_.get("ok") else []
+        except (OSError, ValueError, IndexError, subprocess.TimeoutExpired):
+            msgs = []
+        mid = next((str(m.get("id")) for m in reversed(msgs) if m.get("type") == "worker_done" and kitlib.msg_payload(m).get("dispatchId") == did), "")
+        if not mid:
+            return 2, f"{tid}: 그 투입({did})의 worker_done 메일을 메일함에서 찾지 못했다 — 보고가 아직 오지 않았거나 flow.inbox_limit 밖이다"
+    key = key_of(kind, tid, did)
+    with kitlib.locked(repo, "advance"):          # 한 바퀴(advance)와 겹치지 않게: 그 바퀴가 줄을 다듬는 중이면 기다린다
+        with _open(repo) as o:
+            cur = next((j for j in o.q if j["key"] == key), None)
+            if cur and cur.get("state") in ("queued", "running"):
+                return 0, f"{name} {tid}: 이미 줄에 있다({'도는 중' if cur['state'] == 'running' else '대기'}) — 끝나면 메일이 오고 --tick이 결과를 받는다"
+            if cur:      # 받지 않은 옛 결과: 다시 돌리기로 했으니 버린다
+                o.q.remove(cur)
+            o.q.append({"key": key, "kind": kind, "tid": str(tid), "did": did, "meta": {"lead": "다시 돌림(--requeue)", "ev": {}} if kind == "gate" else {"mid": mid},
+                        "state": "queued", "queued": time.time(), "tries": 0})
+            o.dirty = True
+        if kind == "check":      # 그 보고를 다시 처리하게 한다(다음 --tick이 사전 시험 결과를 받아 잇는다)
+            st = store.kv_get(repo, "advance", {}) or {}
+            st["processed"] = [x for x in (st.get("processed") or []) if x != mid]
+            store.kv_set(repo, "advance", st, indent=1)
+    kitlib.log_event(repo, "jobs:requeue", tid, job=kind)
+    ensure_runner(repo)
+    return 0, (f"[자동] {tid}: {name}을 배경 줄에 다시 세웠다 — 끝나면 메일이 오고 다음 --tick이 결과를 받는다(기다리며 gate.py를 손으로 돌리지 않는다)")
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description="배경 작업 줄(병합 관문·사전 시험)")
     ap.add_argument("--run", action="store_true", help="실행기(advance.py가 띄운다)")
     ap.add_argument("--drop", metavar="ID", help="그 작업의 대기 중인 것·끝난 결과를 뺀다")
+    ap.add_argument("--requeue", nargs="+", metavar=("ID", "KIND"), help="<ID> [gate|check]: 병합 관문(기본)·사전 시험을 배경 줄에 다시 세운다")
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--repo"), ap.add_argument("--config")
     a = ap.parse_args(argv)
@@ -521,6 +593,13 @@ def main(argv=None):
     if a.run:
         return run(repo, cfg)
     d = jobs_dir(repo)
+    if a.requeue:
+        kind = a.requeue[1] if len(a.requeue) > 1 else "gate"
+        if len(a.requeue) > 2 or kind not in KIND:
+            ap.error("--requeue <ID> [gate|check]")
+        rc, line = requeue(repo, cfg, a.requeue[0], kind)
+        print(line, file=sys.stderr if rc else sys.stdout)
+        return rc
     if a.drop:
         with _open(repo) as o:
             gone = [j for j in o.q if j["tid"] == a.drop and j.get("state") != "running"]

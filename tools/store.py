@@ -348,6 +348,55 @@ def update_task(repo, cfg, tid, changes, validate=None):
     raise SystemExit(f"{kitlib.tasks_path(repo, cfg)}가 계속 바뀌고 있어 고치지 못했다. 잠시 뒤 다시 한다")
 
 
+def _add_task(repo, cfg, task, after=""):
+    import task_status
+    tid = str(task["id"])
+    c = conn(repo)
+    tp = kitlib.tasks_path(repo, cfg)
+    with _tx(repo, c):
+        for _ in range(5):
+            sync_tasks(repo, cfg)
+            raw = _read(tp)
+            if _sha_of(raw) == _meta(c, _key(c, tp)):
+                break
+        else:
+            raise SystemExit(f"{tp}가 계속 바뀌고 있어 고치지 못했다. 잠시 뒤 다시 한다")
+        if _meta(c, "tasks_dup"):
+            raise SystemExit(f"{tp}에 같은 ID가 둘 이상 있다({_meta(c, 'tasks_dup')}). 먼저 파일을 바로잡는다")
+        if c.execute("SELECT 1 FROM tasks WHERE id=?", (tid,)).fetchone():
+            raise SystemExit(f"작업 ID {tid}는 이미 있다(보관된 작업 포함)")
+        rows = c.execute("SELECT id, ord, archived FROM tasks ORDER BY ord").fetchall()
+        live = [(i, o) for i, o, a in rows if not a]
+        pos = next((o for i, o in live if i == str(after)), None)
+        if pos is None:
+            pos = max((o for _, o in live), default=-1)
+        for i, o, _ in sorted(rows, key=lambda r: -r[1]):     # 뒤 순번을 한 칸씩 민다(뒤에서부터)
+            if o > pos:
+                c.execute("UPDATE tasks SET ord=? WHERE id=?", (o + 1, i))
+        c.execute("INSERT INTO tasks(id, ord, archived, data) VALUES(?, ?, 0, ?)", (tid, pos + 1, _tdump(task)))
+        txt = None
+        try:   # 그 자리에 항목 하나만 끼운다(주석·서식 보존). 결과가 DB와 다르게 읽히면 통째 다시 쓴다
+            txt = task_status.insert_task((raw or b"").decode("utf-8"), task, str(after or ""))
+            _, got = _load_task_file_text(txt)
+            if got != [_tload(d) for (d,) in c.execute("SELECT data FROM tasks WHERE archived=0 ORDER BY ord")]:
+                txt = None
+        except (SystemExit, Exception):   # noqa: BLE001
+            txt = None
+        _mark(c, tp, _write_tasks_file(repo, cfg, c, raw) if txt is None else _write(tp, txt, raw))
+    return txt is not None
+
+
+def add_task(repo, cfg, task, after=""):
+    """작업 하나를 더한다(after 작업 바로 뒤, 없으면 맨 끝). DB와 tasks.yaml을 한 묶음으로 바꾼다 → 그 자리에 끼웠는가(False면 파일을 통째 다시 썼다).
+    확인(ID 꼴·선행·순환)은 부르는 쪽이 먼저 한다(task_status.new_task)."""
+    for _ in range(4):
+        try:
+            return _add_task(repo, cfg, task, after)
+        except Changed:
+            continue
+    raise SystemExit(f"{kitlib.tasks_path(repo, cfg)}가 계속 바뀌고 있어 고치지 못했다. 잠시 뒤 다시 한다")
+
+
 def _load_task_file_text(text):
     return _tasks_of(kitlib.load_tasks_text(text)[0])
 

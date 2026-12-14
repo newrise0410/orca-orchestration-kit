@@ -237,6 +237,7 @@ def rtm_on_merge(repo, cfg, tid, tasks):
     except Exception:   # noqa: BLE001
         card = {}
     left = [str(x) for k in ("not_met", "remaining") for x in (card.get(k) or [])]
+    left += [str(x) for x in kitlib.as_list(t.get("limits")) if str(x) not in left]   # 결정으로 남긴 한계(advance.py --extend): 보고가 비워도 남는다
     out = []
     for r in reqs:
         others = [str(o.get("id")) for o in tasks.values() if r in [str(x) for x in kitlib.as_list(o.get("reqs"))]

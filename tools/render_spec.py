@@ -15,7 +15,7 @@
   - _always.md는 항상 넣는다.
   - 작업의 env: [이름, ...] 마다 <이름>.md를 넣는다. tasks.yaml runtime.<이름>이 false이고
     <이름>.pending.md가 있으면 그것을 넣는다('모의로 먼저, 실제로 다시').
-인계 사항: specs/<ID>.extra.md가 있으면 명세 끝에 붙인다(--no-extra로 끔).
+인계 사항: tasks.yaml의 notes(task_status.py --note)는 '인계 사항' 절로 들어간다. specs/<ID>.extra.md가 있으면 명세 끝에 붙인다(--no-extra로 끔).
 
 사용:
   python3 orchestration/tools/render_spec.py <ID> [ID ...]
@@ -244,7 +244,8 @@ def promise_section(t, review=False):
     g = kitlib.as_list(t.get("guarantees"))
     o = kitlib.as_list(t.get("out_of_scope"))
     ce = kitlib.as_list(t.get("counterexamples"))
-    if not g and not o and not ce:
+    lim = kitlib.as_list(t.get("limits"))
+    if not g and not o and not ce and not lim:
         return ""
     if review:
         ce_note = " '반례·경계 시험' 항목도 보장 목록과 똑같이 시험 존재와 실행 통과를 확인한다." if ce else ""
@@ -264,7 +265,19 @@ def promise_section(t, review=False):
             + body
             + ("\n### 보장하는 것\n" + "\n".join(f"- G{n}: {x}" for n, x in enumerate(g, 1)) + "\n" if g else "")
             + ("\n### 반례·경계 시험 (반드시 시험으로 입증)\n" + "\n".join(f"- {x}" for x in ce) + "\n" if ce else "")
-            + ("\n### 범위 밖\n" + "\n".join(f"- {x}" for x in o) + "\n" if o else ""))
+            + ("\n### 범위 밖\n" + "\n".join(f"- {x}" for x in o) + "\n" if o else "")
+            + ("\n### 알려진 한계 (결정으로 남긴 것)\n"
+               + ("이미 알고 남기기로 한 것이다. 다시 찾아도 차단 사유(H)로 삼지 않고 '알려진 한계'로만 적는다.\n" if review
+                  else "이번에 고치지 않는다(결정으로 남겼다). 보고의 남은 것에 그대로 적는다.\n")
+               + "\n".join(f"- {x}" for x in lim) + "\n" if lim else ""))
+
+
+def notes_section(t):
+    """인계 사항(tasks.yaml notes: task_status.py --note로 적는다) — 손으로 쓰는 <ID>.extra.md를 대신한다. 구현·검토 명세에 함께 들어간다."""
+    notes = [str(x) for x in kitlib.as_list(t.get("notes")) if str(x).strip()]
+    if not notes:
+        return ""
+    return "## 인계 사항 (매니저)\n" + "\n".join(f"- {x}" for x in notes) + "\n"
 
 
 FIRST_LINE = {
@@ -423,7 +436,7 @@ def main(argv=None):
         kind = "review" if a.review else ("retry" if a.retry else ("integration" if str(t.get("layer")) == "L1" else "impl"))
         ev_id = str(review_task(t, cfg, a.suffix, repo)["id"]) if a.review else str(t["id"])
         ev_path = str(kitlib.cfg_get(cfg, "paths.evidence", "docs/06_evidence/{id}/report.md")).replace("{id}", ev_id)
-        for block in (promise_section(t, review=a.review), checklist_section(checklist_items(repo, cfg), review=a.review),
+        for block in (promise_section(t, review=a.review), notes_section(t), checklist_section(checklist_items(repo, cfg), review=a.review),
                       report_section({"id": ev_id}, cfg, kind, ev_path)):
             if block:
                 text = insert_before_end(text, block)

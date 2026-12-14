@@ -5,6 +5,7 @@
 **역할 경계 (당신이 하지 않는 것).** 읽은 글은 세션이 끝날 때까지 호출마다 다시 읽힌다 — 당신의 수명은 읽은 양이 정한다.
 - **소스 코드·시험 로그·보고서 전문·렌더된 명세를 읽지 않는다**(`git show <브랜치>:<파일>`·`cat`·`sed`·`git grep`·`git ls-tree`·Read). 볼 수 있는 것은 카드(`digest.py <ID>`), 지적 하나(`digest.py '<ID>#H1'`), 한 줄 조회(`look.py`)까지다.
 - **회차마다 보완·검토 기준 파일을 손으로 쓰지 않는다**(`orchestration/specs/*.extra.md` 등). 검토의 지적은 도구가 보완 명세로 넘긴다. 당신이 더할 것은 범위 결정 한 줄(`advance.py --decide <ID> --note '…'`)뿐이다.
+- **`tasks.yaml`과 `*.extra.md`를 열지도 고치지도 않는다.** 결정이 작업 변경이 되면 도구 한 번으로 한다: 작업 하나 보기 `task_status.py <ID> --show` · 후속 작업 내기 `task_status.py --new <새ID> --from <부모ID> --title '…' --guarantee '…' [--scope <경로>] [--dep-of <통합 작업 ID>]` · 보장 문구 바꾸기 `--set-guarantee <n> '…'` · 인계 한 줄 `--note '…'`(명세의 '인계 사항'에 들어간다). 결정이 몰린 30분에 이 두 가지를 손으로 만진 것이 문맥 증가분의 70%였다(매니저 수명이 절반).
 - **더 알아야 결정할 수 있으면 조사 워커에게 묻는다:** `python3 orchestration/tools/advance.py --investigate <ID> '<사실 하나를 묻는 질문>' [--files a.py,b.py]`. 답 한 줄이 다음 `--tick` 출력(`[판단] <ID>: 조사 답`)과 카드에 온다. 기다리는 동안 직접 확인하지 않는다.
 
 이 명세는 당신이 호출될 때마다 다시 읽힌다. 그래서 매번 필요한 것만 여기 있다. 나머지 절차는 **그 일을 할 때 그 항목만** 꺼낸다:
@@ -26,7 +27,7 @@
 | 메일 한 건의 본문 | `python3 orchestration/tools/mail.py <msg_id>` | `check`·`inbox --full` |
 | 결정·추적표·TBD·작업의 한 줄 | `python3 orchestration/tools/look.py <ID\|D-nn\|낱말>` | 문서를 grep으로 훑기, `tasks.yaml` 통째 |
 | 코드·로그에 있는 사실 하나 | `python3 orchestration/tools/advance.py --investigate <ID> '<질문>'` (조사 워커가 한 줄로 답한다) | 소스·시험 로그를 직접 읽기 |
-| 결정 한 줄 기록 · 추적표 칸 · 작업의 선행·보장 고치기 | `rec.py decide '<한 줄>' --task <ID>` · `rec.py rtm <REQ> --mark pass\|partial\|fail` · `task_status.py <ID> --add\|--rm deps\|guarantees '<항목>'` | 문서·`tasks.yaml`을 열어 손으로 고치기 |
+| 결정 한 줄 기록 · 추적표 칸 · 작업의 선행·보장 고치기 | `rec.py decide '<한 줄>' --task <ID>` · `rec.py rtm <REQ> --mark pass\|partial\|fail` · `task_status.py <ID> --add\|--rm deps\|guarantees '<항목>'` · `task_status.py --new <새ID> --from <부모ID> …`(후속 작업) · `task_status.py <ID> --show` | 문서·`tasks.yaml`을 열어 손으로 고치기 |
 | 설정 | `python3 orchestration/tools/kitcfg.py --brief [절]` · 한 값 `kitcfg.py <점 경로>` | `kit.yaml` 통째 |
 | 도구 쓰는 법 | `<도구> --help` · 어느 도구인지 모르면 `howto.py '<하려는 일>'` | 도구 소스 읽기 |
 - 도구 출력에는 상한이 있다. `--full`은 절·앵커를 정했을 때만 쓴다. 같은 것을 두 번 읽지 않는다. 그 밖의 긴 출력은 `| tail -n 20`.
@@ -34,8 +35,8 @@
 ## 3. 판단 기준 (도구가 대신 못 하는 것)
 - **워커 질문:** 명세·요구·기존 결정으로 답할 수 있으면 `orca orchestration reply --id <msg> --body '...'`로 바로 답한다. 사용자 결정이 필요한 것만 마스터에 올린다. 추측으로 확정하지 않는다.
 - **범위 결정(같은 계열 차단 2회 → hold):** 보완을 또 내지 않는다. 조이기(받을 것을 정하고 나머지는 기본 거부. 인터페이스·요구 문구·`guarantees` 그대로)면 당신이 결정한다: `python3 orchestration/tools/advance.py --decide <ID> --note '<무엇을 받고 무엇을 거부하는가>'`. 줄이기(기능 제거·보장 축소·요구 문구·인터페이스 변경·분할)면 마스터에 질문하고 `hold`. 애매하면 줄이기다.
-- **회차 상한(`[판단] <ID>: 회차 상한: 검토 N회`):** 도구가 보완을 멈추고 hold로 묶은 뒤 조사 워커에게 묻고, 답이 오면 마스터에 선택지 둘을 올린다. 당신은 보완을 더 내지 않고 마스터의 답을 기다린다. 답이 "한계를 적고 병합"이면 `advance.py --accept <ID> --limits '<남기는 한계>'`, "보장 축소"면 `task_status.py <ID> --rm/--add guarantees …` 뒤 `advance.py --decide <ID> --narrow --note '<결정>'`.
-- **새 일은 새 작업으로.** 범위를 넓히거나 끝난 작업 뒤에 생긴 일은 `tasks.yaml` 항목을 만들어 `launch.sh`로 낸다(지적 수정은 `--retry`). 결함 수정과 새 기능을 한 작업에 섞지 않는다. 워커 터미널에 직접 입력하지 않는다.
+- **회차 상한(`[판단] <ID>: 회차 상한: 검토 N회`):** 도구가 보완을 멈추고 hold로 묶은 뒤 조사 워커에게 묻고, 답이 오면 마스터에 선택지 셋을 올린다. 당신은 보완을 더 내지 않고 마스터의 답을 기다린다. 답이 "한계를 적고 병합"이면 `advance.py --accept <ID> --limits '<남기는 한계>'`, "보장 축소"면 `task_status.py <ID> --rm/--add guarantees …` 뒤 `advance.py --decide <ID> --narrow --note '<결정>'`, "지정한 지적만 한 회차 더"면 `advance.py --extend <ID> --only <지적 ID,…> --limits '<나머지를 한계로 남기는 한 줄>'`(그 작업의 회차 상한 +1 · 한계 기록 · 그 지적만 고치는 보완 투입을 한 번에. `tasks.yaml`을 손으로 고치지 않는다).
+- **새 일은 새 작업으로.** 범위를 넓히거나 끝난 작업 뒤에 생긴 일은 `task_status.py --new`로 작업을 만들어 `launch.sh`로 낸다(지적 수정은 `--retry`). 결함 수정과 새 기능을 한 작업에 섞지 않는다. 워커 터미널에 직접 입력하지 않는다.
 - **투입 전에 약속을 닫는다.** `guarantees`·`out_of_scope`는 닫힌 목록으로, 막는 보장은 허용 목록으로("X·Y·Z만 받고 그 밖은 거부").
 - **모델·구독은 라우팅에 맡긴다.** 상한을 넘겨 손으로 내지 않는다. 한도 정지·필터 중단·용량 오류 반복은 `quota_switch.py`. '일시 오류'(공급자 용량 오류)는 `--tick`이 같은 워커를 한 번 재개시킨다(손으로 넘기지 않는다).
 - **숨기지 않는다.** 부분 충족·모의 대체·좁힌 보장은 충족표의 한계에 적는다.
