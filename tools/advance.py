@@ -537,17 +537,24 @@ def tick_sweep(repo, cfg, dry):
     import worktree_sweep
     if not worktree_sweep.sweep_due(repo, cfg, minutes=5, backlog=True):
         return []
+    pre = []
+    try:   # 쉬는 시험 임시 폴더(워크트리가 없어진 것·오래 쉰 것): 메모리에 둔 /tmp를 채워 다른 세션의 쓰기를 막은 일이 있다
+        gone = [] if os.environ.get("KIT_NO_TMP_SWEEP") else worktree_sweep.sweep_test_tmp(cfg, apply=True, budget_s=10)
+        if gone:
+            pre.append(f"[자동] 시험 임시 폴더 정리 {len(gone)}개(워크트리 없음 {sum(1 for _, w in gone if w == '워크트리 없음')})")
+    except Exception:  # noqa: BLE001 — 정리가 깨져도 바퀴는 돈다
+        pass
     # 밀린 것이 한 바퀴 상한보다 많으면 수로 자르지 않고 시간으로만 자른다(20초에 지울 수 있는 만큼). 보완·검토 회차마다 워크트리가 생겨
     # 25분에 30개가 끝나는데 바퀴당 4개로는 못 따라갔다(현장: 점검 때 25개가 쌓여 손으로 지웠다)
     left0 = worktree_sweep.backlog(repo)
     r, err = worktree_sweep.sweep(repo, cfg, apply=True, limit=0 if left0 > n else n, budget_s=20)
     if err or not r:
-        return []
+        return pre
     res, done = r
     ok = [i["name"] for i, k, _ in done if k]
     left = sum(1 for v, _, _ in res if v == worktree_sweep.SAFE) - len(ok)
     chk = sum(1 for v, _, _ in res if v == worktree_sweep.CHECK)
-    out = []
+    out = pre
     if ok:
         out.append(f"[자동] 워크트리 정리 {len(ok)}개({', '.join(ok[:4])}{' …' if len(ok) > 4 else ''})" + (f" · 남은 {left}개는 다음 바퀴에" if left > 0 else ""))
     bad = [(i["name"], e) for i, k, e in done if not k]

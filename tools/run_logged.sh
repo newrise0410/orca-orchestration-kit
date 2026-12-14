@@ -27,10 +27,24 @@ if gd=$(git rev-parse --git-common-dir 2>/dev/null); then
 fi
 # 시험 임시 폴더를 워크트리마다 따로 둔다. pytest는 기본으로 <임시>/pytest-of-<사용자>를 모든 세션이 함께 써서, 한 세션이 끝내며 지운 폴더가
 # 다른 세션(매니저 도구의 사전 시험 등)이 쓰던 것일 수 있다(현장: 오류 190건·실패 0건이 구현 실패로 기록되고 보완까지 나갔다). 이미 정해져 있으면 둔다
+# 자리: KIT_PT_ROOT → 임시 폴더가 메모리(tmpfs)면 디스크의 캐시 폴더 → <임시>/kit-pt-<uid>. 워크트리마다 pytest가 세 회차를 남겨,
+# 메모리에 둔 /tmp(16G)를 여러 세션이 함께 쓰는 장비에서 8G를 채우고 다른 세션의 쓰기가 실패했다(현장). 폴더에 워크트리 경로를 적어 둔다(.kit-top):
+# 워크트리가 지워지면 worktree_sweep이 그 폴더도 치운다.
 if [ -z "${PYTEST_DEBUG_TEMPROOT:-}" ]; then
   top=$(git rev-parse --show-toplevel 2>/dev/null || pwd)
-  ptr="${TMPDIR:-/tmp}/kit-pt-$(id -u)/$(printf '%s' "$top" | cksum | cut -d' ' -f1)"
-  if mkdir -p "$ptr" 2>/dev/null; then chmod 700 "${TMPDIR:-/tmp}/kit-pt-$(id -u)" 2>/dev/null; export PYTEST_DEBUG_TEMPROOT="$ptr"; fi
+  ptb="${KIT_PT_ROOT:-}"
+  if [ -z "$ptb" ]; then
+    ptb="${TMPDIR:-/tmp}/kit-pt-$(id -u)"
+    case "$(df -P "${TMPDIR:-/tmp}" 2>/dev/null | awk 'NR==2 {print $1}')" in
+      tmpfs|ramfs) [ -n "${HOME:-}" ] && ptb="${XDG_CACHE_HOME:-$HOME/.cache}/orca-kit/pt" ;;
+    esac
+  fi
+  ptr="$ptb/$(printf '%s' "$top" | cksum | cut -d' ' -f1)"
+  if mkdir -p "$ptr" 2>/dev/null; then
+    chmod 700 "$ptb" 2>/dev/null
+    printf '%s\n' "$top" > "$ptr/.kit-top" 2>/dev/null
+    export PYTEST_DEBUG_TEMPROOT="$ptr"
+  fi
 fi
 start=$(date +%s)
 loadnow() {   # 1분 load average. Linux는 /proc/loadavg, 없으면 sysctl(macOS). 못 읽으면 빈 값

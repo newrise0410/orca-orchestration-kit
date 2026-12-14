@@ -123,6 +123,60 @@ class locked:
         return False
 
 
+def gate_parallel(cfg):
+    """관문·사전 시험을 한 번에 몇 개까지 돌리는가(교훈 L-66). kit.yaml flow.gate.parallel: auto(기본) = 시험 자리 수(slots.test) · 숫자 · 1이면 끔.
+    시험 단계는 어차피 slot.sh test 안에서 돈다 — 자리 수보다 많이 띄워도 자리 앞에서 기다릴 뿐이다. 환경 변수 KIT_GATE_PARALLEL이 앞선다."""
+    v = os.environ.get("KIT_GATE_PARALLEL", "").strip() or cfg_get(cfg or {}, "flow.gate.parallel", "auto")
+    if v is None or v is True or str(v).strip().lower() in ("", "auto", "true"):
+        v = cfg_get(cfg or {}, "slots.test", 1)
+    elif v is False or str(v).strip().lower() in ("false", "off", "no"):
+        v = 1
+    try:
+        return max(1, min(16, int(v)))
+    except (TypeError, ValueError):
+        return 1
+
+
+def load_now():
+    """장비의 1분 load average | None(모름). 시험: KIT_LOADAVG_FILE(slot.sh와 같은 변수)."""
+    f = os.environ.get("KIT_LOADAVG_FILE", "").strip()
+    try:
+        if f:
+            return float(Path(f).read_text(encoding="utf-8").split()[0])
+        return float(os.getloadavg()[0])
+    except (OSError, ValueError, IndexError, AttributeError):
+        return None
+
+
+def gate_cap(cfg):
+    """지금 돌려도 되는 동시 실행 수 → (수, 줄인 까닭). 장비가 이미 차 있으면 줄인다: load가 코어 수 × soft(1.0)를 넘으면 절반(올림),
+    × hard(1.5)를 넘으면 하나. 더 띄워도 서로 느려질 뿐이고 타이밍에 민감한 시험이 헛실패한다(현장: 24코어에 load 31 ~ 43).
+    kit.yaml flow.gate.load: {soft: 1.0, hard: 1.5} — soft 0이면 부하를 보지 않는다."""
+    cap = gate_parallel(cfg)
+    if cap <= 1:
+        return 1, ""
+
+    def num(k, d):
+        v = cfg_get(cfg or {}, f"flow.gate.load.{k}", d)
+        try:
+            return float(d if v in (None, "") else v)
+        except (TypeError, ValueError):
+            return float(d)
+    soft, hard = num("soft", 1.0), num("hard", 1.5)
+    load = load_now() if soft > 0 else None
+    if load is None:
+        return cap, ""
+    try:
+        cores = int(os.environ.get("KIT_CORES", "") or os.cpu_count() or 1)
+    except ValueError:
+        cores = os.cpu_count() or 1
+    if hard > 0 and load > hard * cores:
+        return 1, f"load {load:.0f} > 코어 {cores} × {hard:g}"
+    if load > soft * cores:
+        return max(1, (cap + 1) // 2), f"load {load:.0f} > 코어 {cores} × {soft:g}"
+    return cap, ""
+
+
 def main_git(repo):
     """메인 체크아웃의 인덱스를 건드리는 짧은 구간(add·commit·빨리 감기)의 잠금. 배경에서 도는 병합 관문(추적표 커밋·통합 브랜치 반영)과
     매니저의 한 바퀴(상태 커밋)가 같은 순간에 git을 부르면 한쪽이 index.lock에 걸려 실패한다 — 차례로 하게 한다. 다른 잠금을 쥔 채로 길게 쥐지 않는다."""

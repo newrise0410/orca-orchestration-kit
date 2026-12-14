@@ -16,14 +16,20 @@
 - 명령은 kit.yaml project.build_cmd · test_cmd · flow.gate.smoke_cmd. 각각 run_logged.sh(시간 제한 flow.gate.timeout_s, 기본 1500초),
   시험·스모크는 slot.sh test 안에서 돈다. 빈 명령은 건너뛴다.
 - 통과하면 관문 기록(<증적 폴더>/<L1 ID>/merge_<ID>.md)을 같이 커밋하고, 통합 브랜치가 그 사이 움직이지 않았을 때만 반영한다.
+- 동시 실행(v0.31, 교훈 L-66): 병합은 통합 브랜치마다 워크트리 하나에서 차례로, 서로 다른 통합 브랜치는 함께 돈다. 사전 시험(--check)은
+  비어 있는 워크트리(<브랜치> → <브랜치>.c1 → …)를 골라 flow.gate.parallel(기본 = slots.test)개까지 함께 돈다. 1이면 종전대로 하나씩.
+- 사전 시험의 범위(v0.31): 바뀐 모듈의 시험과 늘 도는 시험(계약·공용)만 돌린다(flow.pretest). 전체 시험은 병합 관문에서 돈다.
+  어느 모듈에도 들지 않는 변경(공용·계약·설정)이 있으면 전체를 돌린다. `--check --dry-run <ID>`가 무엇을 돌릴지 보인다.
 - 종료 코드: 0 통과 · 1 관문 실패(build·test·smoke·범위) · 2 전제 불충족 · 3 충돌 · 4 통합 브랜치가 그 사이 움직임
   · 5 (사전 시험만) 통합 브랜치 단독으로도 같은 단계가 떨어진다 — 구현 탓이 아니다(flow.gate.baseline_check)
 """
 import argparse
 import hashlib
 import json
+import contextlib
 import os
 import re
+import shlex
 import subprocess
 import tempfile
 import sys
@@ -251,6 +257,218 @@ def plan_order(repo, cfg, tasks, tids=None):
     return {"order": order, "items": [items[i] for i in order], "overlaps": overlaps, "conflicts": conflicts, "skipped": skipped}
 
 
+def _flock(path, block=True):
+    """파일 잠금을 쥔 파일 | None(기다리지 않기로 했는데 남이 쥐고 있다). fcntl이 없으면(Windows) 잠그지 않은 파일."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    f = open(path, "a")
+    try:
+        import fcntl
+    except ImportError:
+        return f
+    try:
+        fcntl.flock(f, fcntl.LOCK_EX | (0 if block else fcntl.LOCK_NB))
+    except OSError:
+        f.close()
+        return None
+    return f
+
+
+@contextlib.contextmanager
+def gate_slot(common, root, slug, check, cap):
+    """이 실행이 쓸 관문 워크트리를 잠그고 그 경로를 준다.
+    cap 1(동시 실행 끔): 종전대로 저장소에 잠금 하나(.lock), 워크트리 하나(<브랜치>).
+    cap 2 이상: 병합은 <브랜치> 워크트리의 잠금을 기다린다 — 같은 통합 브랜치는 차례로, 다른 통합 브랜치와는 함께 돈다.
+    사전 시험은 <브랜치> → <브랜치>.c1 → … <브랜치>.c(cap-1) 가운데 비어 있는 것을 쥔다(모두 차 있으면 하나가 빌 때까지 본다)."""
+    g = common / "gate"
+    held, wt = [], root / slug
+    try:
+        if cap <= 1:
+            held.append(_flock(g / ".lock"))
+            held.append(_flock(g / f"wt-{slug}.lock"))      # 설정이 다른 실행(동시 실행 켬)과도 같은 워크트리에서 겹치지 않게
+        elif not check:
+            held.append(_flock(g / f"wt-{slug}.lock"))
+        else:
+            names = [slug] + [f"{slug}.c{i}" for i in range(1, cap)]
+            while True:
+                for n in names:
+                    f = _flock(g / f"wt-{n}.lock", block=False)
+                    if f is not None:
+                        held.append(f)
+                        wt = root / n
+                        break
+                if held:
+                    break
+                time.sleep(float(os.environ.get("KIT_GATE_POLL", 2)))
+        yield wt
+    finally:
+        for f in held:
+            if f is not None:
+                f.close()
+
+
+class FsTree:
+    """워크트리의 파일(사전 시험 범위를 정할 때 본다)."""
+
+    def __init__(self, root):
+        self.r = Path(root)
+
+    def _ok(self, p):
+        return bool(p) and not str(p).startswith(("/", "-", "~")) and ".." not in Path(str(p)).parts
+
+    def exists(self, p):
+        return self._ok(p) and (self.r / p).exists()
+
+    def isfile(self, p):
+        return self._ok(p) and (self.r / p).is_file()
+
+    def ls(self, p):
+        try:
+            return sorted(os.listdir(self.r / p)) if self._ok(p) else []
+        except OSError:
+            return []
+
+    def read(self, p):
+        try:
+            return (self.r / p).read_text(encoding="utf-8", errors="replace")[:20000] if self._ok(p) else ""
+        except OSError:
+            return ""
+
+
+class GitTree(FsTree):
+    """커밋의 트리(--dry-run: 워크트리를 만들지 않고 본다)."""
+
+    def __init__(self, repo, rev):
+        self.repo, self.rev = repo, rev
+
+    def _t(self, p):
+        return git(self.repo, "cat-file", "-t", f"{self.rev}:{str(p).rstrip('/')}", check=False).stdout.strip() if self._ok(p) else ""
+
+    def exists(self, p):
+        return bool(self._t(p))
+
+    def isfile(self, p):
+        return self._t(p) == "blob"
+
+    def ls(self, p):
+        if not self._ok(p):
+            return []
+        out = git(self.repo, "ls-tree", "--name-only", self.rev, str(p).rstrip("/") + "/", check=False).stdout
+        return sorted(x.rsplit("/", 1)[-1] for x in out.splitlines() if x)
+
+    def read(self, p):
+        return git(self.repo, "show", f"{self.rev}:{p}", check=False).stdout[:20000] if self._ok(p) else ""
+
+
+PRETEST_IGNORE = ["docs/", "orchestration/", "**/*.md"]                       # 시험과 무관한 변경(증적 폴더는 따로 더한다)
+PRETEST_ALWAYS = ["tests/contract", "tests/contracts", "tests/common", "tests/shared", "common/tests", "contracts/tests"]
+MODULE_TESTS = ["tests/{m}", "test/{m}", "{m}/tests", "src/{m}/tests", "tests/unit/{m}", "tests/test_{m}.py"]
+
+
+def auto_pretest_cmd(test_cmd, tree):
+    """project.test_cmd에서 '시험 경로를 뒤에 붙이면 그것만 도는' 명령 꼴을 알아본다 → '<명령> {tests}' | ''(모르겠다 → 전체를 돌린다).
+    아는 꼴은 둘뿐이다: pytest를 직접 부르는 명령(경로 인자가 아직 없을 때), 인자를 pytest에 그대로 넘기는 스크립트("$@").
+    셸 연산자가 든 명령·다른 시험 도구는 짐작하지 않는다 — kit.yaml flow.pretest.cmd에 적는다."""
+    if not test_cmd or re.search(r"[;&|<>`$()\n]", test_cmd):
+        return ""
+    try:
+        tok = shlex.split(test_cmd)
+    except ValueError:
+        return ""
+    while tok and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", tok[0]):     # 앞에 붙은 환경 변수(FOO=1 pytest)
+        tok = tok[1:]
+    if not tok:
+        return ""
+    i = next((k for k, x in enumerate(tok) if os.path.basename(x) in ("pytest", "py.test")
+              or (x == "-m" and k + 1 < len(tok) and tok[k + 1] == "pytest")), None)
+    if i is not None:
+        rest = [x for x in tok[i + 1:] if x != "pytest"]
+    else:
+        script = tok[1] if tok[0] in ("sh", "bash", "zsh") and len(tok) > 1 else tok[0]
+        text = tree.read(script) if tree.isfile(script) else ""
+        if not (re.search(r"\bpytest\b", text) and re.search(r'\$@|\$\*', text)):
+            return ""
+        rest = tok[tok.index(script) + 1:]
+    if any(not x.startswith("-") and tree.exists(x) for x in rest):   # 이미 경로를 준 명령: 뒤에 붙이면 합집합이 된다
+        return ""
+    return test_cmd + " {tests}"
+
+
+def pretest_scope(cfg, t, tree, changed, test_cmd, ev_root=""):
+    """사전 시험에서 돌릴 시험 → {cmd, tests, full, why, hint}. full이면 전체 시험(cmd = test_cmd).
+    바뀐 파일을 모듈(kit.yaml modules의 key가 경로 마디에 있다)에 대고, 그 모듈의 시험 경로와 늘 도는 시험(계약·공용)만 돌린다.
+    확실하지 않으면 전체다: 어느 모듈에도 들지 않는 변경(공용 코드·계약·설정·스크립트) · 시험 경로를 못 찾은 모듈 · 경로를 줄 자리를 모르는 시험 명령.
+    검토 전에 빨리 걸러 내는 것이 목적이다 — 전체 시험은 병합 관문이 돌린다."""
+    pc = kitlib.cfg_get(cfg, "flow.pretest", None)
+    pc = pc if isinstance(pc, dict) else {}
+
+    def full(why, hint=""):
+        return {"cmd": test_cmd, "tests": [], "full": True, "why": why, "hint": hint}
+
+    if not test_cmd:
+        return full("시험 명령 없음")
+    mode = str("affected" if pc.get("scope") in (None, "") else pc.get("scope")).lower()
+    if mode in ("full", "off", "false", "no", "0"):
+        return full("flow.pretest.scope: full")
+    if str((t or {}).get("pretest") or "").lower() == "full":
+        return full("작업의 pretest: full")
+    tmpl = str(pc.get("cmd") or "").strip() or auto_pretest_cmd(test_cmd, tree)
+    if not tmpl:
+        return full("시험 명령에 경로를 줄 자리를 모른다", "kit.yaml flow.pretest.cmd: '<시험 명령> {tests}' 를 적으면 바뀐 모듈의 시험만 돈다")
+    mp = pc.get("map") if isinstance(pc.get("map"), dict) else {}
+    names = list(dict.fromkeys([str(m.get("key")) for m in (cfg.get("modules") if isinstance(cfg.get("modules"), list) else []) if isinstance(m, dict) and m.get("key")] + [str(k) for k in mp]))
+    if not names:
+        return full("kit.yaml에 모듈이 없다(modules) — 변경을 모듈에 대지 못한다")
+    ignore = ([str(x) for x in kitlib.as_list(pc.get("ignore"))] or PRETEST_IGNORE) + ([ev_root] if ev_root else [])
+    full_on = [str(x) for x in kitlib.as_list(pc.get("full_on"))]
+    changed = [f for f in changed if f]
+    touched = []
+    for f in changed:
+        if full_on and in_scope(f, full_on):
+            return full(f"{f}: flow.pretest.full_on")
+        if in_scope(f, ignore):
+            continue
+        m = next((p for p in f.split("/")[:-1] if p in names), None)
+        if not m:
+            return full(f"{f}는 어느 모듈에도 들지 않는다(공용·계약·설정 변경은 전체 시험)")
+        if m not in touched:
+            touched.append(m)
+    tests = []
+    for m in touched:
+        paths = [p for p in ([str(x) for x in kitlib.as_list(mp[m])] if m in mp else [c.replace("{m}", m) for c in MODULE_TESTS]) if tree.exists(p)]
+        if not paths:
+            return full(f"모듈 {m}의 시험 경로를 못 찾았다", f"kit.yaml flow.pretest.map: {{{m}: [<시험 경로>]}}")
+        tests += paths
+    al = pc.get("always", "auto")
+    if al in (None, "", "auto"):
+        always = [p for p in PRETEST_ALWAYS if tree.exists(p)] + [f"tests/{x}" for x in tree.ls("tests") if re.match(r"(?:test_.*|.*_test)\.py$", x)]
+    else:
+        always = [p for p in (str(x) for x in kitlib.as_list(al)) if tree.exists(p)]
+    tests = list(dict.fromkeys(tests + always))
+    why = (f"모듈 {', '.join(touched)}" if touched else "코드 변경 없음(문서·증적만)") + f" · 변경 {len(changed)}개"
+    if not tests:
+        return {"cmd": "", "tests": [], "full": False, "why": why, "hint": ""}
+    cmd = tmpl.replace("{tests}", " ".join(shlex.quote(p) for p in tests)) if "{tests}" in tmpl else tmpl
+    return {"cmd": cmd, "tests": tests, "full": False, "why": why, "hint": ""}
+
+
+def scope_text(sc):
+    if sc["full"]:
+        return f"전체({sc['why']})"
+    if not sc["tests"]:
+        return f"돌릴 시험 없음({sc['why']})"
+    return f"영향 범위 {len(sc['tests'])}곳({sc['why']}): " + " ".join(sc["tests"][:8]) + (" …" if len(sc["tests"]) > 8 else "")
+
+
+def no_tests_ran(log):
+    """시험 로그가 '모은 시험 0건'으로 끝났는가(pytest rc 5: 준 경로에 시험이 없다)."""
+    try:
+        with open(log, encoding="utf-8", errors="replace") as fh:
+            tail = fh.read()[-3000:]
+    except (OSError, TypeError):
+        return False
+    return bool(re.search(r"no tests ran|collected 0 items", tail)) and not re.search(r"\b[1-9]\d* (?:failed|errors?)\b", tail)
+
+
 def stage(repo, wt, name, cmd, limit, logdir, slot):
     """명령 하나를 run_logged로. (rc, 초, 로그 경로, 출력 끝)"""
     log = logdir / f"{name}.log"
@@ -270,44 +488,64 @@ def baseline_fails(repo, wt, d, stages, limit, logdir, common):
     다시 돌리지 않는다. 실패 로그는 그 결과와 함께 baseline-<키>.log로 남긴다(작업별 로그는 다음 실행이 덮어쓴다).
     시간 제한(124)·명령 실행 불가(126·127)는 '원래 깨져 있다'의 근거로 쓰지 않는다(모름 → None, 저장하지 않음)."""
     # 키에 돌린 자리도 넣는다: 워크트리 자리가 결과를 바꾼 일이 있다(.git 아래에서는 web 시험이 항상 떨어졌다) — 자리가 바뀌면 다시 잰다
-    key = hashlib.sha256(json.dumps([d, [(n, c) for n, c, _ in stages], limit, str(wt)]).encode()).hexdigest()
+    # 사전 시험 워크트리가 여럿이어도(<브랜치>.c1 …) 기준 워크트리는 통합 브랜치마다 하나다(<브랜치>.base). 자리는 모두 같은 폴더 아래라 폴더로 가른다
+    slug = re.sub(r"\.c\d+$", "", wt.name)
+    key = hashlib.sha256(json.dumps([d, [(n, c) for n, c, _ in stages], limit, str(wt.parent)]).encode()).hexdigest()
     cache = common / "gate" / "baseline.json"
-    try:
-        seen = json.loads(cache.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        seen = {}
-    git(wt, "checkout", "-q", "-f", "--detach", d)   # 시험용 병합은 버린다(통과했을 때와 같게)
-    if key in seen:
+
+    def load():
+        try:
+            return json.loads(cache.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+
+    def hit(seen):
         v = seen[key]
         return (v["stage"], v["rc"], v["log"] + " (앞서 확인한 결과)") if v else None
-    bwt = wt.with_name(wt.name + ".base")
-    if not (bwt / ".git").exists():
-        git(repo, "worktree", "prune")
-        git(repo, "worktree", "add", "-q", "--detach", str(bwt), d)
-    else:
-        git(bwt, "checkout", "-q", "-f", "--detach", d)
-        git(bwt, "clean", "-fdq")
-    found = None
-    for name, cmd, slot in stages:
-        rc, _sec, log, _out = stage(repo, bwt, f"base-{name}", cmd, limit, logdir, slot)
-        if rc in (124, 126, 127):
-            return None
-        if rc != 0:
-            evidence = cache.with_name(f"baseline-{key}.log")
-            os.replace(log, evidence)
-            found = {"stage": name, "rc": rc, "log": str(evidence)}
-            break
-    seen[key] = found
-    evicted = list(seen)[:-30]
-    for old in evicted:
-        del seen[old]
-    tmp = cache.with_suffix(".tmp")
-    tmp.write_text(json.dumps(seen, ensure_ascii=False), encoding="utf-8")
-    os.replace(tmp, cache)
-    for old in evicted:
-        if re.fullmatch(r"[0-9a-f]{64}", old):
-            cache.with_name(f"baseline-{old}.log").unlink(missing_ok=True)
-    return (found["stage"], found["rc"], found["log"]) if found else None
+
+    git(wt, "checkout", "-q", "-f", "--detach", d)   # 시험용 병합은 버린다(통과했을 때와 같게)
+    seen = load()
+    if key in seen:
+        return hit(seen)
+    lk = _flock(common / "gate" / f"wt-{slug}.base.lock")   # 같은 기준을 두 사전 시험이 함께 재지 않는다: 뒤에 온 쪽은 앞의 결과를 쓴다
+    try:
+        seen = load()
+        if key in seen:
+            return hit(seen)
+        bwt = wt.with_name(slug + ".base")
+        if not (bwt / ".git").exists():
+            with kitlib.locked(repo, "gatewt", path=common / "gate" / ".wt.lock"):
+                git(repo, "worktree", "prune")
+                git(repo, "worktree", "add", "-q", "--detach", str(bwt), d)
+        else:
+            git(bwt, "checkout", "-q", "-f", "--detach", d)
+            git(bwt, "clean", "-fdq")
+        found = None
+        for name, cmd, slot in stages:
+            rc, _sec, log, _out = stage(repo, bwt, f"base-{name}", cmd, limit, logdir, slot)
+            if rc in (124, 126, 127):
+                return None
+            if rc != 0:
+                evidence = cache.with_name(f"baseline-{key}.log")
+                os.replace(log, evidence)
+                found = {"stage": name, "rc": rc, "log": str(evidence)}
+                break
+        with kitlib.locked(repo, "gatebase", path=common / "gate" / ".baseline.lock"):   # 다른 통합 브랜치의 결과와 섞어 쓴다
+            seen = load()
+            seen[key] = found
+            evicted = list(seen)[:-30]
+            for old in evicted:
+                del seen[old]
+            tmp = cache.with_suffix(".tmp")
+            tmp.write_text(json.dumps(seen, ensure_ascii=False), encoding="utf-8")
+            os.replace(tmp, cache)
+        for old in evicted:
+            if re.fullmatch(r"[0-9a-f]{64}", old):
+                cache.with_name(f"baseline-{old}.log").unlink(missing_ok=True)
+        return (found["stage"], found["rc"], found["log"]) if found else None
+    finally:
+        if lk is not None:
+            lk.close()
 
 
 def print_plan(pl, as_json=False):
@@ -387,6 +625,10 @@ def run_one(repo, cfg, tasks, tid, a):
               (f" + {rem}" if rem and not a.no_push else ""))
         if outside:
             print(f"  범위 밖 변경 {len(outside)}개({'차단' if scope_block else '경고'}): " + ", ".join(outside[:5]))
+        if check and test and not merged_already:
+            sc = pretest_scope(cfg, t, GitTree(repo, s), git(repo, "diff", "--name-only", f"{d}...{s}", check=False).stdout.splitlines(), test, ev_root)
+            print(f"  사전 시험 범위: {scope_text(sc)}" + (f"\n  실제 명령: {sc['cmd']}" if sc["cmd"] and not sc["full"] else "")
+                  + (f"\n  [참고] {sc['hint']}" if sc.get("hint") else ""))
         return 0
 
     def finish(commit, text):
@@ -432,13 +674,12 @@ def run_one(repo, cfg, tasks, tid, a):
         return stop(1, f"범위 밖 변경 {len(outside)}개: " + ", ".join(outside[:8]))
     common = kitlib.slots_dir(repo).parent                     # <공용 git>/orca-kit
     slug = re.sub(r"[^A-Za-z0-9._-]+", "-", dst)
-    wt = kitlib.gate_root(repo, cfg) / slug
     old_wt = common / "gate" / slug                            # v0.20.1까지의 자리(.git 아래). 남아 있으면 치운다
     logdir = common / "gate" / "logs" / tid
     logdir.mkdir(parents=True, exist_ok=True)
     trailer = os.environ.get("KIT_TRAILER", "").strip()
     co = ("\n\n" + trailer) if trailer else ""
-    with kitlib.locked(repo, "gate", path=common / "gate" / ".lock"):
+    with gate_slot(common, kitlib.gate_root(repo, cfg), slug, check, kitlib.gate_parallel(cfg)) as wt:
         # 잠금을 기다리는 동안 앞 관문이 통합 브랜치를 옮겼을 수 있다 — 잠금 안에서 다시 읽는다(벤치 C1: 두 관문이 겹쳐 rc 4)
         if rem:
             git(repo, "fetch", "-q", rem, check=False)
@@ -459,8 +700,9 @@ def run_one(repo, cfg, tasks, tid, a):
                 git(repo, "worktree", "remove", "--force", str(stale), check=False)
         if not (wt / ".git").exists():
             wt.parent.mkdir(parents=True, exist_ok=True)
-            git(repo, "worktree", "prune")
-            git(repo, "worktree", "add", "-q", "--detach", str(wt), d)
+            with kitlib.locked(repo, "gatewt", path=common / "gate" / ".wt.lock"):   # 워크트리 목록은 저장소에 하나다: 함께 도는 관문이 동시에 고치지 않게
+                git(repo, "worktree", "prune")
+                git(repo, "worktree", "add", "-q", "--detach", str(wt), d)
         else:
             git(wt, "merge", "--abort", check=False)
             git(wt, "checkout", "-q", "-f", "--detach", d)
@@ -472,10 +714,21 @@ def run_one(repo, cfg, tasks, tid, a):
             return stop(3, f"충돌 {src} → {dst}: " + (", ".join(files[:8]) or (m.stderr or m.stdout).strip()[:200]))
         head = git(wt, "rev-parse", "HEAD")
         res = []
-        for name, cmd, slot in (("build", build, False), ("test", test, True), ("smoke", smoke, True)):
+        test_run, sc = test, None
+        if check and test:
+            # 사전 시험은 바뀐 모듈의 시험과 늘 도는 시험만(전체는 병합 관문이 돌린다). 확실하지 않으면 전체다
+            sc = pretest_scope(cfg, t, FsTree(wt), git(wt, "diff", "--name-only", d, head, check=False).stdout.splitlines(), test, ev_root)
+            test_run = sc["cmd"]
+            print(f"[참고] {tid}: 사전 시험 범위 — {scope_text(sc)}" + (f" · {sc['hint']}" if sc.get("hint") else ""))
+        for name, cmd, slot in (("build", build, False), ("test", test_run, True), ("smoke", smoke, True)):
             if not cmd or (check and name == "smoke"):   # 체계 스모크는 병합 관문에서만
                 continue
             rc, sec, log, out = stage(repo, wt, name, cmd, limit, logdir, slot)
+            if rc != 0 and name == "test" and sc and not sc["full"] and no_tests_ran(log):
+                # 고른 경로에 시험이 하나도 없다: 실패가 아니다 → 전체로 다시 돌린다
+                print(f"[참고] {tid}: 고른 경로에 시험이 없다(모은 시험 0건) → 전체 시험으로 다시 돌린다 · 앞 로그 {log}")
+                sc = dict(sc, full=True, cmd=test, tests=[], why="고른 경로에 시험이 없다")
+                rc, sec, log, out = stage(repo, wt, name, test, limit, logdir, slot)
             if rc not in (0, 124, 126, 127) and name == "test" and tmp_vanished(log):
                 # 실패는 없고 오류뿐인데 사유가 '시험 임시 폴더가 사라짐'이다: 다른 세션이 공용 임시 폴더를 지운 것이지 구현 탓이 아니다 → 한 번 다시 돌린다
                 print(f"[참고] {tid}: 시험 임시 폴더가 도중에 사라졌다(실패 0·오류만, FileNotFoundError) → 한 번 다시 돌린다 · 앞 로그 {log}")
@@ -492,9 +745,15 @@ def run_one(repo, cfg, tasks, tid, a):
             if rc != 0:
                 tail = "\n".join(out.splitlines()[-12:])
                 if baseline_check and rc not in (124, 126, 127):
-                    ran = [(n, c, sl) for n, c, sl in (("build", build, False), ("test", test, True)) if c]
-                    ran = ran[:[n for n, _, _ in ran].index(name) + 1]
-                    b = baseline_fails(repo, wt, d, ran, limit, logdir, common)
+                    tbase = test
+                    if sc and not sc["full"]:
+                        # 통합 브랜치 단독에는 없는 시험 경로(이 작업이 새로 만든 것)는 뺀다: 없는 경로로 돌리면 '기준도 깨졌다'로 잘못 읽힌다
+                        keep = [p for p in sc["tests"] if git(repo, "cat-file", "-e", f"{d}:{p}", check=False).returncode == 0]
+                        tmpl = str(kitlib.cfg_get(cfg, "flow.pretest.cmd", "") or "").strip() or auto_pretest_cmd(test, FsTree(wt))
+                        tbase = (tmpl.replace("{tests}", " ".join(shlex.quote(p) for p in keep)) if "{tests}" in tmpl else tmpl) if keep else ""
+                    ran = [(n, c, sl) for n, c, sl in (("build", build, False), ("test", tbase, True)) if c]
+                    ran = ran[:[n for n, _, _ in ran].index(name) + 1] if name in [n for n, _, _ in ran] else []
+                    b = baseline_fails(repo, wt, d, ran, limit, logdir, common) if ran else None
                     if b and b[0] == name:
                         return stop(5, f"통합 브랜치 {dst}({d[:9]}) 단독으로도 {b[0]} 실패(rc {b[1]}) — 구현 탓이 아니다 · 로그 {b[2]}\n"
                                        f"(합친 상태: {name} 실패(rc {rc}, {sec:.0f}초) · 로그 {log})\n{tail}")
@@ -502,6 +761,8 @@ def run_one(repo, cfg, tasks, tid, a):
         if git(wt, "rev-parse", "HEAD") != head or git(wt, "status", "--porcelain", "--untracked-files=no"):
             return stop(1, f"관문이 도는 동안 워크트리가 바뀌었다(HEAD {head[:9]}) — 이 회차는 버린다")
         summary = " · ".join(f"{n} 통과({sec:.0f}초)" for n, _, sec in res) or "돌린 명령 없음"
+        if sc:
+            summary += " · 시험 범위 " + ("전체" if sc["full"] else f"{len(sc['tests'])}곳({sc['why']})" if sc["tests"] else "없음")
         if check:
             git(wt, "checkout", "-q", "-f", "--detach", d)   # 시험용 병합은 버린다(통합 브랜치·status·기록 그대로)
             kitlib.log_event(repo, "pretest", tid, result="pass", commit=s, text=summary)

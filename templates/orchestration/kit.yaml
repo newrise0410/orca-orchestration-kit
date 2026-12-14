@@ -58,6 +58,7 @@ cleanup:
   auto_sweep: true             # launch.sh가 한 시간에 한 번 끝난 워커 워크트리를 정리한다(작업 merged·변경 없음·진행 중 디스패치 없음·쉼·고정 안 됨). 미리 보기: worktree_sweep.py
   tick_sweep: 4                # advance.py --tick이 한 바퀴에 치우는 워크트리 수(5분에 한 번, 남은 것이 있으면 바로 잇는다. 밀린 것이 이 수보다 많으면 수로 자르지 않고 20초 동안 지울 수 있는 만큼). 보완·검토 회차마다 워크트리가 하나씩 생겨 몰아서 지우면 한 번에 수 분이 든다. 0이면 끈다
   gate_sweep: true             # 병합 관문이 작업을 merged로 닫은 그 자리에서 그 작업의 워크트리(구현·보완·검토 회차)를 치운다
+  test_tmp_idle_h: 24          # 시험 임시 폴더(run_logged.sh가 워크트리마다 주는 pytest 임시 폴더)를 이만큼(시간) 쉬었으면 치운다. 워크트리가 없어진 것은 30분 뒤에 치운다. 0이면 살아 있는 워크트리의 것은 둔다. 자리: 임시 폴더가 메모리(tmpfs)면 ~/.cache/orca-kit/pt, 아니면 <임시>/kit-pt-<uid>(환경 변수 KIT_PT_ROOT가 앞선다)
   merged_idle_min: 10          # 작업이 merged인 워크트리는 이만큼(분) 쉬었으면 치운다(그 밖의 워크트리는 60분). 끝난 작업은 이어 쓸 일이 없다
 
 # 독립 채점(tools/grade.py · procedures/grade.md): 원 요구 문서와 저장소만으로, 구현에 쓰지 않은 구독이 요구사항별로 판정한다
@@ -99,6 +100,14 @@ flow:
     notify: true               # 하나가 끝나면 작업 Run에 status 메일 한 통(매니저가 다음 바퀴를 돈다)
     warn_minutes: 60           # 하나가 이보다 오래 돌면 정지 점검 '배경 작업 지연'
     unclaimed_minutes: 15      # 끝난 결과를 이 시간 안에 아무 바퀴도 받지 않으면 '배경 결과 미수령'
+    wait_warn_minutes: 30      # 줄에서 이보다 오래 기다리면 정지 점검 '배경 작업 대기'(동시 실행 수·부하와 함께). 0이면 끔
+  pretest:                     # 사전 시험(검토 전 gate.py --check)에서 돌릴 시험. 전체 시험은 병합 관문이 돌린다
+    scope: affected            # affected: 바뀐 모듈(modules의 key가 경로 마디에 있다)의 시험 + 늘 도는 시험만 | full: 늘 전체. 어느 모듈에도 들지 않는 변경(공용·계약·설정)이 있으면 affected여도 전체다. 작업에 pretest: full을 적으면 그 작업만 전체
+    cmd: ""                    # 시험 경로를 받는 명령. {tests} 자리에 경로들이 들어간다(예: "scripts/test.sh {tests}"). 비우면 test_cmd에서 알아본다 — pytest를 직접 부르거나 인자를 pytest에 넘기는 스크립트("$@")일 때만. 못 알아보면 전체를 돌린다(gate.py --check --dry-run <ID>가 무엇을 돌릴지 보인다)
+    always: auto               # 늘 같이 도는 시험: auto(있는 것만: tests/contract(s) · tests/common · tests/shared · common/tests · contracts/tests · tests/ 바로 아래의 시험 파일) | [경로 …]
+    map: {}                    # 모듈 → 시험 경로. 비우면 tests/<모듈> · <모듈>/tests · src/<모듈>/tests · tests/unit/<모듈> · tests/test_<모듈>.py 가운데 있는 것. 다른 모듈의 시험도 같이 돌리려면 여기 적는다(예: {perc: [tests/perc, tests/ctrl]})
+    full_on: []                # 이 경로(glob)가 바뀌면 전체 시험
+    ignore: []                 # 시험과 무관한 변경(glob). 비우면 docs/ · orchestration/ · **/*.md (증적 폴더는 늘 무관)
   max_rounds:                  # 검토 회차 상한: 검토가 이 횟수만큼 차단하면 보완을 더 내지 않는다(hold → 조사 워커 → 마스터에 '한계를 적고 병합 | 보장 축소'). 0이면 끔. 작업에 max_rounds를 적으면 그것이 먼저다
     default: 5
     followup: 3                # 후속 작업(ID가 숫자 + 소문자 한 글자로 끝난다: R-1b). 꼴을 바꾸려면 followup_rx
@@ -118,6 +127,8 @@ flow:
     scope: warn                # 쓰기 범위 밖 변경: warn(기록에 적고 진행) | block(멈춤)
     evidence: true             # 관문 기록(<증적 폴더>/<L1 ID>/merge_<ID>.md)을 통합 브랜치에 커밋
     worktree_root: ""          # 관문 워크트리를 둘 루트(그 아래 <저장소>-<해시> 폴더가 생긴다). 비우면 ~/.cache/orca-kit/gate(저장소 .git 밖 — 웹 빌드 도구가 .git 아래 경로의 모듈을 내주지 않는다). /tmp처럼 할당량이 걸린 곳·긴 경로는 피한다. 환경 변수 KIT_GATE_ROOT가 먼저다
+    parallel: auto             # 관문·사전 시험을 한 번에 몇 개까지: auto = slots.test(시험 자리 수) | 숫자 | 1이면 하나씩. 병합은 통합 브랜치마다 하나씩(다른 통합 브랜치와는 함께), 사전 시험은 남는 만큼. 사전 시험 워크트리가 통합 브랜치마다 이 수까지 생긴다(<브랜치> · <브랜치>.c1 …: 빌드 산출물만큼 디스크를 쓴다)
+    load: {soft: 1.0, hard: 1.5}   # 장비 부하로 동시 실행을 줄인다: 1분 load가 코어 수 × soft를 넘으면 절반, × hard를 넘으면 하나. soft 0이면 보지 않는다
     baseline_check: true       # 사전 시험이 떨어지면 통합 브랜치 단독으로 같은 단계를 한 번 더 돌린다. 거기서도 떨어지면 구현 실패로 적지 않고 [판단](rc 5)
 
 # 메일함 대기 루프(tools/drive.py): 상주 매니저 세션 없이 정해진 전이를 돌리고 판단만 짧은 새 세션에 넘긴다(DESIGN-NOTES 13.4)
@@ -168,6 +179,7 @@ mail:
 
 status:
   mail_stale_hours: 2          # 마스터 메일함의 미처리 메일이 이 시간을 넘기면 정지 점검이 알린다(Orca 알림 누락 대비). 0이면 끈다
+  tmp_free_warn_pct: 20        # 임시 폴더(/tmp)의 여유가 이 %보다 적으면 정지 점검 '임시 폴더 여유 적음'. 0이면 끔
   tick_warn_min: 10            # advance 한 바퀴가 이 분을 넘겨 돌고 있으면 정지 점검 '바퀴 지연'(무엇을 하는 중인지 함께). 0이면 끔
   transition_grace_min: 10     # 워커가 보고한 뒤 이 시간 안에는 running인데 워커가 없어도 '고아'로 보지 않는다(매니저가 검토 투입·상태 갱신 중). 넘기면 '전이 누락'
   context_warn_k: 300          # 진행 중 워커의 지금 문맥이 이 천 토큰을 넘으면 '문맥 큼'

@@ -422,6 +422,12 @@ def collect(repo, cfg, a):
     try:   # 배경 작업 줄(병합 관문·사전 시험: jobs.py)과 지금 도는 키트 도구 — 사전 시험을 기다리는 작업을 고아·전이 누락으로 보지 않는다
         import jobs
         out["jobs"] = jobs.snapshot(repo)
+        try:   # 관문 줄의 대기·실행 시간과 시간당 검토 투입 수(병목이 어디인지 본다)
+            now_ = time.time()
+            rv = sum(1 for r in routing.read_dispatch(repo, set(tasks)) if r.get("mode") == "review" and now_ - (started_ts(r.get("ts")) or 0) <= 3600)
+            out["throughput"] = {"text": jobs.stats_text(jobs.stats(repo, now_)), "reviews": rv}
+        except Exception:  # noqa: BLE001
+            out["throughput"] = {}
     except Exception:  # noqa: BLE001
         out["jobs"] = {"items": [], "runner": False}
     try:
@@ -661,11 +667,13 @@ def last_output(body):
 
 
 # 한도로 멈춘 워커도 errored escalation을 보낸다(예: agy "⚠ Individual quota reached … Resets in 2h22m"). 한도는 '한도 정지'가 맡는다.
-QUOTA_SCREEN_RX = re.compile(r"quota (?:reached|exceeded)|usage limit|rate limit|hit your (?:usage )?limit|resets in \d|limit will reset", re.I)
+# 'hit your weekly limit'(Grok)처럼 한도의 종류가 사이에 낀 꼴도 받는다(현장: 'usage'만 받아 주간 한도 정지를 놓쳤다)
+QUOTA_KIND = r"(?:usage |weekly |daily |monthly |session |hourly |\d+[- ]?(?:hour|h|day|d) |rate )?"
+QUOTA_SCREEN_RX = re.compile(r"quota (?:reached|exceeded)|usage limit|rate limit|hit your " + QUOTA_KIND + r"limit|resets in \d|limit will reset", re.I)
 
 
 # 화면 문구만으로 '한도 정지'로 넘길 때 쓰는 좁은 꼴: 구독 CLI의 한도 안내 문장. 시험 출력·오류 문장 속의 'rate limit' 같은 낱말은 받지 않는다
-QUOTA_STOP_RX = re.compile(r"quota (?:reached|exceeded)|hit your (?:usage )?limit|usage limit (?:reached|exceeded)|"
+QUOTA_STOP_RX = re.compile(r"quota (?:reached|exceeded)|hit your " + QUOTA_KIND + r"limit|(?:usage|weekly|daily|monthly|session) limit (?:reached|exceeded)|"
                            r"limit (?:reached|exceeded)[^\n]{0,60}resets? (?:in|at)|resets in \d+ ?[hmd]|limit will reset", re.I)
 QUOTA_NOISE_RX = re.compile(r"Error:|Exception|Traceback|assert|FAILED|must |should ", re.I)
 
@@ -1054,6 +1062,15 @@ def tick_lines(s, now=None):
         out += jobs.stall_lines(s.get("jobs") or {}, cfg, now)
     except Exception:  # noqa: BLE001
         pass
+    try:   # 임시 폴더가 차면 모든 세션의 쓰기가 실패한다(현장: 메모리에 둔 /tmp 16G의 80%, 워커 정지)
+        import worktree_sweep
+        ts_ = worktree_sweep.tmp_state(cfg)
+        if ts_:
+            out.append(f"임시 폴더 여유 적음: {ts_['path']} 여유 {ts_['free_pct']:.0f}%({ts_['free_gb']:.1f}G)"
+                       + ("".join(f" · 키트 시험 임시 폴더 {n}개({p})" for p, n in ts_["roots"][:2]))
+                       + " → python3 orchestration/tools/worktree_sweep.py --test-tmp --apply (쉬는 것을 지운다). 그래도 차면 무엇이 큰지 본다(du)")
+    except Exception:  # noqa: BLE001
+        pass
     return out
 
 
@@ -1305,6 +1322,9 @@ def print_report(s, a):
         jb = ""
     if jb:
         print(f"- 배경 작업 {jb}: 병합 관문·사전 시험은 바퀴 밖에서 돈다 → 결과는 다음 advance.py가 받는다(손으로 다시 돌리지 않는다)")
+    th = s.get("throughput") or {}
+    if th.get("text") or th.get("reviews"):
+        print(f"- 관문 처리(최근 1시간): {th.get('text') or '끝난 배경 작업 없음'} · 검토 투입 {th.get('reviews', 0)}건")
     for name, pid, ts, ph in s.get("tools_running") or []:
         if name == "advance" and pid != os.getpid() and ts and time.time() - float(ts) > 120:
             print(f"- 바퀴 도는 중: advance {int((time.time() - float(ts)) // 60)}분째(pid {pid}" + (f" · {ph} 중" if ph else "") + ")")

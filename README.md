@@ -11,7 +11,7 @@ AI 에이전트 다중 세션으로 소프트웨어를 개발하는 **오케스�
 - 단일 HTML 대시보드(오프라인, 작업 보드), 실행 격리 모듈(선택), 검토 단계 모듈(선택), 10작업 대칭 A/B 실증 스위트(`benchmarks/ab_prove/`)
 - 배포: Claude Code 플러그인 마켓플레이스(자동 업데이트) 또는 심볼릭 링크
 
-버전: **v0.30.0** (2026-12-14) · 라이선스: [Apache-2.0](LICENSE) · 회귀 시험: `tests/smoke.sh` (659건 · macOS에서는 Linux /proc 전용 4건이 빠진다) · 이식성 점검: `tests/compat.py`
+버전: **v0.31.0** (2026-12-14) · 라이선스: [Apache-2.0](LICENSE) · 회귀 시험: `tests/smoke.sh` (677건 · macOS에서는 Linux /proc 전용 4건이 빠진다) · 이식성 점검: `tests/compat.py`
 
 ---
 
@@ -152,6 +152,8 @@ python3 orchestration/tools/advance.py --investigate R-API-001 '<질문>'   # �
 python3 orchestration/tools/rec.py decide '<결정 한 줄>' --task R-API-001   # 의사결정기록에 행 추가 · rec.py rtm <REQ> --mark pass|partial
 python3 orchestration/tools/task_status.py R-API-001 --add deps F-03    # 작업의 선행·보장을 검증한 뒤에 고친다
 python3 orchestration/tools/jobs.py                          # 배경 줄(병합 관문·사전 시험): 도는 것·기다리는 것·받지 않은 결과
+python3 orchestration/tools/gate.py --check --dry-run R-API-001   # 사전 시험이 무엇을 돌릴지(바뀐 모듈의 시험만인지, 전체인지와 그 까닭)
+python3 orchestration/tools/worktree_sweep.py --test-tmp     # 쉬는 시험 임시 폴더(--apply면 지운다)
 python3 orchestration/tools/advance.py --accept R-API-001b --limits '<한계>'   # 회차 상한에 걸린 작업을 한계를 적고 병합(마스터의 답대로)
 python3 orchestration/tools/archive_tasks.py                 # merged 작업을 tasks.archive.yaml로 분리
 orchestration/tools/sync_main.sh [--all] [--push]            # int/common → main (체크아웃을 바꾸지 않음, 원격은 --push일 때만)
@@ -276,6 +278,7 @@ docs/                            VERIFY.md  DESIGN-NOTES.md  LESSONS.md  UPGRADE
 
 | 버전 | 일자 | 내용 |
 |---|---|---|
+| v0.31.0 | 2026-12-14 | **관문 처리량(KF-54 ~ 56): 줄 하나에서 하나씩, 사전 시험마다 전체 시험을 돌리던 것을 푼다.** 사전 시험은 바뀐 모듈의 시험과 늘 도는 시험(계약·공용)만 돌리고 전체 시험은 병합 관문에 둔다(`flow.pretest`. 어느 모듈에도 들지 않는 변경은 전체 · `gate.py --check --dry-run`이 무엇을 돌릴지 보인다). 관문 잠금을 통합 브랜치별로 나눠 서로 다른 통합 브랜치의 병합이 함께 돌고, 사전 시험은 시험 자리 수(`slots.test`)까지 함께 돈다(`flow.gate.parallel` · 사전 시험 워크트리 `<브랜치>.c1` …). 장비 부하가 코어 수를 넘으면 동시 실행을 줄인다(`flow.gate.load`). 현황에 '관문 처리(최근 1시간)'(대기·실행 시간, 검토 투입 수), 정지 점검에 '배경 작업 대기'. 깨우는 메일은 건너뛰지 않고 묶는다. 시험 임시 폴더: 메모리에 둔 `/tmp`면 디스크로 옮기고, 워크트리가 없어진 것·오래 쉰 것을 바퀴가 치운다(`worktree_sweep.py --test-tmp`) · 정지 점검 '임시 폴더 여유 적음'. 한도 문구에 주간·일간 한도. 교훈 L-66 ~ L-67 |
 | v0.30.0 | 2026-12-14 | **긴 일을 바퀴 밖으로(KF-49 · 50 · 52): 매니저의 한 바퀴가 전체 시험에 20분씩 붙잡히던 것을 푼다.** 병합 관문·사전 시험은 배경 줄(`jobs.py`)에서 하나씩 돌고, `advance.py`는 기다리지 않고 투입·커밋·정지 점검으로 넘어간다. 끝나면 깨우는 메일이 오고 다음 바퀴가 결과를 받아 잇는다(`flow.gate_background`). 한 실행의 시간 상한(`flow.tick.max_minutes`) · 정지 점검 '바퀴 지연'·'배경 작업 지연'·'배경 결과 미수령'. 일시 용량 오류(`resource-exhausted`)는 한도와 갈라 같은 워커를 한 번 재개시키고(쿨다운 없음), 되풀이되면 넘긴다. 검토 회차 상한(`flow.max_rounds`: 기본 5 · 후속 작업 3): 닿으면 보완을 멈추고 조사 워커에게 물은 뒤 마스터에 '한계를 적고 병합 \| 보장 축소'를 묻는다(`advance.py --accept` · `--decide --narrow`). `rec.py rtm`은 표시가 그대로여도 한계를 적는다 · `task_status.py --add write_scope` · 메인 체크아웃의 git 구간 잠금. 교훈 L-63 ~ L-65 |
 | v0.29.0 | 2026-12-14 | **매니저의 역할 경계(KF-44 ~ 48): 읽기 상한을 돌아가던 직접 조사와 손 편집을 대신할 길로 바꾼다.** 매니저 명세 맨 위에 역할 경계(소스·시험 로그·보고서 전문을 읽지 않고, 회차별 기준 파일을 쓰지 않는다). 조사 워커: `advance.py --investigate <ID> '<질문>'`이 읽기 전용 워커를 띄우고 답 한 줄이 `[판단]`과 작업 카드로 온다(`ask.py`). 지킴이: PreToolUse 훅 `guard.py`가 매니저 세션에서만 경계를 넘는 호출에 대신 쓸 명령을 알린다(`harness.guard: warn\|block\|off`). 회귀 신호: 요약 도구 밖에서 읽은 글·손으로 쓴 명세·도구 입력·시작 훅을 세션마다 재서 정지 점검('매니저 직접 조사')과 교체 기록에 남긴다. 업그레이드 잠금: `upgrade --apply`가 도는 `advance`·`gate`·`launch`를 기다리고(`--wait`) 그동안 새로 시작하는 도구는 물러난다 · 파일은 바꿔 끼운다 · 시험 요약이 실패 0인데 종료 코드가 0이 아니면 다시 돌리고 또 그러면 `[판단]`(rc 6). 훅 주입: `harness.py`가 세션 시작 훅(ai-memory)의 끄기 표식을 쓰고 남은 양을 잰다(`keep.hooks`). 장부 쓰기: `rec.py decide`·`rec.py rtm`, 병합 관문의 추적표 갱신(`flow.rtm_on_merge`), `task_status.py --add/--rm`(검증 뒤에 쓴다). 교훈 L-58 ~ L-62 |
 | v0.28.0 | 2026-12-14 | **세션 문맥 비용 구조 개선(KF-41 ~ 43): 깔린 문맥·매번 읽히는 명세·읽는 글에 상한.** 가벼운 하네스: `harness.py`가 `kit.yaml harness.mode: lean`(기본)이면 메인 체크아웃의 `.claude/settings.local.json`(커밋되지 않는다)에 플러그인·사용자 스킬·동기화 스킬·사용자 MCP 서버·claude.ai 커넥터 끄기를 적는다(init·upgrade가 적용, `harness.keep`으로 남길 것 지정, `--measure`로 전후 실측. 실측 31.5k → 21.6k). 저장소와 워크트리에서 그 장비로 여는 모든 Claude 세션에 적용된다. 매니저 명세: 20.7천 자 → 4.4천 자(핵심만) + 절차 문서 셋(`manager-start`·`manager-ops`·`stall`)을 `howto.py '<찾는 말>'`로 항목 하나씩. 보고서 머리 칸(영문 YAML: 판정·지적·보장·남은 일)이 요약의 단일 원천이고 `evidence_lint.py`가 형식을 검사한다. 작업 카드(`state/cards/<ID>.yaml`)를 `advance.py`가 회차마다 덮어쓰고 `digest.py <ID>`는 카드만 보인다(`'<ID>#H1'`은 그 지적의 절, 기본 상한 1.5천 자). 에이전트끼리의 글은 짧은 영문(`project.agent_lang: en`, 판정 줄은 영문·한국어 둘 다 읽는다). `--tick`이 새 메일을 한 건에 한 줄로 붙이고(`mail.py <msg_id>`로 본문), `look.py`가 결정·추적표·TBD를 한 줄로 조회한다. 매니저 교체 기준이 기본선 기준(첫 호출 + `status.manager_context_grow_k` 130k)이 되고, 교체마다 기본 문맥·증가분 구성을 `state/manager_ctx.tsv`에 남겨 현황에 보인다. KF-41: `run_logged.sh`가 시험 임시 폴더를 워크트리마다 따로 주고(`PYTEST_DEBUG_TEMPROOT`), 병합 관문은 실패 0·임시 폴더 오류만이면 한 번 다시 돌린다. KF-42: `--tick` 워크트리 정리가 밀리면 수가 아니라 시간(20초)으로 자르고, 병합 관문이 merged 직후 그 작업의 워크트리를 치운다. 교훈 L-52 ~ L-57 |
