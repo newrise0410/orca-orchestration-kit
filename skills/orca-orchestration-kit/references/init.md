@@ -6,7 +6,7 @@
    - 대상 저장소 경로 (git 저장소여야 한다. 아니면 `git init`을 제안)
    - 프로젝트 이름, 짧은 slug(영소문자, 컨테이너·네트워크 접두)
    - 모듈 목록: `키:이름:약칭` (예: `api:API 서버:API,web:웹 UI:WEB`). 모듈 하나 = `int/<키>` 통합 브랜치 = L1 통합 세션 하나
-   - **원격 운영:** 브랜치를 `origin`에 올리는가(기본), 아니면 로컬 전용인가(`--git-remote ''`: 원격 push가 운영 재배포를 일으키는 저장소). 원격이면 승인이 필요한 보호 브랜치(`--protected main`)
+   - **원격 운영:** 브랜치를 `origin`에 올리는가(기본), 아니면 로컬 전용인가(`--git-remote ''`: 원격 push가 운영 재배포를 일으키는 저장소). 원격이면 승인이 필요한 보호 브랜치(`--protected main`)와 **관문 통과 뒤 그 브랜치 push를 미리 승인할지**(`--gate-push auto`: 관문 통과·시험 실패 0·배포 제한 0건이면 매니저가 올리고 보고만 한다 / 기본 `ask`: 마스터를 거쳐 사용자 승인. 사용자가 자리를 비우는 시간이 길면 `auto`가 아니면 그 시간만큼 push가 밀린다)
    - 검토 단계: `none`(기본) / `defense`(SRR→SFR→PDR→CDR) / `product`(REQ→SPEC→DESIGN→RELEASE). 이름만 바꾸려면 설치 후 kit.yaml
    - 실행 격리(`--run`): 동시 세션이 빌드·시험·시뮬을 돌리면 권장. 프로필(예: `ros2`). 원격 머신(`--remote user@host`)
    - **모델 자동 라우팅에 쓸 구독**(`--agents claude,codex,antigravity,grok`). 기본은 설치된 CLI 전부. 목표는 balanced(설치 후 `orchestration/models.yaml`)

@@ -265,7 +265,7 @@ def _run_requests(repo, cfg, rq, st, dry, log):
             for x in tids:
                 ct = cur_tasks[x]
                 if rmode == "new" and "--force" not in args and "--dry-run" not in args \
-                        and str(ct.get("status", "")).lower() == "running" and not ct.get("hold") and not kitlib.open_deps(ct, cur_tasks):
+                        and str(ct.get("status", "")).lower() == "running" and not ct.get("hold") and not kitlib.open_deps(ct, cur_tasks, cfg):
                     with kitlib.locked(repo):
                         store.set_status(repo, cfg, x, "ready")
                     readied.append(x)
@@ -740,13 +740,14 @@ def tick(repo, cfg, dry=False, log=print, replay=False):
             tid, tst = str(t["id"]), str(t.get("status", "todo")).lower()
             if tst == "merged" or t.get("hold"):
                 continue
-            if kitlib.is_gate(t, cfg) and tst in ("todo", "ready") and not kitlib.open_deps(t, tasks):
+            if kitlib.is_gate(t, cfg) and tst in ("todo", "ready") and not kitlib.open_deps(t, tasks, cfg):
                 if any(tid in kitlib.as_list(x.get("deps")) and str(x.get("status", "")).lower() != "merged" for x in tasks.values()):
                     gkey = f"gate_ready:{tid}"
                     if gkey not in seen:
                         seen.add(gkey)
                         new_items.append(f"게이트 {tid}({t.get('title', '')}) 선행 완료 → 관문 절차(procedures/merge-gate.md) 진행 또는 마스터 보고")
-            elif str(t.get("layer")) == "L1":
+            elif str(t.get("layer")) == "L1" and (kitlib.l1_standing(cfg) or tst not in ("todo", "ready") or not dc("auto_launch", True)):
+                # gate 방식에서 아직 안 띄운 L1은 아래 자동 투입이 낸다(모듈 게이트). 여기는 떠 있는 통합 세션에 게이트를 지시할 때다
                 deps = kitlib.as_list(t.get("deps"))
                 has_l2 = any(str((tasks.get(d) or {}).get("layer")) == "L2" for d in deps)
                 if has_l2 and all(str((tasks.get(d) or {}).get("status", "")).lower() == "merged" for d in deps):
@@ -757,7 +758,8 @@ def tick(repo, cfg, dry=False, log=print, replay=False):
     if dc("auto_launch", True) and wr and not st["active"]:
         cap = int(dc("max_running", 4) or 4)
         busy = sum(1 for t in live if str(t.get("status", "")).lower() in ("running", "review") and not t.get("hold"))
-        ready_batch = [str(t["id"]) for t in live if kitlib.is_ready(t, tasks, cfg)][:max(0, cap - busy)]
+        cands = live + ([] if kitlib.l1_standing(cfg) else [t for t in tasks.values() if str(t.get("layer")) == "L1" and not kitlib.is_gate(t, cfg)])
+        ready_batch = [str(t["id"]) for t in cands if kitlib.is_ready(t, tasks, cfg)][:max(0, cap - busy)]
         if dry:
             for tid in ready_batch:
                 log(f"[자동] {tid}: 투입(dry-run)")

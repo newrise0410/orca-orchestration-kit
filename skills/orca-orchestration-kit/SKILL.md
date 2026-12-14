@@ -55,10 +55,10 @@ AI 다중 세션 개발 워크플로를 저장소에 깔고 운영한다. 키트
 
 ## 매니저 교체
 매니저 세션의 문맥이 커지면(정지 점검 '매니저 문맥 큼') 새 세션으로 넘긴다. 작업 Run과 진행 중 워커는 그대로다. 절차 본문은 대상의 `MASTER.md` 2.3과 `MANAGER.md` 7장.
-1. 매니저에게 인계 메모(`orchestration/state/handoff/manager.md`)를 쓰고 '인계 준비 완료'를 보고하게 한다.
-2. `KIT bootstrap --target <경로> --step manager --handover` (다른 이름의 메모는 `--memo`, 앞 세션이 죽었으면 `--force`). 새 매니저가 뜬 뒤에 앞 터미널을 닫는다. 턴을 끝낸다.
-3. '매니저 기동(교체)' 질문이 오면 `KIT bootstrap --target <경로> --step abandon`. kit.yaml 커밋을 매니저에게 지시한다.
-- 문맥이 왜 컸는지는 `python3 <대상>/orchestration/tools/usage.py --growth`.
+1. 매니저가 `handoff.py --note … --commit --send`로 인계 메모(`orchestration/state/handoff/manager.md`)를 커밋하고 '인계 준비 완료'를 보낸다(안 보냈으면 지시한다).
+2. `KIT bootstrap --target <경로> --step swap` — 새 매니저 띄우기 → 앞 터미널 닫기 → 기동 보고 기다리기(`--wait`, 기본 240초) → dispatch 해제·답장을 한 번에 한다. kit.yaml 커밋은 새 매니저가 기동하면서 한다. (다른 이름의 메모는 `--memo`, 앞 세션이 죽었으면 `--force`.)
+3. rc 3(보고가 시간 안에 안 옴)이면 새 매니저 화면을 보고, 보고가 온 뒤 `KIT bootstrap --target <경로> --step abandon`.
+- '매니저 문맥 큼'은 매니저 세션을 잰 값이다(줄에 세션 ID). 어느 세션이 무엇으로 재지는지 `python3 <대상>/orchestration/tools/usage.py --roles`, 문맥이 왜 컸는지 `usage.py --growth`(마스터 세션은 `--role master`).
 
 ## 이어받기
 이전 마스터 세션이 끝났거나 다른 터미널에서 마스터를 이어 할 때:

@@ -435,18 +435,32 @@ def is_gate_target(t, cfg):
     return dst.startswith(ip) or (dst == main_b and str(t.get("layer")) == "L0")
 
 
-def open_deps(t, tasks):
-    """아직 merged가 아닌 선행 작업. L1 통합 작업은 상시 세션이라 L2 선행은 기다리지 않는다(먼저 띄워 두고 req마다 머지)."""
+def l1_standing(cfg):
+    """L1 통합 세션을 G-0 뒤에 미리 띄워 두는 운영인가(kit.yaml flow.l1_launch: standing). 기본은 gate —
+    req 병합은 병합 관문(gate.py)이 하고, L1 세션은 모듈의 req가 모두 merged일 때 모듈 게이트를 하러 뜬다.
+    미리 띄워 둔 통합 세션은 '머지 지시 대기'로 구독 슬롯을 차지한다(현장: 진행 10개 가운데 4개가 대기 중인 통합 세션)."""
+    return str(cfg_get(cfg or {}, "flow.l1_launch", "gate") or "gate").strip().lower() == "standing"
+
+
+NO_REQ_DEP = "모듈의 req(L2)가 deps에 없음"
+
+
+def open_deps(t, tasks, cfg=None):
+    """아직 merged가 아닌 선행 작업. flow.l1_launch: standing이면 L1 통합 작업은 L2 선행을 기다리지 않는다(먼저 띄워 두고 req마다 머지)."""
     out = []
+    standing = l1_standing(cfg)
     for d in as_list(t.get("deps")):
         dt = tasks.get(d)
         if dt is None:
             out.append(d)
             continue
-        if str(t.get("layer")) == "L1" and str(dt.get("layer")) == "L2":
+        if standing and str(t.get("layer")) == "L1" and str(dt.get("layer")) == "L2":
             continue
         if str(dt.get("status", "todo")).strip().lower() != "merged":
             out.append(d)
+    # gate 방식의 L1은 모듈 게이트다: 모듈의 req(L2)가 deps에 하나도 없으면 아직 할 일이 없다(G-0 직후에 빈 통합 세션이 뜨지 않게)
+    if not standing and str(t.get("layer")) == "L1" and not any(str((tasks.get(d) or {}).get("layer")) == "L2" for d in as_list(t.get("deps"))):
+        out.append(NO_REQ_DEP)
     return out
 
 
@@ -454,7 +468,7 @@ def is_ready(t, tasks, cfg):
     """투입 가능: status todo/ready, hold(보류 사유) 없음, 게이트 아님, 선행 작업 충족."""
     if str(t.get("status", "todo")).strip().lower() not in ("todo", "ready") or t.get("hold"):
         return False
-    return not is_gate(t, cfg) and not open_deps(t, tasks)
+    return not is_gate(t, cfg) and not open_deps(t, tasks, cfg)
 
 
 def task_module(t):

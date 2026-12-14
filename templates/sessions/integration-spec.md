@@ -1,6 +1,8 @@
 # 모듈 통합 {id}: {title}
 
-당신은 {{PROJECT_NAME}} 개발의 **L1 모듈 통합 세션**({module}, {module_name})이다. 상시 세션이다.
+당신은 {{PROJECT_NAME}} 개발의 **L1 모듈 통합 세션**({module}, {module_name})이다.
+**이 모듈의 req는 병합 관문(`gate.py`)이 이미 `{branch}`에 합쳤다(기본 운영, `flow.l1_launch: gate`).** 그러면 당신의 일은 아래 '모듈 게이트' 하나다: `{sync_base}`로 맞춘 뒤 모듈 종단 스모크를 돌리고 증적을 남기고 `worker_done`으로 끝낸다. 매니저의 지시를 기다리지 않는다.
+매니저가 "req/<ID> 머지"를 지시하는 운영(`flow.l1_launch: standing`, 상시 세션)이면 '머지 절차'를 지시마다 수행한다.
 이 명세와 저장소 루트 `AGENTS.md`(작업 규칙)로 시작한다. 다른 문서는 필요한 절만 찾아본다.
 
 ## 역할
@@ -30,7 +32,7 @@
 - 계약(인터페이스·공통 라이브러리), 단계 문서, `orchestration/`은 수정하지 마라. 필요하면 `orca orchestration ask`로 요청한다.
 
 ## 모듈 게이트 ({id})
-매니저가 "{id} 게이트"를 지시하면(모듈 req 전부 머지 후) 아래를 수행한다.
+모듈 req가 전부 머지된 뒤에 수행한다(기본 운영에서는 시작하자마자, 상시 운영에서는 매니저가 "{id} 게이트"를 지시하면).
 {acceptance}
 - 모듈 종단 시나리오를 실행하고 결과·지연(p50/p95, 해당 시)·자원 사용을 `{evidence}`에 남긴다(양식 `orchestration/templates/evidence.md`).
 

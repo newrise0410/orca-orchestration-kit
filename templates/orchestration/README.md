@@ -12,7 +12,7 @@ Orca 오케스트레이션(Run · Task DAG · Worker)으로 개발한다.
 마스터 세션 ─────────── 사용자와 소통 · 결정 · 지시 (저장소에 쓰지 않음)      orchestration/sessions/MASTER.md
   │  run:<마스터 Run> ◄── 보고·질문      send ─► run:<작업 Run>
 작업관리 매니저 (L0) ── Orca Run 운영, 머지, 문서·현황 갱신, 종료 정리          orchestration/sessions/MANAGER.md
-  ├─ L1 모듈 통합 세션 ×모듈 수 (상시, int/<모듈>)                            orchestration/templates/integration-spec.md
+  ├─ L1 모듈 통합 세션 ×모듈 수 (모듈 게이트 때, int/<모듈>)                            orchestration/templates/integration-spec.md
   └─ L2 요구사항 세션 ×N (req/<ID>)                                           orchestration/templates/worker-spec.md
 ```
 
@@ -54,7 +54,7 @@ F-03 골격·빌드          int/<모듈> 생성                            점�
 
 - **계약 먼저(W0).** 인터페이스·공통 규약·모듈 골격(진입점까지 미리 등록)을 W1 전에 고정해야 요구사항 세션들이 같은 파일을 고치지 않는다.
 - **G-0 앞당김.** 인프라를 기다릴 필요가 없는 작업은 먼저 투입한다. 인프라 의존 부분은 '모의로 먼저, 실제로 다시'를 명세에 적는다(`env` 블록의 `.pending.md`).
-- **W2는 점진 통합이다.** 통합 워커를 `--keep-open`으로 띄워 두고 req가 끝날 때마다 머지를 지시한다. DAG의 I-작업은 "모듈 전체 통합 완료" 게이트 역할이다.
+- **W2는 점진 통합이다.** req가 검토를 통과할 때마다 병합 관문(`gate.py`)이 `int/<모듈>`에 합치고 build·전체 시험을 돌린다. DAG의 I-작업은 "모듈 전체 통합 완료" 게이트 역할이라 모듈의 req가 모두 merged일 때 뜬다(`flow.l1_launch: gate`). 통합 세션을 미리 띄워 두고 req마다 머지를 지시하는 예전 방식은 `flow.l1_launch: standing`.
 - 빠진 인프라는 진행하면서 매니저가 찾아 DAG에 추가한다.
 
 작업 목록과 의존성의 정본은 [`tasks.yaml`](tasks.yaml)이다. 고친 뒤에는 `python3 orchestration/tools/validate_dag.py`를 통과시킨다.

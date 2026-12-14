@@ -5,8 +5,12 @@
   python3 orchestration/tools/advance.py --dry-run    # 할 일만 보인다(아무것도 바꾸지 않는다)
   python3 orchestration/tools/advance.py --message <메일 ID>
   python3 orchestration/tools/advance.py --since <epoch 초>   # 이 시각 전의 메일은 지난 일로 본다(drive.py가 시작점을 넘긴다)
+  python3 orchestration/tools/advance.py --tick       # 매니저의 한 바퀴: 전이 → 투입 가능한 작업 투입 → 상태 커밋 → 정지 점검을 한 번의 호출로
 
 매니저는 worker_done이 오면 먼저 이것을 돌리고 '[판단]' 줄만 처리한다(전이마다 상태 확인·명령을 손으로 부르지 않는다).
+`--tick`은 메일마다 따로 부르던 것(advance → status --stall → launch → git commit)을 하나로 묶는다. 매니저의 비용은
+호출 수 × 그때의 문맥이라, 깨어날 때마다 부르는 명령 수가 곧 매니저의 수명이다(현장: 병렬 10개에서 매니저가 15분마다 교체됐다).
+투입 수는 kit.yaml flow.tick.max_running(없으면 drive.max_running), 커밋은 flow.tick.commit(기본 true)·경로 지정(tasks·specs·state만).
 
 전이 (kit.yaml flow.*, 없으면 기본값):
   구현 '결과: 통과'           → tasks.yaml review → 검토 투입(launch --review, 2회차부터 --suffix rN)      [flow.auto_review]
@@ -38,7 +42,8 @@ import task_status  # noqa: E402
 T = Path(__file__).resolve().parent
 RES_RX = re.compile(r"결과\s*[:：]\s*(통과|부분|실패)")
 VER_RX = re.compile(r"판정\s*[:：]\s*(통과|차단)")
-CAT_RX = re.compile(r"계열\s*[:：]\s*([^\n·;|]+)")
+# 계열 이름 안의 가운뎃점은 이름의 일부다('버전·시각 형식 검사'). 칸 구분은 앞뒤에 빈칸이 있는 ' · '뿐이다(전에는 '버전'으로 잘렸다)
+CAT_RX = re.compile(r"계열\s*[:：]\s*((?:(?!\s+·\s)[^\n;|])+)")
 H_RX = re.compile(r"(?<![A-Za-z])H\s*[:：]?\s*(\d+)")
 M_RX = re.compile(r"(?<![A-Za-z])M\s*[:：]?\s*(\d+)")
 
@@ -81,9 +86,10 @@ def read_state(repo):
     return dict(st) if isinstance(st, dict) else {}
 
 
-def next_suffix(rows, tid, mode, repo, kind):
-    """같은 작업의 그 모드 투입 수 + 1 → rN (명세 파일이 이미 있으면 그다음)."""
-    n = sum(1 for r in rows if r["kit_id"] == tid and r["mode"] == mode)
+def next_suffix(rows, tid, mode, repo, kind, dead=()):
+    """같은 작업의 그 모드 투입 수 + 1 → rN (명세 파일이 이미 있으면 그다음).
+    dead: 일을 하지 못하고 끝난 투입(stopped·cancelled·abandoned) — 회차로 세지 않는다(세웠다 다시 낸 투입 때문에 2회차가 '3회차'로 나온 사례)."""
+    n = sum(1 for r in rows if r["kit_id"] == tid and r["mode"] == mode and r["did"] not in dead)
     k = n + 1
     while (repo / "orchestration/specs" / (f"{tid}.review-r{k}.md" if kind == "review" else f"{tid}.retry-r{k}.md")).exists():
         k += 1
@@ -222,9 +228,76 @@ def pretest_tried(modes):
     return max(0, sum(1 for m in modes[last_rv + 1:] if m == "retry") - (1 if last_rv >= 0 else 0))
 
 
+TICK_PATHS = ("orchestration/tasks.yaml", "orchestration/tasks.archive.yaml", "orchestration/specs", "orchestration/state")
+TICK_SKIP = ("orchestration/state/drive.json", "orchestration/state/drive", "orchestration/state/handoff")
+
+
+def tick_launch(repo, cfg, dry):
+    """투입 가능한 작업(선행 충족·hold 없음, 게이트·L1 제외)을 상한까지 낸다 → 출력 줄들."""
+    cap = kitlib.cfg_get(cfg, "flow.tick.max_running", None)
+    cap = int(cap if cap not in (None, "") else (kitlib.cfg_get(cfg, "drive.max_running", 4) or 4))
+    _, tasks = kitlib.all_tasks(repo, cfg)
+    live = [t for t in tasks.values() if not kitlib.is_gate(t, cfg) and str(t.get("layer")) != "L1"]
+    busy = sum(1 for t in live if str(t.get("status", "")).lower() in ("running", "review") and not t.get("hold"))
+    # 모듈 통합(L1)은 gate 방식(기본)일 때만 스스로 낸다: 모듈의 req가 모두 merged가 된 뒤의 모듈 게이트다
+    cands = live + ([] if kitlib.l1_standing(cfg) else [t for t in tasks.values() if str(t.get("layer")) == "L1" and not kitlib.is_gate(t, cfg)])
+    ready = [str(t["id"]) for t in cands if kitlib.is_ready(t, tasks, cfg)]
+    batch = ready[:max(0, cap - busy)]
+    out = []
+    if ready and not batch:
+        out.append(f"[참고] 투입 가능 {len(ready)}건({', '.join(ready[:6])}{' …' if len(ready) > 6 else ''})은 동시 상한 {cap}(진행 {busy})에 걸려 기다린다 — flow.tick.max_running")
+    if not batch:
+        return out
+    if dry:
+        return out + [f"[자동] {tid}: 투입(dry-run)" for tid in batch]
+    rc, o = run_tool([str(T / "launch.sh"), *batch], False)
+    after = kitlib.all_tasks(repo, cfg)[1]
+    for tid in batch:
+        if str((after.get(tid) or {}).get("status", "")).lower() == "running":
+            out.append(f"[자동] {tid}: 투입")
+            kitlib.log_event(repo, "advance:launch", tid)
+        else:
+            sec = re.search(rf"(?ms)^\[{re.escape(tid)}\]\n(.*?)(?=^\[[^\]\n]+\]\n|\Z)", o or "")
+            why = " ".join((sec.group(1) if sec else (o or "?")).split())[:300]
+            out.append(f"[판단] {tid}: 투입 실패(launch.sh rc {rc}) → 원인을 보고 다시 투입하거나 hold: {why}")
+    if len(ready) > len(batch):
+        out.append(f"[참고] 남은 투입 가능 {len(ready) - len(batch)}건은 동시 상한 {cap}에 걸려 다음 바퀴에 낸다")
+    return out
+
+
+def tick_commit(repo, heads, dry):
+    """상태 변경(tasks·specs·state)을 경로를 지정해 [L0]로 커밋한다. 도구·템플릿·세션 문서는 담지 않는다(키트 적용 중인 변경과 섞이지 않게)."""
+    def g(*args):
+        return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True)
+    paths = [x for x in TICK_PATHS if (repo / x).exists()]
+    if not paths or g("status", "--porcelain", "--", *paths).stdout.strip() == "":
+        return []
+    if dry:
+        return ["[자동] 상태 커밋(dry-run)"]
+    g("add", "--", *paths)
+    g("reset", "-q", "--", *TICK_SKIP)
+    if g("diff", "--cached", "--quiet", "--", *paths).returncode == 0:
+        return []
+    head = "; ".join(heads[:3]) or "상태 갱신"
+    trailer = os.environ.get("KIT_TRAILER", "").strip()
+    p = g("commit", "-q", "-m", f"[L0] advance: {head}"[:200] + (f"\n\n{trailer}" if trailer else ""), "--", *paths, *[f":(exclude){x}" for x in TICK_SKIP])
+    if p.returncode != 0:
+        return [f"[판단] 상태 커밋 실패 → 직접 본다: {' '.join((p.stderr or p.stdout).split())[:200]}"]
+    return ["[자동] 상태 커밋 " + g("rev-parse", "--short", "HEAD").stdout.strip()]
+
+
+def tick_stall(repo, cfg):
+    """정지 점검 줄('정상'이면 빈 목록)."""
+    import status
+    ns = argparse.Namespace(no_orca=False, no_read=False, limit=10, stale_min=60, warnings=False)
+    s_ = status.collect(repo, cfg, ns)
+    return [ln for ln in status.stall_lines(s_, 60) if ln != "정상"]
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description="worker_done → 정해진 다음 단계(판단이 필요한 것만 남긴다)")
     ap.add_argument("--dry-run", dest="dry_run", action="store_true")
+    ap.add_argument("--tick", action="store_true", help="매니저의 한 바퀴: 전이 뒤에 투입 가능한 작업 투입·상태 커밋·정지 점검까지 한 번에")
     ap.add_argument("--message", help="이 메일 하나만")
     ap.add_argument("--since", type=float, default=0, help="이 시각(epoch 초) 전에 온 메일은 건너뛴다(처리했다고 적지 않는다)")
     ap.add_argument("--repo"), ap.add_argument("--config")
@@ -242,13 +315,32 @@ def main(argv=None):
     lim = str(int(flow("inbox_limit", 500) or 500))
     lock_ctx = kitlib.locked(repo, "advance", dry=a.dry_run)
     lock_ctx.__enter__()
+    heads = []
     try:
-        return _run_advance(repo, cfg, wr, flow, max_age, lim, a)
+        rc = _run_advance(repo, cfg, wr, flow, max_age, lim, a, heads)
+        if rc != 0 or not a.tick:
+            return rc
+        extra = []
+        if flow("tick.launch", True):
+            extra += tick_launch(repo, cfg, a.dry_run)
+        heads += [ln.split("] ", 1)[1][:70] for ln in extra if ln.startswith("[자동]")]
+        if flow("tick.commit", True):
+            extra += tick_commit(repo, heads, a.dry_run)
     finally:
         lock_ctx.__exit__(None, None, None)
+    for ln in extra:
+        print(ln)
+    try:
+        stall = tick_stall(repo, cfg)
+    except Exception as e:  # noqa: BLE001 — 점검이 깨져도 전이 결과는 이미 나왔다
+        stall = [f"정지 점검을 돌리지 못했다({str(e)[:120]}) → python3 orchestration/tools/status.py --stall"]
+    print("정지 점검: " + ("정상" if not stall else f"{len(stall)}줄"))
+    for ln in stall:
+        print(f"- {ln}")
+    return 0
 
 
-def _run_advance(repo, cfg, wr, flow, max_age, lim, a):
+def _run_advance(repo, cfg, wr, flow, max_age, lim, a, heads=None):
     mb = orca(["orchestration", "inbox", "--terminal", f"run:{wr}", "--limit", lim, "--full"])
     if not mb.get("ok"):
         print(f"메일함 조회 실패: {(mb.get('error') or {}).get('message')}", file=sys.stderr)
@@ -272,11 +364,13 @@ def _run_advance(repo, cfg, wr, flow, max_age, lim, a):
         judges = set((store.kv_get(repo, "drive", {}) or {}).get("judges") or [])
     except (OSError, ValueError, AttributeError):
         judges = set()
-    ws = {}
+    ws, dead = {}, set()
     try:
         import status
         for w in status.all_workers(wr)[0]:
             ws[w.get("dispatchId")] = kitlib.workspace_path(w.get("workspace"))
+            if str(w.get("state")) in ("stopped", "cancelled", "abandoned"):
+                dead.add(w.get("dispatchId"))
     except Exception:  # noqa: BLE001
         pass
     msgs = [m for m in (mb.get("result") or {}).get("messages") or [] if m.get("type") == "worker_done"]
@@ -373,7 +467,7 @@ def _run_advance(repo, cfg, wr, flow, max_age, lim, a):
         if held:
             note("판단", tid, f"구현 통과 보고인데 {kind} → 보류 중(hold: {held})이라 보완을 내지 않았다. 보류를 풀 때 원인을 보고 보완한다: {first}", message=mid, did=did)
             return True
-        sfx = next_suffix(rows, tid, "retry", repo, "retry")
+        sfx = next_suffix(rows, tid, "retry", repo, "retry", dead)
         nf = routing.state_dir(repo) / "advance" / f"{tid}.pretest-{sfx}.md"
         nf.parent.mkdir(parents=True, exist_ok=True)
         body = "\n".join(o.splitlines()[-80:])
@@ -451,9 +545,10 @@ def _run_advance(repo, cfg, wr, flow, max_age, lim, a):
                     args += ["--category", ",".join(cats)]
                 rc, o = run_tool(args, a.dry_run)
                 import status
-                flag = None
-                if not a.dry_run:
-                    flag = next((f for f in status.scope_flags(repo, cfg, kitlib.all_tasks(repo, cfg)[1]) if f[0] == tid), None)
+                # dry-run은 판정을 적지 않는다 → 이 판정을 적었다고 치고 본다(전에는 dry-run이 '같은 계열 2회'를 보지 못해 보완 투입으로 보였다)
+                pend = [{"ts": time.strftime("%Y-%m-%d %H:%M:%S"), "kit_id": tid, "score": 0.3, "note": "", "category": ",".join(cats), "did": did}] \
+                    if a.dry_run else []
+                flag = next((f for f in status.scope_flags(repo, cfg, kitlib.all_tasks(repo, cfg)[1], extra=pend) if f[0] == tid), None)
                 if flag and flag[1] == "범위 결정 필요":
                     reason = f"범위 결정 필요: 계열 {flag[3]} {flag[2]}회 연속(advance)"
                     if not a.dry_run:
@@ -475,7 +570,7 @@ def _run_advance(repo, cfg, wr, flow, max_age, lim, a):
                         note("판단", tid, f"검토 차단인데 보고서({rid})를 찾지 못했다 → 지적을 정리해 launch --retry", message=mid, did=did)
                     else:
                         nf = routing.state_dir(repo) / "advance" / f"{rid}.report.md"
-                        sfx = next_suffix(rows, tid, "retry", repo, "retry")
+                        sfx = next_suffix(rows, tid, "retry", repo, "retry", dead)
                         if str(flow("retry_report", "findings")).lower() != "full":
                             ev_ = p["report"] or str(kitlib.cfg_get(cfg, "paths.evidence", "docs/06_evidence/{id}/report.md")).replace("{id}", rid)
                             txt = trim_report(txt, f"git show req/{rid}:{ev_}")
@@ -512,8 +607,8 @@ def _run_advance(repo, cfg, wr, flow, max_age, lim, a):
             elif held_reason(tid):   # 사전 시험이 도는 동안 걸린 보류
                 note("판단", tid, f"구현 통과·사전 시험 뒤 보류가 걸렸다(hold: {held_reason(tid)}) → 검토를 내지 않았다. 보류를 풀고 tools/launch.sh --review {tid}", message=mid, did=did)
             else:
-                prior = sum(1 for x in rows if x["kit_id"] == tid and x["mode"] == "review")
-                args = [str(T / "launch.sh"), "--review"] + (["--suffix", next_suffix(rows, tid, "review", repo, "review")] if prior else []) + [tid]
+                prior = sum(1 for x in rows if x["kit_id"] == tid and x["mode"] == "review" and x["did"] not in dead)
+                args = [str(T / "launch.sh"), "--review"] + (["--suffix", next_suffix(rows, tid, "review", repo, "review", dead)] if prior else []) + [tid]
                 rc, o = run_tool(args, a.dry_run)
                 # status는 투입이 된 뒤에 바꾼다. launch가 실패로 끝나도 dispatch.tsv에 줄이 생겼으면 검토 워커는 떴다.
                 # 실패면 status는 그대로(running) — 메일은 처리한 것으로 두고 다시 자동 투입하지 않는다(launch: 다시 실행 전에 failedStage 확인).
@@ -567,6 +662,8 @@ def _run_advance(repo, cfg, wr, flow, max_age, lim, a):
         st["processed"] = sorted(done)[-1000:]
         st["last_run"] = now
         store.kv_set(repo, "advance", st, indent=1)
+    if heads is not None:
+        heads += [ln.split("] ", 1)[1][:70] for ln in out if ln.startswith("[자동]")]
     if not out:
         print("새 worker_done 없음")
         return 0

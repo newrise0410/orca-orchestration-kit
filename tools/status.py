@@ -389,7 +389,7 @@ def collect(repo, cfg, a):
            "tasks": len(active_ids), "archived": res["stats"].get("archived", 0), "status": st},
            "ready": [i for i in active_ids if kitlib.is_ready(tasks[i], tasks, cfg)],
            "gates_ready": [i for i in active_ids if kitlib.is_gate(tasks[i], cfg)
-                           and str(tasks[i].get("status", "todo")).lower() in ("todo", "ready") and not kitlib.open_deps(tasks[i], tasks)],
+                           and str(tasks[i].get("status", "todo")).lower() in ("todo", "ready") and not kitlib.open_deps(tasks[i], tasks, cfg)],
            "held": [(i, str(tasks[i]["hold"])) for i in active_ids if tasks[i].get("hold")
                     and str(tasks[i].get("status", "todo")).lower() != "merged"],
            "running": [i for i in active_ids if str(tasks[i].get("status", "")).lower() == "running"],
@@ -407,7 +407,8 @@ def collect(repo, cfg, a):
         except json.JSONDecodeError:
             pass
     try:
-        out["scope_flags"] = scope_flags(repo, cfg, tasks)
+        out["scope_resolved"] = []
+        out["scope_flags"] = scope_flags(repo, cfg, tasks, resolved=out["scope_resolved"])
     except Exception:  # noqa: BLE001 — 현황은 기록이 깨져도 나와야 한다
         out["scope_flags"] = []
     out["flock_missing"] = flock_missing()
@@ -471,6 +472,13 @@ def collect(repo, cfg, a):
             w["model_id"] = r.get("model", "")
             w["started"] = started_ts(r.get("ts"))
             if r.get("agent"):
+                t_ = tasks.get(r.get("kit_id")) or {}
+                waiting_l1 = str(t_.get("layer")) == "L1" and any(
+                    str((tasks.get(d) or {}).get("layer")) == "L2" and str((tasks.get(d) or {}).get("status", "")).lower() != "merged"
+                    for d in kitlib.as_list(t_.get("deps")))
+                if waiting_l1:   # 머지 지시를 기다리는 통합 세션: 구독 동시 상한에 세지 않는다(routing.running_by_agent와 같은 규칙)
+                    w["standby"] = True
+                    continue
                 by[r["agent"]] = by.get(r["agent"], 0) + 1
         out["quota_stalls"] = quota_stalls(repo, catalog, pol, o["workers"])
         try:
@@ -506,13 +514,17 @@ def collect(repo, cfg, a):
                 u = None
             if u:
                 w["context"] = {"last": u["last"], "calls": u["calls"], "total": u["total"], "over": u["last"] > ctx_warn}
-        # 저장소 루트에서 도는 상시 세션(매니저)의 지금 문맥: 오래 살수록 불어나고, 호출마다 그만큼 다시 읽는다
+        # 매니저 세션의 지금 문맥: 오래 살수록 불어나고, 호출마다 그만큼 다시 읽는다.
+        # 마스터도 저장소 루트에서 돈다 → '루트의 가장 최근 세션'이 아니라 매니저 명세(dispatch ID)로 시작한 세션을 잰다.
+        # 매니저로 가려지는 세션이 없으면 재지 않는다(틀린 세션을 재서 알리느니 알리지 않는다)
         try:
             import usage
-            ru = usage.latest(str(repo), since=time.time() - 3600)   # 한 시간 안에 움직인 세션 파일만 읽는다(끝난 옛 세션은 읽지도 알리지도 않는다)
+            ms = usage.root_session(repo, cfg, "manager", since=time.time() - 3600)   # 한 시간 안에 움직인 세션만(끝난 옛 세션은 알리지 않는다)
+            ru = usage.summarize(ms["kind"], ms["file"]) if ms else None
             mwarn = float(kitlib.cfg_get(cfg, "status.manager_context_warn_k", 200) or 200) * 1000
             if ru:
-                out["root_context"] = {"last": ru["last"], "calls": ru["calls"], "total": ru["total"], "over": ru["last"] > mwarn, "warn": mwarn}
+                out["root_context"] = {"last": ru["last"], "calls": ru["calls"], "total": ru["total"], "over": ru["last"] > mwarn, "warn": mwarn,
+                                       "session": Path(ms["file"]).stem[:8], "exact": bool(ms["current"]), "base": ru.get("base", 0)}
         except Exception:  # noqa: BLE001
             pass
         try:
@@ -820,12 +832,22 @@ def approval_id(o, did):
     return None, ""
 
 
-def scope_flags(repo, cfg, tasks, n=None):
-    """같은 작업의 검토 차단(major·fail)이 이어질 때 → [(작업 ID, 종류, 연속 수, 계열)]. 끝없는 약속을 고치기로 돌지 않게."""
+def split_cats(text):
+    """'배열 직렬화, 정답 격리 검사' → {'배열 직렬화', '정답 격리 검사'}. 쉼표·빗금으로만 나눈다(가운뎃점은 이름의 일부일 수 있다)."""
+    return {x.strip() for x in re.split(r"[,/]", str(text or "")) if x.strip() and x.strip() not in ("-", "없음")}
+
+
+def scope_flags(repo, cfg, tasks, n=None, extra=None, resolved=None):
+    """같은 작업의 검토 차단(major·fail)이 이어질 때 → [(작업 ID, 종류, 연속 수, 계열)]. 끝없는 약속을 고치기로 돌지 않게.
+    extra: 아직 적지 않은 판정 행(advance --dry-run이 '이 판정을 적으면 어떻게 되나'를 본다).
+    resolved: 넘기면 '결정이 반영돼 내린 것'을 여기에 담는다 → [(작업 ID, 계열, 마지막 차단 뒤의 투입 dispatch)].
+    마지막 차단 뒤에 그 작업의 보완·재투입이 나갔으면 결정이 난 것이다(보류 중에는 보완이 막히므로, 나갔다는 것은 누가 보류를 풀었다는 뜻) —
+    그 보완의 다음 검토가 다시 막기 전까지 알리지 않는다. 결정 뒤에도 같은 줄이 남아 정지 점검 세 줄 가운데 두 줄이 오탐이던 사례."""
     n = int(n or kitlib.cfg_get(cfg, "review.scope_escalate_after", 2) or 2)
     by = {}
-    for f in routing.read_feedback(repo):
+    for f in list(routing.read_feedback(repo)) + list(extra or []):
         by.setdefault(f["kit_id"], []).append(f)
+    rows = routing.read_dispatch(repo, set(tasks))
     out = []
     for tid, fs in by.items():
         t = tasks.get(tid) or {}
@@ -839,14 +861,33 @@ def scope_flags(repo, cfg, tasks, n=None):
             tail.append(f)
         # 워커 실패·거절로 advance가 남긴 계열 없는 fail은 검토 판정이 아니다 — 같은 계열 연속 차단 판정에서 건너뛴다
         blocks = [f for f in tail if not (f["score"] <= 0.0 and not f["category"] and "실패/거절" in f["note"])]
-        csets = [{x.strip() for x in f["category"].split(",") if x.strip()} for f in blocks[:n]]
+        csets = [split_cats(f["category"]) for f in blocks[:n]]
         common = set.intersection(*csets) if len(blocks) >= n and all(csets) else set()
-        if common:
-            out.append((tid, "범위 결정 필요", len(blocks), sorted(common)[0]))
-        elif len(blocks) >= n + 1:
-            all_c = sorted({x.strip() for f in blocks for x in f["category"].split(",") if x.strip()})
-            out.append((tid, "검토 반복", len(blocks), ", ".join(all_c) or ""))
+        kind = "범위 결정 필요" if common else ("검토 반복" if len(blocks) >= n + 1 else "")
+        if not kind:
+            continue
+        cat = sorted(common)[0] if common else ", ".join(sorted({x for f in blocks for x in split_cats(f["category"])}))
+        after = _acted_after(rows, tid, blocks[0])
+        if after:
+            if resolved is not None:
+                resolved.append((tid, cat, after))
+            continue
+        out.append((tid, kind, len(blocks), cat))
     return out
+
+
+def _acted_after(rows, tid, block):
+    """마지막 차단 판정(block) 뒤에 나간 그 작업의 구현 쪽 투입(보완·재투입·이어받기)의 dispatch ID, 없으면 ''.
+    판정을 낸 검토 투입(did)을 알면 dispatch.tsv 줄 순서로, 모르면 시각으로 견준다."""
+    mine = [r for r in rows if r.get("kit_id") == tid]
+    did = str(block.get("did") or "")
+    if did and any(r["did"] == did for r in mine):
+        i = next(k for k, r in enumerate(mine) if r["did"] == did)
+        later = mine[i + 1:]
+    else:
+        later = [r for r in mine if str(r.get("ts") or "") > str(block.get("ts") or "")]
+    hit = [r for r in later if r.get("mode") in ("retry", "new", "handoff")]
+    return hit[-1]["did"] if hit else ""
 
 
 def started_ts(ts):
@@ -893,13 +934,36 @@ def scope_lines(s):
     return out
 
 
+def cooldown_note(name, cd, caps):
+    """'grok 1439분(슬롯 2 · 이유)' — 쿨다운은 이유를 같이 적는다: 한도인지, 꺼진 에이전트·신뢰 폴더 때문인지에 따라 푸는 법이 다르다."""
+    why = " ".join(str(cd.get("reason") or "").split())[:60]
+    n = (caps or {}).get(name)
+    inside = " · ".join(x for x in ([f"슬롯 {n}"] if n else []) + ([why] if why else ["이유 기록 없음"]))
+    return f"{name} {max(0, int((cd.get('until', 0) - time.time()) // 60))}분({inside})"
+
+
+def cooldown_lines(s):
+    """투입 가능한 작업이 기다리는데 구독이 쿨다운으로 빠져 있으면 한 줄(동시 상한이 그만큼 줄어 있다)."""
+    md = s.get("models") or {}
+    cds = md.get("cooldowns") or {}
+    if not cds or not s.get("ready"):
+        return []
+    lost = sum(int((md.get("caps") or {}).get(k) or 0) for k in cds)
+    return ["구독 쿨다운 " + ", ".join(cooldown_note(k, v, md.get("caps")) for k, v in cds.items())
+            + (f": 동시 상한이 {lost} 줄어 있다" if lost else "") + f" · 투입 가능 {len(s['ready'])}건 대기 → 이유가 풀렸으면 "
+            "python3 orchestration/tools/models.py cooldown --clear <구독>. 한도 탓이면 models.py quota"
+            "(구독은 계정 단위라 이 장비의 다른 프로젝트가 쓴 것도 같이 준다)"]
+
+
 def root_context_lines(s):
     rc_ = s.get("root_context") or {}
     if not rc_.get("over"):
         return []
-    return [f"매니저 문맥 큼(저장소 루트의 상시 세션): 지금 {rc_['last'] // 1000}k · 호출 {rc_['calls']} (기준 {int(rc_['warn'] // 1000)}k) → "
-            "호출마다 이만큼 다시 읽는다. 인계 메모를 orchestration/state/handoff/manager.md에 쓰고(MANAGER.md 7장) "
-            "마스터에 교체를 요청한다(kit.py bootstrap --step manager --handover — 작업 Run은 그대로 인수한다)"]
+    sid = rc_.get("session") or "?"
+    how = "" if rc_.get("exact", True) else " · dispatch ID로는 못 찾아 매니저 명세로 시작한 가장 최근 세션을 쟀다"
+    return [f"매니저 문맥 큼(세션 {sid}{how}): 지금 {rc_['last'] // 1000}k · 호출 {rc_['calls']} (기준 {int(rc_['warn'] // 1000)}k) → "
+            "호출마다 이만큼 다시 읽는다. python3 orchestration/tools/handoff.py 로 인계 메모 초안을 만들어 채우고(MANAGER.md 7장) "
+            "마스터에 교체를 요청한다(마스터: kit.py bootstrap --step swap — 띄우기·기동 확인·해제를 한 번에)"]
 
 
 def stall_lines(s, stale_min):
@@ -980,6 +1044,7 @@ def stall_lines(s, stale_min):
                          "호출마다 이만큼 다시 읽는다. 끝난 묶음까지 커밋하고 부분 완료로 넘기게 하거나 다음 작업은 더 작게 자른다")
     lines += hygiene_lines(s, {w["kit_id"] for w in o["workers"]} if not o.get("error") else None)
     lines += root_context_lines(s)
+    lines += cooldown_lines(s)
     lines += slot_lines(s)
     sw = s.get("sweep") or {}
     if sw.get("safe"):
@@ -1033,6 +1098,8 @@ def print_report(s, a):
     print(f"## 투입 가능: {', '.join(s['ready']) or '없음'}" + (f" · 게이트: {', '.join(s['gates_ready'])}" if s["gates_ready"] else ""))
     for i, why in s["held"]:
         print(f"- 보류 {i}: {why}")
+    for tid, cat, did in s.get("scope_resolved") or []:   # 정지 점검에서는 내렸다(결정이 반영돼 보완이 나갔다) — 무슨 일인지는 여기 남긴다
+        print(f"- 결정 반영됨 {tid}: '{cat}' 차단 뒤 보완 투입({did}) → 그 보완의 검토가 다시 막기 전까지 '범위 결정 필요'를 내린다")
     o = s.get("orca")
     if o is not None:
         for label, m in o["mail"].items():
@@ -1066,7 +1133,7 @@ def print_report(s, a):
         elif md.get("enabled") or md.get("running") or md.get("cooldowns"):
             parts = [f"{ag} {md['running'].get(ag, 0)}/{cap}" for ag, cap in md["caps"].items()]
             parts += [f"{ag} {n}" for ag, n in md["running"].items() if ag not in md["caps"]]
-            cd = [f"{k} {int((v['until'] - time.time()) // 60)}분" for k, v in md["cooldowns"].items()]
+            cd = [cooldown_note(k, v, md["caps"]) for k, v in md["cooldowns"].items()]
             print("## 모델: 진행 " + (" · ".join(parts) or "0") + (f" · 쿨다운 {', '.join(cd)}" if cd else "")
                   + ("" if md.get("enabled") else " (자동 라우팅 꺼짐)"))
     for name, g in sorted((s.get("slots") or {}).items()):
