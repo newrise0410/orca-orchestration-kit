@@ -205,7 +205,7 @@ def decide(repo, cfg, tasks, catalog, pol, q, quota, live):
             others = sorted({f"{k.split('-')[0]}: {v[:60]}" for k, v in dec.get("excluded", {}).items() if not v.startswith("검토 독립성")})
             why = f"검토 독립성: 구현한 구독({', '.join(sorted(impl))}) 밖에 넘겨받을 후보가 없다" + (f" (나머지: {'; '.join(others)[:240]})" if others else "")
         else:
-            why = "다른 구독도 한도" if dec.get("quota_blocked") else "다른 후보 없음"
+            why = "다른 구독도 한도" if dec.get("quota_blocked") else ("다른 구독이 모두 동시 상한(자리가 나면 다시)" if dec.get("cap_blocked") else "다른 후보 없음")
         return "대기", f"{win} · {why}", dec, review
     return "전환", f"{win} → {routing.describe(dec)}", dec, review
 

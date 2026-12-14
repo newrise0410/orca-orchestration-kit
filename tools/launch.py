@@ -243,7 +243,7 @@ def main(argv=None):
         routing.discover(repo, catalog0, refresh=True)
     # ── 끝난 워커 워크트리 정리 (kit.yaml cleanup.auto_sweep, 기본 true): 한 시간에 한 번, 잃을 것이 없는 것만
     if not a.dry_run and not os.environ.get("KIT_NO_SWEEP") and worktree_sweep.sweep_due(repo, cfg):
-        r_, e_ = worktree_sweep.sweep(repo, cfg, apply=True)
+        r_, e_ = worktree_sweep.sweep(repo, cfg, apply=True, budget_s=30)   # 투입을 오래 붙잡지 않는다. 남은 것은 advance.py --tick이 잇는다
         if r_ and r_[1]:
             ok_ = [i["name"] for i, k, _ in r_[1] if k]
             print(f"워크트리 정리: {len(ok_)}개 ({', '.join(ok_[:6])}{' …' if len(ok_) > 6 else ''}) — 끄려면 kit.yaml cleanup.auto_sweep: false")
@@ -427,7 +427,13 @@ def main(argv=None):
                     if dec["alts"]:
                         print("    다음 후보: " + ", ".join(f"{k}({s})" for k, s in dec["alts"]))
             elif dec.get("quota_blocked"):
-                print(f"  보류: {routing.describe(dec)} — 쓸 수 있는 구독의 한도가 모두 찼다. 초기화 뒤 다시 띄운다 (--agent로 강제)", file=sys.stderr)
+                print(f"  보류[자리 대기] {tid}: {routing.describe(dec)} — 쓸 수 있는 구독의 한도가 모두 찼다. 초기화 뒤 다시 띄운다 (--agent로 강제)", file=sys.stderr)
+                rc = 1
+                continue
+            elif dec.get("cap_blocked"):
+                # 모두 동시 상한: 넘겨 내지 않고 기다린다(advance.py가 대기 목록에 두고 다음 바퀴에 다시 낸다)
+                print(f"  보류[자리 대기] {tid}: {routing.describe(dec)} — 쓸 수 있는 구독이 모두 동시 상한이다. 자리가 나면 다시 낸다 "
+                      f"(넘겨 내려면 models.yaml routing.overcommit, 이번만이면 --agent)", file=sys.stderr)
                 rc = 1
                 continue
             else:

@@ -134,9 +134,14 @@ def merged_any(repo, head, refs):
     return bool(how), how
 
 
-def classify(repo, cfg, tasks, workers, wts, idle_min=60, now=None):
-    """워크트리마다 (판정, 이유, 정보). workers: Orca 워커 기록 전부(끝난 것 포함, status.all_workers)."""
+def classify(repo, cfg, tasks, workers, wts, idle_min=60, now=None, merged_idle_min=None):
+    """워크트리마다 (판정, 이유, 정보). workers: Orca 워커 기록 전부(끝난 것 포함, status.all_workers).
+    merged_idle_min: 작업이 merged인 워크트리에 쓰는 쉼 기준(기본 cleanup.merged_idle_min, 10분). 끝난 작업은 이어 쓸 일이 없어 한 시간을
+    기다릴 이유가 없다 — 기다리는 동안 보완·검토 회차마다 하나씩 쌓인다(현장: 30분에 48개)."""
     now = now or time.time()
+    if merged_idle_min is None:
+        mi = kitlib.cfg_get(cfg, "cleanup.merged_idle_min", 10)
+        merged_idle_min = min(idle_min, float(10 if mi in (None, "") else mi))
     main_b = kitlib.cfg_get(cfg, "project.main_branch", "") or ""
     if not main_b or not ref(repo, cfg, main_b):   # 설정이 없거나 그 브랜치가 없으면 메인 워크트리의 현재 브랜치(예: master)
         main_b = git(repo, "symbolic-ref", "--short", "HEAD")[1] or main_b or "main"
@@ -199,8 +204,9 @@ def classify(repo, cfg, tasks, workers, wts, idle_min=60, now=None):
                         f"커밋하지 않은 변경 {len(dirty.splitlines())}개", info))
             continue
         last = float(wt.get("lastActivityAt") or 0) / 1000
-        if last and now - last < idle_min * 60:
-            out.append((KEEP, f"최근 활동 {int((now - last) // 60)}분 전(기준 {idle_min}분)", info))
+        idle = merged_idle_min if info["kit_id"] and str(tasks[info["kit_id"]].get("status", "")).lower() == "merged" else idle_min
+        if last and now - last < idle * 60:
+            out.append((KEEP, f"최근 활동 {int((now - last) // 60)}분 전(기준 {idle:g}분)", info))
             continue
         head = git(path, "rev-parse", "HEAD")[1]
         tid = info["kit_id"]
@@ -277,12 +283,19 @@ def release_terminals(repo, cfg, tasks=None, workers=None, only=None, dry=False)
         if err:
             return []
     by_did = {r["did"]: r for r in routing.read_dispatch(repo, set(tasks))}
+    # 메일로 생긴 후속 디스패치(제목이 작업 ID가 아니다)는 dispatch.tsv에 없다 → 같은 워크트리의 워커가 맡은 작업으로 본다(현장: 터미널 하나가 남았다)
+    by_ws = {}
+    for w in workers:
+        tid_ = (by_did.get(w.get("dispatchId")) or {}).get("kit_id")
+        p_ = kitlib.workspace_path(w.get("workspace")).rstrip("/")
+        if tid_ and p_:
+            by_ws[p_] = tid_
     out = []
     for w in workers:
         if str(w.get("state")) not in kitlib.SETTLED_WORKER_STATES or not w.get("terminal") \
                 or str(w.get("terminalState")) in ("released", "closed", "None", ""):
             continue
-        tid = (by_did.get(w.get("dispatchId")) or {}).get("kit_id")
+        tid = (by_did.get(w.get("dispatchId")) or {}).get("kit_id") or by_ws.get(kitlib.workspace_path(w.get("workspace")).rstrip("/"))
         if not tid or (only and tid != only) or str((tasks.get(tid) or {}).get("status", "")).lower() != "merged":
             continue
         if not dry:
@@ -293,7 +306,9 @@ def release_terminals(repo, cfg, tasks=None, workers=None, only=None, dry=False)
     return out
 
 
-def sweep(repo, cfg, apply=False, orphans=False, idle_min=60, quiet=False):
+def sweep(repo, cfg, apply=False, orphans=False, idle_min=60, quiet=False, limit=0, budget_s=0):
+    """limit: 한 번에 지울 최대 수(0 = 전부), budget_s: 지우는 데 쓸 최대 초(0 = 제한 없음). 넘는 것은 남겨 두고 다음 호출이 잇는다
+    (워크트리 하나를 지우는 데 터미널 해제 + Orca 호출로 2~3초가 든다 — 48개가 한 번에 몰려 도구 호출 제한 120초를 넘긴 사례)."""
     _, tasks = kitlib.all_tasks(repo, cfg)
     wts, err = orca_worktrees(repo, cfg)
     if err:
@@ -314,26 +329,33 @@ def sweep(repo, cfg, apply=False, orphans=False, idle_min=60, quiet=False):
             git(repo, "fetch", "-q", rem)
         logp = routing.state_dir(repo) / "sweep.log"
         logp.parent.mkdir(parents=True, exist_ok=True)
+        t0 = time.time()
         with open(logp, "a", encoding="utf-8") as log:
             for verdict, why, info in res:
                 if verdict == SAFE or (orphans and info.get("orphan_ok")):
+                    if (limit and len(done) >= limit) or (budget_s and time.time() - t0 >= budget_s):
+                        break
                     ok, e = remove(repo, cfg, info, log)
                     done.append((info, ok, e))
+    n_safe = sum(1 for v, _, _ in res if v == SAFE)
+    left = max(0, n_safe - sum(1 for i_, ok, _ in done if ok)) if apply else n_safe
     st = routing.state_dir(repo) / "sweep.json"
     try:
-        st.write_text(json.dumps({"ts": time.time(), "safe": sum(1 for v, _, _ in res if v == SAFE),
+        st.write_text(json.dumps({"ts": time.time(), "safe": n_safe, "left": left,
                                   "check": sum(1 for v, _, _ in res if v == CHECK)}), encoding="utf-8")
     except OSError:
         pass
     return (res, done), None
 
 
-def sweep_due(repo, cfg, minutes=60):
+def sweep_due(repo, cfg, minutes=60, backlog=False):
+    """backlog=True면 지난 정리가 상한 때문에 남긴 것(left)이 있을 때도 True — 간격을 기다리지 않고 이어서 지운다."""
     if not kitlib.cfg_get(cfg, "cleanup.auto_sweep", True):
         return False
     try:
-        return time.time() - float(json.loads((routing.state_dir(repo) / "sweep.json").read_text(encoding="utf-8")).get("ts", 0)) >= minutes * 60
-    except (OSError, ValueError):
+        d = json.loads((routing.state_dir(repo) / "sweep.json").read_text(encoding="utf-8"))
+        return time.time() - float(d.get("ts", 0)) >= minutes * 60 or (backlog and int(d.get("left") or 0) > 0)
+    except (OSError, ValueError, TypeError):
         return True
 
 
@@ -342,6 +364,9 @@ def main(argv=None):
     ap.add_argument("--apply", action="store_true")
     ap.add_argument("--orphans", action="store_true", help="어느 작업 것인지 모르는 워크트리도(HEAD가 메인에 다 들어 있을 때만)")
     ap.add_argument("--idle-min", dest="idle_min", type=int, default=60)
+    ap.add_argument("--limit", type=int, default=0, help="--apply: 한 번에 지울 최대 수(0 = 전부)")
+    ap.add_argument("--budget", type=int, default=90, help="--apply: 지우는 데 쓸 최대 초(기본 90, 0 = 제한 없음). 남은 것은 다시 돌리면 잇는다")
+    ap.add_argument("--brief", action="store_true", help="'남겨 둠' 목록은 수만 보인다(줄 수를 줄인다)")
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--merged", nargs=2, metavar=("HEAD", "REF"),
                     help="HEAD가 REF에 들어 있는지만 본다: 'ancestor'(그대로 병합) 또는 'content'(내용만 옮김)를 찍고 0, 아니면 1 (cleanup_worker.sh가 쓴다)")
@@ -353,7 +378,7 @@ def main(argv=None):
         print(how)
         return 0 if ok else 1
     cfg = kitlib.load_config(repo, a.config)
-    r, err = sweep(repo, cfg, a.apply, a.orphans, a.idle_min)
+    r, err = sweep(repo, cfg, a.apply, a.orphans, a.idle_min, limit=a.limit, budget_s=a.budget)
     if err:
         print(err, file=sys.stderr)
         return 1
@@ -367,6 +392,8 @@ def main(argv=None):
         if not g:
             continue
         print(f"# {label} {len(g)}")
+        if a.brief and label == KEEP:
+            continue
         for why, i in g:
             print(f"- {i['name']}" + (f" [{i['kit_id']}{'·' + i['mode'] if i.get('mode') else ''}]" if i.get("kit_id") else "") + f": {why}")
     if not res:
@@ -374,7 +401,9 @@ def main(argv=None):
     if a.apply:
         ok = [i for i, k, _ in done if k]
         bad = [(i, e) for i, k, e in done if not k]
-        print(f"\n정리함 {len(ok)}" + (f" · 실패 {len(bad)}" if bad else ""))
+        left = sum(1 for v, _, _ in res if v == SAFE) - len(ok) - len(bad)
+        print(f"\n정리함 {len(ok)}" + (f" · 실패 {len(bad)}" if bad else "")
+              + (f" · 남은 {left}개(한 번에 지우는 상한·시간 예산 {a.budget}초) → 다시 돌리면 잇는다" if left > 0 else ""))
         for i, e in bad:
             print(f"  실패 {i['name']}: {e}")
     elif any(v == SAFE for v, _, _ in res):

@@ -114,6 +114,23 @@ def test_slots(ans):
                "시험 하나가 쓰는 메모리를 재 보고 조정한다. 줄이 길면 status.py가 '슬롯 줄'로 알린다")
 
 
+def machine_check():
+    """설치·적용 때 한 번 보는 장비 자원 → 안내 줄들. 병렬 에이전트 세션이 나눠 쓰는 사용자 단위 한도만 본다(올리는 것은 사용자가 한다)."""
+    sys.path.insert(0, str(KIT_ROOT / "tools"))
+    import kitlib
+    out = []
+    iu = kitlib.inotify_usage()
+    if iu:
+        used, mx = iu
+        ln = kitlib.inotify_note(used, mx, 50)
+        if not ln and mx < 512:
+            ln = (f"inotify 인스턴스 한도 {mx}(지금 {used}): 병렬 에이전트 세션이 스무 개 안팎이면 128이 찬다(세션·사이드카가 나눠 쓴다) → "
+                  "여러 워커를 돌릴 장비면 미리 올린다: sudo sysctl fs.inotify.max_user_instances=512 (재부팅 뒤에도: /etc/sysctl.d/에 같은 줄)")
+        if ln:
+            out.append(ln)
+    return out
+
+
 def build_vars(ans, today):
     mods = ans["modules"]
     stages = review_preset(ans.get("review_preset"))
@@ -450,6 +467,8 @@ def cmd_init(a):
         (target / INSTALLED).write_text(json.dumps(inst, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     for w in warn:
         print(f"  경고: 채우지 못한 자리표시자 {w}")
+    for ln in machine_check():
+        print(f"  장비 점검: {ln}")
     print("\n다음 단계")
     print(f"  1) tasks.yaml W0 초안 검토: python3 {target}/orchestration/tools/validate_dag.py --repo {target}")
     print(f"  2) 커밋: git -C {target} add -A && git -C {target} commit -m '[L0] orchestration kit v{v['KIT_VERSION']} init'")
