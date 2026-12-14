@@ -11,7 +11,7 @@ AI 에이전트 다중 세션으로 소프트웨어를 개발하는 **오케스�
 - 단일 HTML 대시보드(오프라인, 작업 보드), 실행 격리 모듈(선택), 검토 단계 모듈(선택), 10작업 대칭 A/B 실증 스위트(`benchmarks/ab_prove/`)
 - 배포: Claude Code 플러그인 마켓플레이스(자동 업데이트) 또는 심볼릭 링크
 
-버전: **v0.29.0** (2026-12-14) · 라이선스: [Apache-2.0](LICENSE) · 회귀 시험: `tests/smoke.sh` (637건 · macOS에서는 Linux /proc 전용 4건이 빠진다) · 이식성 점검: `tests/compat.py`
+버전: **v0.30.0** (2026-12-14) · 라이선스: [Apache-2.0](LICENSE) · 회귀 시험: `tests/smoke.sh` (659건 · macOS에서는 Linux /proc 전용 4건이 빠진다) · 이식성 점검: `tests/compat.py`
 
 ---
 
@@ -151,6 +151,8 @@ python3 orchestration/tools/harness.py [--apply|--measure]   # 세션에 깔리�
 python3 orchestration/tools/advance.py --investigate R-API-001 '<질문>'   # 조사 워커에게 사실 하나를 묻는다(매니저는 코드를 읽지 않는다)
 python3 orchestration/tools/rec.py decide '<결정 한 줄>' --task R-API-001   # 의사결정기록에 행 추가 · rec.py rtm <REQ> --mark pass|partial
 python3 orchestration/tools/task_status.py R-API-001 --add deps F-03    # 작업의 선행·보장을 검증한 뒤에 고친다
+python3 orchestration/tools/jobs.py                          # 배경 줄(병합 관문·사전 시험): 도는 것·기다리는 것·받지 않은 결과
+python3 orchestration/tools/advance.py --accept R-API-001b --limits '<한계>'   # 회차 상한에 걸린 작업을 한계를 적고 병합(마스터의 답대로)
 python3 orchestration/tools/archive_tasks.py                 # merged 작업을 tasks.archive.yaml로 분리
 orchestration/tools/sync_main.sh [--all] [--push]            # int/common → main (체크아웃을 바꾸지 않음, 원격은 --push일 때만)
 orchestration/tools/cleanup_worker.sh r-api-001 req/R-API-001 int/api  # 머지 직후 정리(3조건: 보고 완료·내용이 상위에 있음·변경 없음)
@@ -257,7 +259,7 @@ tools/
   status.py archive_tasks.py advance.py gate.py drive.py
   routing.py models.py bench.py model_catalog.yaml bench_scores.yaml quota_switch.py quota_watch.py stall_watch.py
   metrics.py usage.py digest.py hosts.py worktree_sweep.py cleanup_worker.sh sync_main.sh slot.sh run_logged.sh
-  harness.py report.py mail.py look.py howto.py guard.py ask.py rec.py
+  harness.py report.py mail.py look.py howto.py guard.py ask.py rec.py jobs.py
   evidence_lint.py install_hooks.sh hooks/pre-push
   dashboard/      build.py serve.sh snapshot.sh dashboard.example.yaml README.md systemd/
   run/            run.sh run.conf.example cleanup_hook.sh metrics.sh README.md profiles/ros2/
@@ -274,6 +276,7 @@ docs/                            VERIFY.md  DESIGN-NOTES.md  LESSONS.md  UPGRADE
 
 | 버전 | 일자 | 내용 |
 |---|---|---|
+| v0.30.0 | 2026-12-14 | **긴 일을 바퀴 밖으로(KF-49 · 50 · 52): 매니저의 한 바퀴가 전체 시험에 20분씩 붙잡히던 것을 푼다.** 병합 관문·사전 시험은 배경 줄(`jobs.py`)에서 하나씩 돌고, `advance.py`는 기다리지 않고 투입·커밋·정지 점검으로 넘어간다. 끝나면 깨우는 메일이 오고 다음 바퀴가 결과를 받아 잇는다(`flow.gate_background`). 한 실행의 시간 상한(`flow.tick.max_minutes`) · 정지 점검 '바퀴 지연'·'배경 작업 지연'·'배경 결과 미수령'. 일시 용량 오류(`resource-exhausted`)는 한도와 갈라 같은 워커를 한 번 재개시키고(쿨다운 없음), 되풀이되면 넘긴다. 검토 회차 상한(`flow.max_rounds`: 기본 5 · 후속 작업 3): 닿으면 보완을 멈추고 조사 워커에게 물은 뒤 마스터에 '한계를 적고 병합 \| 보장 축소'를 묻는다(`advance.py --accept` · `--decide --narrow`). `rec.py rtm`은 표시가 그대로여도 한계를 적는다 · `task_status.py --add write_scope` · 메인 체크아웃의 git 구간 잠금. 교훈 L-63 ~ L-65 |
 | v0.29.0 | 2026-12-14 | **매니저의 역할 경계(KF-44 ~ 48): 읽기 상한을 돌아가던 직접 조사와 손 편집을 대신할 길로 바꾼다.** 매니저 명세 맨 위에 역할 경계(소스·시험 로그·보고서 전문을 읽지 않고, 회차별 기준 파일을 쓰지 않는다). 조사 워커: `advance.py --investigate <ID> '<질문>'`이 읽기 전용 워커를 띄우고 답 한 줄이 `[판단]`과 작업 카드로 온다(`ask.py`). 지킴이: PreToolUse 훅 `guard.py`가 매니저 세션에서만 경계를 넘는 호출에 대신 쓸 명령을 알린다(`harness.guard: warn\|block\|off`). 회귀 신호: 요약 도구 밖에서 읽은 글·손으로 쓴 명세·도구 입력·시작 훅을 세션마다 재서 정지 점검('매니저 직접 조사')과 교체 기록에 남긴다. 업그레이드 잠금: `upgrade --apply`가 도는 `advance`·`gate`·`launch`를 기다리고(`--wait`) 그동안 새로 시작하는 도구는 물러난다 · 파일은 바꿔 끼운다 · 시험 요약이 실패 0인데 종료 코드가 0이 아니면 다시 돌리고 또 그러면 `[판단]`(rc 6). 훅 주입: `harness.py`가 세션 시작 훅(ai-memory)의 끄기 표식을 쓰고 남은 양을 잰다(`keep.hooks`). 장부 쓰기: `rec.py decide`·`rec.py rtm`, 병합 관문의 추적표 갱신(`flow.rtm_on_merge`), `task_status.py --add/--rm`(검증 뒤에 쓴다). 교훈 L-58 ~ L-62 |
 | v0.28.0 | 2026-12-14 | **세션 문맥 비용 구조 개선(KF-41 ~ 43): 깔린 문맥·매번 읽히는 명세·읽는 글에 상한.** 가벼운 하네스: `harness.py`가 `kit.yaml harness.mode: lean`(기본)이면 메인 체크아웃의 `.claude/settings.local.json`(커밋되지 않는다)에 플러그인·사용자 스킬·동기화 스킬·사용자 MCP 서버·claude.ai 커넥터 끄기를 적는다(init·upgrade가 적용, `harness.keep`으로 남길 것 지정, `--measure`로 전후 실측. 실측 31.5k → 21.6k). 저장소와 워크트리에서 그 장비로 여는 모든 Claude 세션에 적용된다. 매니저 명세: 20.7천 자 → 4.4천 자(핵심만) + 절차 문서 셋(`manager-start`·`manager-ops`·`stall`)을 `howto.py '<찾는 말>'`로 항목 하나씩. 보고서 머리 칸(영문 YAML: 판정·지적·보장·남은 일)이 요약의 단일 원천이고 `evidence_lint.py`가 형식을 검사한다. 작업 카드(`state/cards/<ID>.yaml`)를 `advance.py`가 회차마다 덮어쓰고 `digest.py <ID>`는 카드만 보인다(`'<ID>#H1'`은 그 지적의 절, 기본 상한 1.5천 자). 에이전트끼리의 글은 짧은 영문(`project.agent_lang: en`, 판정 줄은 영문·한국어 둘 다 읽는다). `--tick`이 새 메일을 한 건에 한 줄로 붙이고(`mail.py <msg_id>`로 본문), `look.py`가 결정·추적표·TBD를 한 줄로 조회한다. 매니저 교체 기준이 기본선 기준(첫 호출 + `status.manager_context_grow_k` 130k)이 되고, 교체마다 기본 문맥·증가분 구성을 `state/manager_ctx.tsv`에 남겨 현황에 보인다. KF-41: `run_logged.sh`가 시험 임시 폴더를 워크트리마다 따로 주고(`PYTEST_DEBUG_TEMPROOT`), 병합 관문은 실패 0·임시 폴더 오류만이면 한 번 다시 돌린다. KF-42: `--tick` 워크트리 정리가 밀리면 수가 아니라 시간(20초)으로 자르고, 병합 관문이 merged 직후 그 작업의 워크트리를 치운다. 교훈 L-52 ~ L-57 |
 | v0.27.0 | 2026-12-14 | **검토 회차·범위 결정 위임·워크트리 정리·상한 초과·장비 자원: 4차 실사용 프로젝트 피드백 셋째 묶음(KF-36 ~ 40).** 검토 회차(요구 9개 가운데 7개가 3 ~ 4회): 검토 명세에 전수 대조(차단 H를 찾아도 보장 항목을 끝까지, 계열 수 제한 없음, 이웃 경로) · 보완 명세에 '지적 줄만 고치지 않는다 — 같은 꼴의 이웃 경로'(보고서 '이웃 경로' 절) · 구현 명세에 '구현 전에 반례 목록'(보고서 '반례 점검' 절) · 2회차의 '앞 회차 누락' 표시 · 현황에 '검토 회차' 줄(끝난 작업 평균·분포·한 번에 통과 수, `status.py --json`의 `review_rounds`). 범위 결정을 둘로: 조이는 결정(기본 거부·허용 목록, 인터페이스·요구 문구·보장 그대로)은 매니저가 `advance.py --decide <ID> --note …`로 내리고 마스터에 status만(보류 해제·결정문을 붙인 보완 투입까지 한 번에), 줄이는 결정은 마스터 질문(`review.scope_decide`). 워크트리: `advance.py --tick`이 한 바퀴에 `cleanup.tick_sweep`(4)개씩 치운다 · merged 작업의 워크트리는 10분만 쉬어도 정리(`cleanup.merged_idle_min`) · `worktree_sweep.py --limit·--budget(기본 90초)·--brief` · 같은 워크트리의 후속 디스패치 터미널도 해제. 라우팅: 쓸 구독이 모두 동시 상한이면 **넘겨 내지 않고 기다린다**(`routing.overcommit: 0`, 전에는 상한 무시) — `advance.py`가 미뤄진 검토·보완을 대기 목록에 두고 다음 실행에 다시 낸다(현황 '자리 대기', 고아·전이 누락으로 올리지 않는다) · 넘겨 돌면 현황에 '(초과 투입)'. 장비 자원: inotify 인스턴스 사용률(`kitlib.inotify_usage`)을 설치 때 장비 점검과 정지 점검에(`status.inotify_warn_pct`, 80%) — 올리는 명령을 보이고 사용자에게 올리게 한다. v0.26.0의 `--step swap`·매니저 문맥 측정은 현장에서 확인됨(VERIFY 59절). 교훈 L-47 ~ L-51, 시험 557건 |

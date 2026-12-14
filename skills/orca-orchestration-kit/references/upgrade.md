@@ -16,7 +16,7 @@
 3. **diff를 사용자에게 요약해 보여 주고 확인을 받는다.** 확인 없이 `--apply`하지 않는다. 덮어쓰기(`--overwrite-conflicts`)는 사용자가 원할 때만.
 4. **적용 직전에 매니저에게 알린다.** 적용 중에 매니저가 `orchestration/`을 통째로 담아 기록 커밋을 하면 키트 변경이 그 커밋에 섞인다(현장에서 일어났다).
    `orca orchestration send --to run:<작업 Run> --type status --subject '키트 적용 시작' --body 'v<버전> upgrade --apply 시작. 끝 알림까지 기록 커밋은 경로를 지정해 담고 orchestration/tools·templates·sessions는 담지 말 것'`
-5. 확인되면 `--apply`. 도는 `advance`·`gate`·`launch`가 있으면 끝나기를 기다린다(`--wait <초>`, 기본 300. 넘으면 무엇이 도는지 알리고 적용하지 않는다 — 다시 돌린다). 기다리는 동안 매니저의 `--tick`은 `[참고] 키트 업그레이드가 돌고 있다`로 끝난다(v0.29부터. 그 전 판에서 올릴 때는 도구가 아직 잠그지 않으므로 매니저의 한 바퀴가 끝난 뒤에 적용한다). `.kit-new`가 생기면 매니저에게 합치기를 지시한다. 끝나면 '키트 적용 끝' 알림과 함께, 출력 끝의 `git add -- <키트가 바꾼 경로>` 명령을 그대로 넘긴다(그 경로만 담아 커밋한다).
+5. 확인되면 `--apply`. 도는 `advance`·`gate`·`launch`가 있으면 끝나기를 기다린다(`--wait <초>`, 기본 300. 넘으면 무엇이 도는지 알리고 적용하지 않는다 — 다시 돌린다). 기다리는 동안 매니저의 `--tick`은 `[참고] 키트 업그레이드가 돌고 있다`로 끝난다(v0.29부터. 그 전 판에서 올릴 때는 도구가 아직 잠그지 않으므로 매니저의 한 바퀴가 끝난 뒤에 적용한다). `.kit-new`가 생기면 매니저에게 합치기를 지시한다. 끝나면 '키트 적용 끝' 알림과 함께, 출력 끝의 `git add -- <키트가 바꾼 경로>` 명령을 그대로 넘긴다(그 경로만 담아 커밋한다). v0.30부터는 배경에서 도는 병합 관문·사전 시험(`python3 orchestration/tools/jobs.py`)도 기다린다 — 전체 시험이 길면 줄이 빈 때 적용하거나 `--wait`를 늘린다.
    - 프로젝트가 키트 파일에 넣었던 규칙은 이번에 덧붙임 파일로 옮기면 다음부터 충돌하지 않는다: 명세 템플릿 → `orchestration/templates/<이름>.local.md`, 매니저 → `orchestration/sessions/MANAGER.local.md`(구조 문서 `orchestration/README.md` 9장).
    - v0.5.2 이전 설치본: `.gitignore`의 `dashboard/`가 대시보드 도구 폴더까지 무시했다. 적용 뒤 매니저에게 `git add orchestration/tools/dashboard`를 같은 커밋에 넣게 한다.
    - v0.4의 모델 자동 라우팅: `orchestration/models.yaml`(seed)은 새 파일이라 만들어진다. 만들어지면 그때부터 `launch.sh`가 agent/model 없는 작업을 자동 라우팅한다. 원치 않으면 `routing.enabled: false`. 적용 뒤 `models.py discover`로 구독을 확인한다.

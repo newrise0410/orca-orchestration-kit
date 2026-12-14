@@ -26,21 +26,23 @@
 | 보고서 보기(통째로 읽지 않는다) | `python3 orchestration/tools/digest.py <ID>` — 결과·충족이 아닌 대조 줄·남은 이슈만. 절 하나는 `--section '<이름>'`, 마스터에게 넘길 절은 `--forward --section '<이름>' --type question`(읽지 않고 보낸다) |
 | 설정 보기 | `python3 orchestration/tools/kitcfg.py --brief [절 …]` (한 값: `kitcfg.py <점 경로>`) |
 | 내 문맥을 키운 것 | `python3 orchestration/tools/usage.py --growth` (명령별 도구 결과 크기. 큰 줄을 위 도구로 바꾼다) |
-| **깨어나면 먼저(메일이 무엇이든)** | `python3 orchestration/tools/advance.py --tick` — 한 번의 호출로 전이(구현 통과 → 검토 투입, 검토 차단 → 실적·보완 투입, 같은 계열 2회 → hold, 검토 통과 → 병합 관문) → 투입 가능한 작업 투입 → 상태 커밋 → 정지 점검까지 한다. `[판단]` 줄과 정지 점검 줄만 처리한다. 전이만: `advance.py`, 미리 보기: `--dry-run` |
+| **깨어나면 먼저(메일이 무엇이든)** | `python3 orchestration/tools/advance.py --tick` — 한 번의 호출로 전이(구현 통과 → 검토 투입, 검토 차단 → 실적·보완 투입, 같은 계열 2회 → hold, 검토 통과 → 병합 관문) → 투입 가능한 작업 투입 → 상태 커밋 → 정지 점검까지 한다. `[판단]` 줄과 정지 점검 줄만 처리한다. 전이만: `advance.py`, 미리 보기: `--dry-run`. 병합 관문·사전 시험은 배경 줄에 맡기고 기다리지 않는다(`flow.gate_background`): 끝나면 `배경 작업 끝` 메일이 오고 그때의 `--tick`이 결과를 받아 잇는다 |
 | 범위 결정(조이는 쪽)을 내렸을 때 | `python3 orchestration/tools/advance.py --decide <ID> --note '<결정 한 줄>'` (보류 해제 · 보완 투입 · 마스터에 status. 아래 운영 규칙 '범위 결정은 둘로 가른다') |
 | 인계 메모(교체) | `python3 orchestration/tools/handoff.py --note '<도구가 모르는 것>' … --commit --send` (아래 '매니저 교체') |
 | 키트 불편·결함 기록 | `python3 orchestration/tools/kitfeedback.py add --title … --seen … [--cost …] [--idea …]` (번호는 도구가 매긴다. 손으로 번호를 붙이지 않는다) |
 | 긴 명령(시간 제한·한 번의 호출) | `orchestration/tools/run_logged.sh <초> <로그> -- <명령>` (병합 확인의 빌드·전체 시험·스모크도) |
 | 작업별 토큰(호출 수 × 문맥) | `python3 orchestration/tools/usage.py --since 6h` (지표 문서의 작업별 행) |
 | 상주 매니저 없이 돌리기(정해진 전이·투입은 스크립트, `[판단]`·질문만 짧은 새 판단 세션에) | Orca 터미널의 일반 셸에서 `orchestration/tools/drive.py` (kit.yaml `drive:`·`flow.auto_gate`). 이때 이 문서의 메일함 운영 절은 스크립트가 대신한다 |
-| 병합 관문(req → 통합 브랜치: 병합·build·전체 시험·기록·반영·merged를 한 번에. 실패면 통합 브랜치 그대로) | `python3 orchestration/tools/gate.py [--dry-run] <ID>` (`flow.auto_gate: true`면 advance가 자동으로) |
+| 병합 관문(req → 통합 브랜치: 병합·build·전체 시험·기록·반영·merged를 한 번에. 실패면 통합 브랜치 그대로) | `python3 orchestration/tools/gate.py [--dry-run] <ID>` (`flow.auto_gate: true`면 advance가 자동으로, 배경 줄에서) |
+| 배경 작업 줄 보기(도는 관문·사전 시험, 기다리는 것, 아직 받지 않은 결과) | `python3 orchestration/tools/jobs.py` — 결과는 `advance.py`가 받는다. 대기 중인 것을 빼려면 `jobs.py --drop <ID>` |
+| 회차 상한에 걸린 작업 닫기(마스터의 답대로) | 한계를 적고 병합: `python3 orchestration/tools/advance.py --accept <ID> --limits '<남기는 한계>'`(보류 해제 → 카드·의사결정기록에 한계 → 병합 관문 → 추적표 ◐). 보장 축소: `task_status.py <ID> --rm/--add guarantees …` 뒤 `advance.py --decide <ID> --narrow --note '<결정>'`(한 회차 더). 상한: `kit.yaml flow.max_rounds`(기본 5, 후속 작업 3) · 작업의 `max_rounds` |
 | 효과 지표(처리 시간·겹침·재작업·복구·자동 전이) | `python3 orchestration/tools/metrics.py --since 7d [--tokens]` (이정표마다 지표 문서에) |
 | 전체 시험 동시 수 제한 | `orchestration/tools/slot.sh test -- <시험 명령>` (줄은 status.py의 '슬롯 대기'·'슬롯 줄', 수는 kit.yaml `slots.test`) |
 | 작업의 지금 상태(카드: 회차·열린 지적·결정·다음 행동) | `python3 orchestration/tools/digest.py <ID>` — 지적 하나는 `'<ID>#H2'`, 보고서 머리 칸은 `<검토 ID> --head`. 상한 1.5천 자(`--full`은 절·앵커를 정했을 때만) |
 | 메일 한 건의 본문 | `python3 orchestration/tools/mail.py <msg_id>` (새 메일 요약은 `--tick`이 끝에 붙여 준다. `orca orchestration check`·`inbox --full`을 부르지 않는다) |
 | 결정·추적표·TBD·작업의 한 줄 | `python3 orchestration/tools/look.py <ID\|D-nn\|낱말>` (문서를 grep으로 훑지 않는다) |
 | 코드·시험 로그에 있는 사실 하나(조사 워커) | `python3 orchestration/tools/advance.py --investigate <ID> '<질문>' [--files a.py,b.py] [--minutes 10]` — 읽기 전용 워커가 그 작업의 브랜치에서 답을 찾아 `[판단] <ID>: 조사 답(qN): …`으로 돌려준다(카드의 `answer`). 근거 줄은 `orchestration/state/advance/<ID>.ask-qN.md`. 낸 질문과 답: `python3 orchestration/tools/ask.py --list [<ID>]`. 한 작업에 답을 기다리는 질문은 둘까지 |
-| 기록 문서에 한 줄 쓰기(문서를 열지 않는다) | 결정: `python3 orchestration/tools/rec.py decide '<결정 한 줄>' --task <ID> [--area 요구] [--by 사용자\|마스터\|매니저] [--why '<근거>'] [--supersede D-nn]` → D-nn을 매겨 행을 더하고 개정이력에 한 줄. 추적표: `rec.py rtm <REQ> --mark pass\|partial\|fail\|none [--stage <열>] [--limit '<한계>']`. 둘 다 `--dry-run`·`--commit`. 병합 관문은 그 작업의 `reqs` 행을 스스로 맞춘다(`kit.yaml flow.rtm_on_merge`) |
+| 기록 문서에 한 줄 쓰기(문서를 열지 않는다) | 결정: `python3 orchestration/tools/rec.py decide '<결정 한 줄>' --task <ID> [--area 요구] [--by 사용자\|마스터\|매니저] [--why '<근거>'] [--supersede D-nn]` → D-nn을 매겨 행을 더하고 개정이력에 한 줄. 추적표: `rec.py rtm <REQ> --mark pass\|partial\|fail\|none [--stage <열>] [--limit '<한계>']`. 둘 다 `--dry-run`·`--commit`. 병합 관문은 그 작업의 `reqs` 행을 스스로 맞춘다(`kit.yaml flow.rtm_on_merge`). 표시는 그대로이고 한계만 바뀌어도 `--limit`은 적힌다 |
 | 작업의 선행·보장·범위 밖 고치기(검증 뒤에 쓴다) | `python3 orchestration/tools/task_status.py <ID> --add deps <작업 ID>` · `--add guarantees '<문구>'` · `--rm guarantees '<문구 앞부분>'` (칸: deps · guarantees · out_of_scope · counterexamples · reqs). 없는 작업 ID·순환·문구 칸에 작업 ID를 넣는 것은 거절한다 |
 | 절차 문서의 항목 하나 | `python3 orchestration/tools/howto.py '<찾는 말>'` (목록 `--list`) |
 | 깔린 문맥 줄이기(플러그인·스킬·MCP) | `python3 orchestration/tools/harness.py` (상태) · `--apply` · `--measure` |

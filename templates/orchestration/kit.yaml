@@ -94,7 +94,20 @@ flow:
     minutes: 10                # 시간 상한(명세에 적힌다)
     max_open: 2                # 한 작업에서 답을 기다릴 수 있는 질문 수
   rtm_on_merge: auto           # 병합 관문이 추적표의 그 요구 행(작업의 reqs)을 맞춘다: auto = 첫 검증 단계 칸(verification_stages) | <열 이름> | off. 그 요구의 작업이 모두 merged이고 남은 한계가 없으면 ●, 아니면 ◐. 이미 ●·✕인 칸은 건드리지 않는다
+  gate_background: true        # 병합 관문·사전 시험을 advance 바퀴 밖(배경 줄: tools/jobs.py)에서 돌린다. 바퀴는 기다리지 않고 투입·커밋·정지 점검으로 넘어가고, 끝난 결과는 다음 바퀴가 받아 잇는다. false면 예전처럼 바퀴 안에서 끝날 때까지 기다린다
+  jobs:                        # 배경 줄
+    notify: true               # 하나가 끝나면 작업 Run에 status 메일 한 통(매니저가 다음 바퀴를 돈다)
+    warn_minutes: 60           # 하나가 이보다 오래 돌면 정지 점검 '배경 작업 지연'
+    unclaimed_minutes: 15      # 끝난 결과를 이 시간 안에 아무 바퀴도 받지 않으면 '배경 결과 미수령'
+  max_rounds:                  # 검토 회차 상한: 검토가 이 횟수만큼 차단하면 보완을 더 내지 않는다(hold → 조사 워커 → 마스터에 '한계를 적고 병합 | 보장 축소'). 0이면 끔. 작업에 max_rounds를 적으면 그것이 먼저다
+    default: 5
+    followup: 3                # 후속 작업(ID가 숫자 + 소문자 한 글자로 끝난다: R-1b). 꼴을 바꾸려면 followup_rx
+  transient:                   # 일시 용량 오류(공급자의 resource-exhausted·overloaded: 사용량 한도가 아니다)
+    auto_resume: true          # 같은 워커를 한 번 재개시킨다(쿨다운 없음). 다시 멈추면 '용량 오류 반복' → quota_switch.py가 다른 구독으로 넘긴다
+    backoff_s: 60              # 멈춘 뒤 이만큼 지나야 재개 메시지를 보낸다
+    cooldown_min: 20           # 반복됐을 때 그 구독을 쉬게 하는 분
   tick:                        # advance.py --tick(매니저의 한 바퀴: 전이 → 투입 → 상태 커밋 → 정지 점검을 한 번의 호출로)
+    max_minutes: 5             # 한 실행이 이 분을 넘기면 남은 보고는 다음 실행으로 넘긴다(투입·커밋·정지 점검이 뒤에 밀리지 않게). 0이면 끔
     launch: true               # 투입 가능한 작업을 스스로 낸다
     max_running: 6             # running·review(hold 제외) 작업이 이만큼이면 더 내지 않는다(구독별 상한은 models.yaml routing.max_concurrent)
     mail: true                 # 끝에 새 메일을 한 건에 한 줄로 요약해 보인다(worker_done 제외. orca orchestration check를 따로 부르지 않는다)
@@ -155,6 +168,7 @@ mail:
 
 status:
   mail_stale_hours: 2          # 마스터 메일함의 미처리 메일이 이 시간을 넘기면 정지 점검이 알린다(Orca 알림 누락 대비). 0이면 끈다
+  tick_warn_min: 10            # advance 한 바퀴가 이 분을 넘겨 돌고 있으면 정지 점검 '바퀴 지연'(무엇을 하는 중인지 함께). 0이면 끔
   transition_grace_min: 10     # 워커가 보고한 뒤 이 시간 안에는 running인데 워커가 없어도 '고아'로 보지 않는다(매니저가 검토 투입·상태 갱신 중). 넘기면 '전이 누락'
   context_warn_k: 300          # 진행 중 워커의 지금 문맥이 이 천 토큰을 넘으면 '문맥 큼'
   manager_raw_warn_k: 20       # 정지 점검 '매니저 직접 조사': 매니저가 요약 도구(digest·look·mail) 밖에서 읽은 글이 이 천 자를 넘으면(또는 손으로 쓴 명세 파일 3개) 알린다. 0이면 끔

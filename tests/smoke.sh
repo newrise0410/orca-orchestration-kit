@@ -34,6 +34,8 @@ esac
 SH
 chmod +x "$B"/*; export PATH="$B:$PATH" KIT_ORCA_HOME="$W/orca-home" XDG_CACHE_HOME="$W/cache"
 unset KIT_GATE_ROOT
+# 앞의 시험들은 관문·사전 시험을 바퀴 안에서 돌린다(flow.gate_background: false와 같은 길). 배경 줄(jobs.py)은 [kf6]에서 따로 켜고 본다
+export KIT_GATE_SYNC=1
 pass=0; fail=0
 ok()  { pass=$((pass+1)); echo "  ok   $1"; }
 bad() { fail=$((fail+1)); echo "  FAIL $1"; }
@@ -5243,6 +5245,376 @@ assert kitlib.as_list(t.get(\"guarantees\")) == [\"허용한 키만 받는다\",
 o=$(TMPDIR="$GD" KIT_GUARD_ROLE=manager python3 $T/guard.py <<<'{"session_id":"s9","tool_name":"Edit","tool_input":{"file_path":"/r/orchestration/tasks.yaml"}}')
 o2=$(TMPDIR="$GD" KIT_GUARD_ROLE=manager python3 $T/guard.py <<<'{"session_id":"s9","tool_name":"Edit","tool_input":{"file_path":"/r/docs/07_process/02_의사결정기록_20260101.md"}}')
 check "guard: 매니저가 tasks.yaml·추적표·의사결정기록을 손으로 고치려 하면 쓰기 도구를 알린다" bash -c 'grep -q "does not hand-edit tasks.yaml" <<<"$0" && grep -q "task_status.py <ID> --add|--rm" <<<"$0" && grep -q "rec.py decide" <<<"$1"' "$o" "$o2"
+echo "[kf6] v0.30 배경 관문·사전 시험(KF-52) · 일시 용량 오류(KF-49) · 회차 상한(KF-50) · 추적표 한계만 바꾸기"
+G="$W/kf3"; cd "$G"; T=orchestration/tools
+K6="$K5 KIT_RUN_WAIT=5 KIT_GATE_SYNC= KIT_GATE_ROOT=$W/kf6-gate"
+# 투입은 대역으로(무엇을 투입하려 했는지만 적는다. 끝에서 진짜로 되돌린다)
+cat > orchestration/tools/launch.sh <<'SH'
+#!/usr/bin/env bash
+for last; do :; done
+echo "$*" >> "${KF3_LAUNCH_LOG:-/dev/null}"; echo "[$last]"; echo "  투입됨"
+SH
+chmod +x orchestration/tools/launch.sh
+check "init: kit.yaml에 새 키(gate_background · jobs · max_rounds · transient · tick.max_minutes · tick_warn_min) · jobs.py 설치 · transient.json은 커밋하지 않는다" bash -c 'f=orchestration/kit.yaml; grep -q "^  gate_background: true" $f && grep -q "^    unclaimed_minutes: 15" $f && grep -q "^    followup: 3" $f && grep -q "^    backoff_s: 60" $f && grep -q "^    max_minutes: 5" $f && grep -q "^  tick_warn_min: 10" $f && test -x orchestration/tools/jobs.py && git check-ignore -q orchestration/state/transient.json'
+check "MANAGER.md·절차: 배경 관문(기다리지 않는다) · 회차 상한(--accept | --decide --narrow) · 일시 오류 — 명세는 8천 자 안" bash -c 'f=orchestration/sessions/MANAGER.md; grep -q "병합 관문·사전 시험은 배경에서 돈다" $f && grep -q "advance.py --accept <ID> --limits" $f && grep -q "advance.py --decide <ID> --narrow" $f && grep -q "일시 오류" $f && test "$(python3 -c "print(len(open(\"$f\", encoding=\"utf-8\").read()))")" -le 8000 && grep -q "배경 결과 미수령" orchestration/sessions/procedures/stall.md && grep -q "용량 오류 반복" orchestration/sessions/procedures/stall.md && grep -q "jobs.py --drop" orchestration/sessions/procedures/manager-ops.md && grep -q "회차 상한. 질문이 오면" orchestration/sessions/MASTER.md'
+
+# ── KF-52: 병합 관문·사전 시험을 배경 줄에서
+printf '#!/bin/sh\n# 시험 대역: 브랜치에 FAIL_ME가 있으면 떨어진다\nif [ -f FAIL_ME ]; then echo "1 failed, 2 passed in 0.10s"; exit 1; fi\necho "3 passed in 0.10s"\n' > "$W/kf6-test.sh"
+python3 - "$W" <<'PY'
+import re, sys
+p = "orchestration/kit.yaml"; s = open(p, encoding="utf-8").read()
+s = re.sub(r"(?m)^  build_cmd:.*$", '  build_cmd: ""', s)
+s = re.sub(r"(?m)^  test_cmd:.*$", f'  test_cmd: "sh {sys.argv[1]}/kf6-test.sh"', s)
+s = re.sub(r"(?m)^  test_before_review:.*$", "  test_before_review: true", s)
+open(p, "w", encoding="utf-8").write(s)
+PY
+cat >> orchestration/tasks.yaml <<'YAML'
+- id: X-B1
+  title: 배경 사전 시험(통과)
+  layer: L2
+  module: api
+  branch: req/X-B1
+  base: int/api
+  deps: []
+  write_scope: [api/b1.py]
+  acceptance: [동작한다]
+  guarantees: [한 가지]
+  out_of_scope: [나머지]
+  agent: claude
+  model: claude-test
+  status: running
+- id: X-B2
+  title: 배경 사전 시험(실패)
+  layer: L2
+  module: api
+  branch: req/X-B2
+  base: int/api
+  deps: []
+  write_scope: [api/b2.py, FAIL_ME]
+  acceptance: [동작한다]
+  guarantees: [한 가지]
+  out_of_scope: [나머지]
+  agent: claude
+  model: claude-test
+  status: running
+- id: X-B3
+  title: 배경 병합 관문
+  layer: L2
+  module: api
+  branch: req/X-B3
+  base: int/api
+  deps: []
+  write_scope: [api/b3.py]
+  acceptance: [동작한다]
+  guarantees: [한 가지]
+  out_of_scope: [나머지]
+  agent: claude
+  model: claude-test
+  status: review
+- id: X-R1b
+  title: 회차 상한 시험(후속 작업)
+  layer: L2
+  module: api
+  branch: req/X-R1b
+  base: int/api
+  deps: []
+  reqs: [R-WEB-001]
+  write_scope: [api/r1.py]
+  acceptance: [동작한다]
+  guarantees: [문자열 입력만 받는다, 그 밖은 거부한다]
+  out_of_scope: [나머지]
+  agent: claude
+  model: claude-test
+  status: review
+- id: X-R2b
+  title: 보장 축소 시험
+  layer: L2
+  module: api
+  branch: req/X-R2b
+  base: int/api
+  deps: []
+  write_scope: [api/r2.py]
+  acceptance: [동작한다]
+  guarantees: [문자열 입력만 받는다]
+  out_of_scope: [나머지]
+  agent: claude
+  model: claude-test
+  status: review
+  hold: "회차 상한: 검토 3회(상한 3)"
+- id: X-T1
+  title: 일시 오류 시험
+  layer: L2
+  module: api
+  branch: req/X-T1
+  base: int/api
+  deps: []
+  write_scope: [api/t1.py]
+  acceptance: [동작한다]
+  guarantees: [한 가지]
+  out_of_scope: [나머지]
+  agent: grok
+  model: grok-test
+  status: running
+YAML
+git worktree add -q "$W/kf6-wt" -b req/X-B1 int/api 2>/dev/null
+for b in B1 B2 B3 R1b R2b T1; do
+  low=$(printf '%s' "$b" | tr 'A-Z' 'a-z')
+  (cd "$W/kf6-wt" && { [ "$b" = B1 ] || git checkout -q -b "req/X-$b" int/api; } && mkdir -p api && echo "x = 1" > "api/$low.py" && { [ "$b" != B2 ] || : > FAIL_ME; } && git add -A && git commit -qm "[X-$b] impl")
+done
+git worktree remove --force "$W/kf6-wt" 2>/dev/null
+git add -A orchestration >/dev/null 2>&1; git commit -qm "kf6 setup" >/dev/null 2>&1
+D3 "X-B1" ctx_b1_new "$(ago 900)"; D3 "X-B2" ctx_b2_new "$(ago 890)"; D3 "X-B3" ctx_b3_new "$(ago 1800)"; D3 "X-B3-RV" ctx_b3_rv1 "$(ago 600)"
+python3 - "$W" <<'PY'
+import json, sys
+W = sys.argv[1]
+done = lambda mid, subj, body, did: {"id": mid, "type": "worker_done", "subject": subj, "body": body, "read": 0, "created_at": "NOW", "payload": json.dumps({"dispatchId": did, "outcome": "succeeded"})}
+json.dump({"run_w3": [done("msg_b1", "X-B1", "result: pass\nreport docs/06_evidence/X-B1/report.md", "ctx_b1_new"),
+                      done("msg_b2", "X-B2", "result: pass\nreport docs/06_evidence/X-B2/report.md", "ctx_b2_new"),
+                      done("msg_b3", "X-B3-RV", "verdict: pass · H 0 · M 0", "ctx_b3_rv1")]}, open(f"{W}/kf3-inbox.json", "w"))
+json.dump([], open(f"{W}/kf3-workers.json", "w"))
+PY
+: > "$W/kf3-launch.log"; : > "$W/kf3.log"
+o=$($K6 python3 $T/advance.py --dry-run 2>&1)
+check "advance --dry-run: 배경 줄에 넣지 않는다(할 일만 보인다)" bash -c 'grep -q "^\[자동\] X-B1: 구현 통과 → 검토 전에 사전 시험(gate.py --check)" <<<"$0" && python3 orchestration/tools/jobs.py | grep -q "^배경 작업 없음"' "$o"
+t0=$(date +%s); o=$($K6 python3 $T/advance.py 2>&1); rc=$?; t1=$(date +%s)
+check "advance: 사전 시험·병합 관문을 배경 줄에 맡기고 기다리지 않는다 — 검토는 아직 내지 않고, 그 보고는 처리했다고 적지 않는다(다음 실행이 다시 본다)" bash -c 'test "$1" = 0 && grep -q "^\[자동\] X-B1: 구현 통과 → 사전 시험을 배경에 맡겼다" <<<"$0" && grep -q "^\[자동\] X-B2: 구현 통과 → 사전 시험을 배경에 맡겼다" <<<"$0" && grep -q "^\[자동\] X-B3: 검토 통과(실적 pass) → 병합 관문을 배경에 맡겼다" <<<"$0" && grep -q "^\[참고\] 배경 작업: " <<<"$0" && ! grep -q -- "--review" "$2" && python3 -c "
+import json; p = json.load(open(\"orchestration/state/advance.json\"))[\"processed\"]
+assert \"msg_b3\" in p and \"msg_b1\" not in p and \"msg_b2\" not in p, p"' "$o" "$rc" "$W/kf3-launch.log"
+python3 - <<'PY'
+import json, subprocess, sys, time
+for _ in range(240):      # 실행기가 셋을 끝낼 때까지(최대 60초)
+    it = json.loads(subprocess.run([sys.executable, "orchestration/tools/jobs.py", "--json"], capture_output=True, text=True).stdout or "{}").get("items") or []
+    if len(it) == 3 and all(j.get("state") == "done" for j in it):
+        break
+    time.sleep(0.25)
+PY
+check "배경 실행기: 하나씩, 관문을 사전 시험보다 먼저 돌리고 결과(rc)를 줄에 남긴다 — 끝나면 작업 Run에 깨우는 메일" python3 - "$W/kf3.log" <<'PY'
+import json, subprocess, sys
+snap = json.loads(subprocess.run([sys.executable, "orchestration/tools/jobs.py", "--json"], capture_output=True, text=True).stdout)
+it = {j["tid"]: j for j in snap["items"]}
+assert set(it) == {"X-B1", "X-B2", "X-B3"} and all(j["state"] == "done" for j in it.values()), snap
+assert (it["X-B3"]["rc"], it["X-B1"]["rc"], it["X-B2"]["rc"]) == (0, 0, 1), [(k, v.get("rc")) for k, v in it.items()]
+assert it["X-B3"]["started"] <= it["X-B1"]["started"] <= it["X-B2"]["started"], it
+assert it["X-B3"]["ended"] <= it["X-B1"]["started"] + 0.5, "겹쳐 돌았다"
+log = open(sys.argv[1], encoding="utf-8").read()
+assert "orchestration send --to run:run_w3 --type status --subject background job done: " in log, log[-600:]
+assert not snap["runner"], snap
+PY
+o=$(python3 $T/jobs.py 2>&1); o2=$($K6 python3 $T/status.py --no-orca 2>&1)
+check "jobs.py · status: 받지 않은 결과를 보인다(다음 advance가 받는다)" bash -c 'grep -q "^관문 X-B3: 끝남 rc 0 · .*다음 advance가 받는다" <<<"$0" && grep -q "^사전 시험 X-B2: 끝남 rc 1" <<<"$0" && grep -q "^- 배경 작업 받지 않은 결과 3(" <<<"$1"' "$o" "$o2"
+: > "$W/kf3-launch.log"
+o=$($K6 python3 $T/advance.py 2>&1); rc=$?
+check "다음 advance: 배경 결과를 받아 잇는다 — 관문 통과 → merged, 사전 시험 통과 → 검토 투입, 실패 → 검토 없이 보완 투입 · 줄은 빈다" bash -c 'test "$1" = 0 && grep -q "^\[자동\] X-B3: 검토 통과(실적 pass) → 병합 관문 통과 · status merged: " <<<"$0" && grep -q "^\[자동\] X-B1: 구현 통과 → status review · 검토 투입" <<<"$0" && grep -q "^\[자동\] X-B2: 구현 통과 보고 → 사전 시험 실패 → 검토 없이 보완 투입 --suffix r1" <<<"$0" && grep -qx -- "--review X-B1" "$2" && grep -qx -- "--retry orchestration/state/advance/X-B2.pretest-r1.md --suffix r1 X-B2" "$2" && grep -A14 "id: X-B3" orchestration/tasks.yaml | grep -q "status: merged" && grep -A14 "id: X-B1" orchestration/tasks.yaml | grep -q "status: review" && python3 orchestration/tools/jobs.py | grep -q "^배경 작업 없음" && ! grep -q "배경 작업:" <<<"$0" && python3 -c "
+import json; p = json.load(open(\"orchestration/state/advance.json\"))[\"processed\"]
+assert \"msg_b1\" in p and \"msg_b2\" in p, p"' "$o" "$rc" "$W/kf3-launch.log"
+check "배경 관문도 통합 브랜치에 실제로 합친다(req/X-B3 → int/api)" bash -c 'git merge-base --is-ancestor req/X-B3 int/api && ! git merge-base --is-ancestor req/X-B1 int/api'
+# 한 실행의 시간 상한: 넘기면 남은 보고는 다음 실행으로(처리했다고 적지 않는다)
+python3 - "$W" <<'PY'
+import json, sys
+W = sys.argv[1]
+done = lambda mid, did: {"id": mid, "type": "worker_done", "subject": "?", "body": "result: pass", "read": 0, "created_at": "NOW", "payload": json.dumps({"dispatchId": did, "outcome": "succeeded"})}
+json.dump({"run_w3": [done("msg_u1", "ctx_unknown1"), done("msg_u2", "ctx_unknown2")]}, open(f"{W}/kf3-inbox.json", "w"))
+PY
+sedi 's/^    max_minutes: 5 /    max_minutes: 0.00001 /' orchestration/kit.yaml
+o=$($K6 python3 $T/advance.py 2>&1)
+sedi 's/^    max_minutes: 0.00001 /    max_minutes: 5 /' orchestration/kit.yaml
+o2=$($K6 python3 $T/advance.py 2>&1)
+check "advance: 한 실행이 flow.tick.max_minutes를 넘기면 남은 보고를 다음 실행으로 넘긴다(잃지 않는다)" bash -c 'grep -q "^\[참고\] 이번 실행이 .*분을 넘겨 남은 보고 2건은 다음 실행이 처리한다(flow.tick.max_minutes)" <<<"$0" && ! grep -q "dispatch.tsv에 없는" <<<"$0" && test "$(grep -c "dispatch.tsv에 없는 투입의 보고" <<<"$1")" = 2' "$o" "$o2"
+check "배경 줄: 실행기가 죽은 채 '도는 중'으로 남은 것은 한 번 다시 세우고, 두 번째는 결과 없음(rc 97)으로 끝낸다 · 안 쓰는 대기 사전 시험은 뺀다 · 요약·정지 점검 줄" python3 - <<'PY'
+import sys, time
+sys.path.insert(0, "orchestration/tools")
+import jobs, kitlib
+repo = kitlib.repo_root(); cfg = kitlib.load_config(repo)
+d = jobs.jobs_dir(repo)
+r, new = jobs.enqueue(repo, "check", "X-Z1", did="ctx_z1", mid="msg_z1")
+r2, new2 = jobs.enqueue(repo, "check", "X-Z1", did="ctx_z1")
+assert new and not new2 and r2["key"] == "check:X-Z1:ctx_z1", (r, r2)
+def set_running():
+    with jobs._open(repo) as o:
+        o.q[0].update(state="running", started=time.time() - 30); o.dirty = True
+set_running()
+assert jobs.take(repo, r["key"]) is None and jobs._load(d)[0]["state"] == "queued" and jobs._load(d)[0]["tries"] == 1, jobs._load(d)
+set_running()
+j = jobs.take(repo, r["key"])
+assert j and j["rc"] == jobs.LOST_RC and "결과를 남기지 못하고 두 번 끝났다" in j["out"] and jobs._load(d) == [], j
+jobs.enqueue(repo, "check", "X-Z2", did="ctx_z2"); jobs.enqueue(repo, "gate", "X-Z3", lead="l", ev={})
+assert jobs.prune(repo, keep={"check:X-Z9:x"}) == 1 and [j["tid"] for j in jobs._load(d)] == ["X-Z3"], jobs._load(d)
+now = time.time()
+snap = {"runner": False, "items": [{"kind": "gate", "tid": "X-G", "state": "running", "started": now - 4000},
+                                   {"kind": "check", "tid": "X-C", "state": "queued", "queued": now - 500},
+                                   {"kind": "check", "tid": "X-D", "state": "done", "rc": 0, "ended": now - 1200}]}
+assert jobs.brief(snap, now) == "관문 X-G 66분째 · 대기 1(사전 시험 X-C) · 받지 않은 결과 1(사전 시험 X-D)", jobs.brief(snap, now)
+ls = jobs.stall_lines(snap, cfg, now)
+assert len(ls) == 3 and ls[0].startswith("배경 작업 지연 관문 X-G: 66분째 돈다") and ls[1].startswith("배경 작업 실행기 없음: 대기 1건(X-C)") \
+    and ls[2].startswith("배경 결과 미수령 사전 시험 X-D(20분 전 끝남)"), ls
+assert jobs.stall_lines({"runner": True, "items": snap["items"][1:2]}, cfg, now) == []
+import subprocess
+subprocess.run([sys.executable, "orchestration/tools/jobs.py", "--drop", "X-Z3"], capture_output=True)
+assert jobs._load(d) == [], jobs._load(d)
+import os
+os.environ.pop("KIT_GATE_SYNC", None)
+assert jobs.enabled({}) and not jobs.enabled({"flow": {"gate_background": False}})
+os.environ["KIT_GATE_SYNC"] = "1"
+assert not jobs.enabled({})
+PY
+check "정지 점검: 사전 시험을 기다리는 작업은 고아·전이 누락이 아니다 · 오래 도는 바퀴는 '바퀴 지연'(무엇을 하는 중인지 함께)" python3 - <<'PY'
+import os, sys, time
+sys.path.insert(0, "orchestration/tools")
+import status, kitlib
+now = time.time()
+s = {"orca": {"workers": [], "by_dispatch": {"d1": {"kit_id": "X-J1", "dispatch": "d1"}, "d2": {"kit_id": "X-J2", "dispatch": "d2"}}, "done_at": {"d1": now - 3000, "d2": now - 3000}},
+     "running": ["X-J1", "X-J2"], "jobs": {"items": [{"tid": "X-J1", "kind": "check", "state": "queued"}], "runner": True}}
+mv, orphan = status.transitions(s, now)
+assert [i for i, _ in orphan] == ["X-J2"], orphan
+s = {"_cfg": {}, "tools_running": [["advance", 4242, now - 23 * 60, "관문 X-G"], ["gate", 4243, now - 23 * 60, ""], ["advance", os.getpid(), now - 3000, ""]], "jobs": {"items": []}}
+ls = status.tick_lines(s, now)
+assert len(ls) == 1 and ls[0].startswith("바퀴 지연: advance가 23분째 돈다(pid 4242 · 관문 X-G 중)"), ls
+repo = kitlib.repo_root()
+os.environ.pop("KIT_RUN_LOCKED", None)
+with kitlib.run_guard(repo, "advance"):
+    kitlib.run_phase(repo, "사전 시험 X-1")
+    h = [x for x in kitlib.run_holders(repo, phase=True) if x[1] == os.getpid()]
+    assert h and h[0][0] == "advance" and h[0][3] == "사전 시험 X-1", h
+    kitlib.run_phase(repo, "")
+    assert [x for x in kitlib.run_holders(repo, phase=True) if x[1] == os.getpid()][0][3] == ""
+    assert len(kitlib.run_holders(repo)[0]) == 3
+PY
+
+# ── KF-49: 일시 용량 오류
+check "status: 일시 용량 오류 문구를 따로 가른다(한도 문구가 먼저) — 재개 기록 뒤의 같은 멈춤은 지나가고, 그 뒤에 또 멈추면 '용량 오류 반복'" python3 - <<'PY'
+import json, sys, time
+sys.path.insert(0, "orchestration/tools")
+import status, kitlib, store
+repo = kitlib.repo_root()
+store.kv_set(repo, "transient", {})
+assert status.transient_match("doing things\n⚠ Error: resource-exhausted: the model is at capacity, try again later") .startswith("Error: resource-exhausted")
+assert status.transient_match("API Error: 529 overloaded_error") and status.transient_match("all good\n3 passed") is None
+assert status.transient_match("resource-exhausted\n" + "\n".join(f"line {i}" for i in range(20))) is None      # 끝 12줄만 본다
+iso = lambda t: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t))
+now = time.time()
+esc = lambda mid, did, lo, t: {"id": mid, "type": "escalation", "subject": "Worker stopped on an error", "created_at": iso(t), "read": 0,
+                               "body": "The worker ended its turn on an error.\nLast output:\n" + lo, "payload": json.dumps({"dispatchId": did, "stopReason": "errored"})}
+rows = {d: {"did": d, "kit_id": k, "ts": "2026-01-01 00:00:00", "agent": "grok", "key": "grok", "mode": "new", "model": "g", "title": k} for d, k in (("dt", "X-T1"), ("dq", "X-Q1"), ("dx", "X-X1"), ("dd", "X-D9"))}
+o = {"workers": [{"dispatch": "dt"}, {"dispatch": "dq"}, {"dispatch": "dx"}], "by_dispatch": {},
+     "escalations": [esc("m1", "dt", "Error: resource-exhausted: capacity", now - 300), esc("m2", "dq", "⚠ Individual quota reached. Resets in 2h22m, try again later", now - 300),
+                     esc("m3", "dx", "Traceback: ValueError", now - 300), esc("m4", "dd", "Error: resource-exhausted", now - 300)]}
+real = status.turn_stop; status.turn_stop = lambda did, **k: None
+try:
+    found, errs = status.turn_stops(repo, o, rows, set(), {})
+    e = {x["dispatch"]: x for x in errs}; f = {x["dispatch"]: x for x in found}
+    assert e["dt"]["kind"] == "transient" and e["dt"]["evidence"].startswith("Error: resource-exhausted") and abs(e["dt"]["at"] - (now - 300)) < 5, e
+    assert f["dq"]["kind"] == "quota_screen" and "kind" not in e["dx"] and "kind" not in e["dd"], (f, e)     # 끝난 워커(dd)는 재개할 수 없다 → 그냥 오류 중단
+    ls = status.stall_lines({"orca": {"workers": [], "mail": {}}, "error_stops": [e["dt"]], "turn_stops": [], "running": [], "ready": [], "gates_ready": []}, 60)
+    assert any(x.startswith('일시 오류 X-T1 (dt): "Error: resource-exhausted') and "한 번 재개시킨다" in x for x in ls), ls
+    store.kv_set(repo, "transient", {"dt": {"ts": now - 100}})                 # 재개시킨 뒤: 그 멈춤은 더 알리지 않는다
+    found, errs = status.turn_stops(repo, o, rows, set(), {})
+    assert "dt" not in {x["dispatch"] for x in errs + found}, (found, errs)
+    o["escalations"].append(esc("m5", "dt", "Error: resource-exhausted: capacity", now - 20))   # 재개 뒤에 다시 멈췄다
+    found, errs = status.turn_stops(repo, o, rows, set(), {})
+    f = {x["dispatch"]: x for x in found}
+    assert f["dt"]["kind"] == "capacity" and "dt" not in {x["dispatch"] for x in errs}, (found, errs)
+    ls = status.stall_lines({"orca": {"workers": [], "mail": {}}, "error_stops": [], "turn_stops": [f["dt"]], "running": [], "ready": [], "gates_ready": []}, 60)
+    assert any(x.startswith("용량 오류 반복 X-T1 (dt)") and "quota_switch.py" in x for x in ls), ls
+finally:
+    status.turn_stop = real
+    store.kv_set(repo, "transient", {})
+PY
+: > "$W/kf3.log"
+check "quota_switch.transient: 같은 워커에 한 번 '이어서 하라'(쿨다운 없음) — 방금 멈춘 것은 기다리고, 이미 커밋이 이어진 것은 보내지 않는다 · 처리한 것은 정지 점검에서 뺀다" $K6 python3 - "$W/kf3.log" <<'PY'
+import sys, time
+sys.path.insert(0, "orchestration/tools")
+import quota_switch, kitlib, store, routing
+repo = kitlib.repo_root(); cfg = kitlib.load_config(repo)
+now = time.time()
+stop = lambda did, tid, at: {"dispatch": did, "kit_id": tid, "agent": "grok", "kind": "transient", "evidence": "Error: resource-exhausted: capacity", "at": at}
+s = {"orca": {"workers": [{"dispatch": "ctx_t1", "last_commit": None}, {"dispatch": "ctx_t2", "last_commit": None}, {"dispatch": "ctx_t3", "last_commit": now - 10}]},
+     "error_stops": [stop("ctx_t1", "X-T1", now - 300), stop("ctx_t2", "X-T2", now - 5), stop("ctx_t3", "X-T3", now - 300), {"dispatch": "ctx_o", "kit_id": "X-O"}]}
+dry = quota_switch.transient(repo, cfg, dict(s, error_stops=list(s["error_stops"])), dry=True, now=now)
+assert any("(dry-run)" in x for x in dry) and not open(sys.argv[1]).read().strip(), dry
+out = quota_switch.transient(repo, cfg, s, now=now)
+assert len(out) == 2 and out[0].startswith('[자동] X-T1 (ctx_t1): 일시 용량 오류("Error: resource-exhausted') and "쿨다운 없음" in out[0], out
+assert out[1].startswith("[참고] X-T2 (ctx_t2): 일시 용량 오류") and "초 뒤 다음 바퀴가" in out[1], out
+assert [x["dispatch"] for x in s["error_stops"]] == ["ctx_o"], s["error_stops"]
+log = open(sys.argv[1], encoding="utf-8").read()
+assert log.count("orchestration send --to dispatch:ctx_t1 --type status --subject transient error: continue") == 1 and "dispatch:ctx_t2" not in log and "dispatch:ctx_t3" not in log, log
+rec = store.kv_get(repo, "transient", {})
+assert set(rec) == {"ctx_t1", "ctx_t3"} and rec["ctx_t3"].get("by") == "self", rec
+assert "grok" not in routing.read_cooldowns(repo), routing.read_cooldowns(repo)
+cfg["flow"]["transient"] = {"auto_resume": False}
+assert quota_switch.transient(repo, cfg, {"orca": {"workers": []}, "error_stops": [stop("a", "b", 1)]}) == []
+store.kv_set(repo, "transient", {})
+PY
+D3 "X-T1" ctx_t1_new "$(ago 1200)" grok
+python3 - "$W" <<'PY'
+import json, sys, time
+W = sys.argv[1]
+old = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 300))
+json.dump({"run_w3": [{"id": "msg_e1", "type": "escalation", "subject": "Worker stopped on an error", "read": 0, "created_at": old,
+                       "body": "The worker ended its turn on an error.\nLast output:\n⚠ Error: resource-exhausted: the model is at capacity",
+                       "payload": json.dumps({"dispatchId": "ctx_t1_new", "stopReason": "errored"})}]}, open(f"{W}/kf3-inbox.json", "w"))
+json.dump([{"dispatchId": "ctx_t1_new", "state": "running", "taskId": "task_t1", "workspace": ""}], open(f"{W}/kf3-workers.json", "w"))
+json.dump([{"id": "task_t1", "title": "X-T1"}], open(f"{W}/kf6-tasks.json", "w"))
+PY
+: > "$W/kf3.log"
+o=$($K6 FAKE2_TASKS="$W/kf6-tasks.json" python3 $T/advance.py --tick 2>&1); o2=$($K6 FAKE2_TASKS="$W/kf6-tasks.json" python3 $T/advance.py --tick 2>&1)
+check "advance --tick: 일시 용량 오류로 멈춘 워커를 스스로 재개시키고 '오류 중단'으로 남기지 않는다 — 다음 바퀴에 다시 보내지 않는다" bash -c 'grep -q "^\[자동\] X-T1 (ctx_t1_new): 일시 용량 오류(\"Error: resource-exhausted" <<<"$0" && ! grep -q "오류 중단 X-T1" <<<"$0" && ! grep -q "일시 오류 X-T1" <<<"$0" && ! grep -q "X-T1 (ctx_t1_new)" <<<"$1" && test "$(grep -c "^orchestration send --to dispatch:ctx_t1_new " "$2")" = 1' "$o" "$o2" "$W/kf3.log"
+echo '[]' > "$W/kf3-workers.json"; echo '{}' > "$W/kf3-inbox.json"; python3 -c "
+import sys; sys.path.insert(0, 'orchestration/tools'); import store, kitlib; store.kv_set(kitlib.repo_root(), 'transient', {})"
+
+# ── KF-50: 검토 회차 상한
+check "round_cap: 기본 5회 · 후속 작업(ID 끝이 숫자+소문자) 3회 · 설정(숫자 하나·default/followup/followup_rx)·작업의 max_rounds · 0이면 끔" python3 - <<'PY'
+import sys; sys.path.insert(0, "orchestration/tools")
+import advance as a
+assert (a.round_cap({}, {}, "R-API-001"), a.round_cap({}, {}, "R-API-001b"), a.round_cap({}, {}, "X-C1")) == (5, 3, 5)
+assert a.round_cap({"flow": {"max_rounds": 4}}, {}, "R-1b") == 4 and a.round_cap({"flow": {"max_rounds": 0}}, {}, "R-1") == 0
+c = {"flow": {"max_rounds": {"default": 6, "followup": 2}}}
+assert (a.round_cap(c, {}, "R-1"), a.round_cap(c, {}, "R-1c"), a.round_cap(c, {"max_rounds": 7}, "R-1c")) == (6, 2, 7)
+assert a.round_cap({"flow": {"max_rounds": {"followup_rx": "-fix$", "followup": 2}}}, {}, "R-1-fix") == 2
+assert a.round_cap({"flow": {"max_rounds": {"followup_rx": "(", "default": 9}}}, {}, "R-1") == 9 and a.round_cap({}, {"max_rounds": "x"}, "R-1") == 0
+PY
+D3 "X-R1b" ctx_r1_new "$(ago 5000)"; D3 "X-R1b-RV" ctx_r1_rv1 "$(ago 4500)"; D3 "X-R1b retry-r1" ctx_r1_r1 "$(ago 4000)"; D3 "X-R1b-RV-r2" ctx_r1_rv2 "$(ago 3500)"; D3 "X-R1b retry-r2" ctx_r1_r2 "$(ago 3000)"; D3 "X-R1b-RV-r3" ctx_r1_rv3 "$(ago 600)"
+D3 "X-R2b" ctx_r2_new "$(ago 5000)"; D3 "X-R2b-RV" ctx_r2_rv1 "$(ago 4500)"
+python3 - "$W" <<'PY'
+import json, sys
+W = sys.argv[1]
+json.dump({"run_w3": [{"id": "msg_r1", "type": "worker_done", "subject": "X-R1b-RV-r3", "body": "verdict: block · H 1 · M 0 · family: input-shape", "read": 0, "created_at": "NOW",
+                       "payload": json.dumps({"dispatchId": "ctx_r1_rv3", "outcome": "succeeded"})}]}, open(f"{W}/kf3-inbox.json", "w"))
+PY
+# 모의 Orca는 기록의 worker-start 줄 수로 dispatch 번호를 매긴다: 앞에서 쓴 번호(조사 워커 q1 ~)와 겹치지 않게 채워 둔다
+: > "$W/kf3-launch.log"; python3 -c "print('orchestration worker-start (filler)\n' * 60, end='')" > "$W/kf3.log"
+o=$($K6 python3 $T/advance.py --dry-run 2>&1); o=$($K6 python3 $T/advance.py 2>&1); rc=$?
+check "advance: 검토 차단이 상한(후속 작업 3회)에 닿으면 보완을 더 내지 않는다 — hold로 묶고 조사 워커에게 묻는다(같은 계열인가·실제 호출자에서 닿는가)" bash -c 'test "$1" = 0 && grep -q "^\[판단\] X-R1b: 회차 상한: 검토 3회(상한 3) → 보완을 더 내지 않고 hold로 묶었다. 조사 워커(q1)에게 물었다" <<<"$0" && ! grep -q -- "--retry" "$2" && grep -A16 "id: X-R1b" orchestration/tasks.yaml | grep -q "hold: .*회차 상한: 검토 3회(상한 3)" && grep -q "^orchestration worker-start --spec-file - --task-title ASK X-R1b q1 " "$3" && ! grep -q "type question" "$3" && python3 -c "
+import json
+st = json.load(open(\"orchestration/state/advance.json\")); r = [x for x in json.load(open(\"orchestration/state/ask.json\"))[\"runs\"] if x[\"tid\"] == \"X-R1b\"]
+assert st[\"caps\"][\"X-R1b\"][\"q\"] == 1 and not st[\"caps\"][\"X-R1b\"][\"asked\"], st[\"caps\"]
+assert len(r) == 1 and \"Review blocked 3 times (families: input-shape)\" in r[0][\"q\"] and \"reachable|not reachable\" in r[0][\"q\"], r"' "$o" "$rc" "$W/kf3-launch.log" "$W/kf3.log"
+did=$(python3 -c "import json; print([x for x in json.load(open('orchestration/state/ask.json'))['runs'] if x['tid'] == 'X-R1b'][-1]['dispatch'])")
+python3 - "$W" "$did" <<'PY'
+import json, sys
+W, did = sys.argv[1], sys.argv[2]
+json.dump({"run_w3": [{"id": "msg_r1a", "type": "worker_done", "subject": "ASK X-R1b q1", "read": 0, "created_at": "NOW",
+                       "body": "answer: same family; not reachable — only the test harness passes a dict\napi/r1b.py:1 — callers pass str",
+                       "payload": json.dumps({"dispatchId": did, "outcome": "succeeded"})}]}, open(f"{W}/kf3-inbox.json", "w"))
+PY
+: > "$W/kf3.log"
+o=$($K6 python3 $T/advance.py 2>&1); o2=$($K6 python3 $T/advance.py 2>&1)
+check "회차 상한: 조사 답이 오면 마스터에 선택지 둘(한계를 적고 병합 | 보장 축소)을 질문으로 올린다 — 한 번만" bash -c 'grep -q "^\[판단\] X-R1b: 회차 상한 조사 답(q1): same family; not reachable .* → 마스터에 질문을 올렸다(한계를 적고 병합 | 보장 축소)" <<<"$0" && test "$(grep -c "^orchestration send --to run:run_m3 --type question --subject round cap: X-R1b review 3/3" "$2")" = 1 && grep -q "advance.py --accept X-R1b --limits" "$2" && grep -q "advance.py --decide X-R1b --narrow" "$2" && grep -q "Investigation: same family; not reachable" "$2" && ! grep -q "X-R1b" <<<"$1"' "$o" "$o2" "$W/kf3.log"
+o1=$($K6 python3 $T/advance.py --decide X-R1b --note '한 번 더 조인다' 2>&1); r1=$?; o2=$($K6 python3 $T/advance.py --accept X-R1b 2>&1); r2=$?
+o3=$($K6 python3 $T/advance.py --accept X-R1b --limits 'dict 입력은 시험 하네스에서만 온다 — 형 검사는 다음 작업으로' --dry-run 2>&1)
+check "회차 상한에 걸린 작업: 조이는 결정(--decide)으로 보완을 또 내지 못한다 · --accept는 한계 한 줄이 있어야 한다 · --dry-run은 그대로" bash -c 'test "$1" = 2 && grep -q "검토 회차 상한에 걸린 작업이다" <<<"$0" && test "$3" = 2 && grep -q -- "--limits" <<<"$2" && grep -q "^\[자동\] X-R1b: 한계를 적고 병합 → 보류 해제 · 한계 기록 · 병합 관문(배경)(dry-run)" <<<"$4" && grep -A16 "id: X-R1b" orchestration/tasks.yaml | grep -q "hold:"' "$o1" "$r1" "$o2" "$r2" "$o3"
+o=$($K6 KIT_GATE_SYNC=1 python3 $T/advance.py --accept X-R1b --limits 'dict 입력은 시험 하네스에서만 온다 — 형 검사는 다음 작업으로' 2>&1); rc=$?
+check "advance --accept: 보류 해제 → 한계를 카드·의사결정기록에 → 병합 관문 → merged · 추적표는 ◐에 그 한계(표시가 그대로여도 한계는 적힌다)" bash -c 'test "$1" = 0 && grep -q "^\[자동\] X-R1b: 의사결정기록 D-[0-9]* 기록: " <<<"$0" && grep -q "^\[자동\] X-R1b: 한계를 적고 병합(마스터 결정) → 병합 관문 통과 · status merged" <<<"$0" && grep -A16 "id: X-R1b" orchestration/tasks.yaml | grep -q "status: merged" && ! grep -A16 "id: X-R1b" orchestration/tasks.yaml | grep -q "hold:" && grep -q "한계: dict 입력은 시험 하네스에서만 온다" docs/07_process/02_의사결정기록_*.md && grep -q "dict 입력은 시험 하네스에서만 온다" orchestration/state/cards/X-R1b.yaml && grep -q "R-WEB-001 ① ◐ — dict 입력은 시험 하네스에서만 온다" docs/01_requirements/01_요구사항추적표_*.md && python3 -c "
+import json; assert \"X-R1b\" not in (json.load(open(\"orchestration/state/advance.json\")).get(\"caps\") or {})"' "$o" "$rc"
+: > "$W/kf3-launch.log"; : > "$W/kf3.log"
+o=$($K6 python3 $T/advance.py --decide X-R2b --narrow --note 'dict 입력은 보장에서 뺀다: 호출자는 문자열만 준다' 2>&1); rc=$?
+check "advance --decide --narrow: 마스터가 승인한 보장 축소 → 지금 보장 문구를 앞에 붙여 한 회차 더(조이는 결정과 가른다)" bash -c 'test "$1" = 0 && grep -q "^\[자동\] X-R2b: 보장 축소(마스터 승인) → 보류 해제 · 보완 투입 --suffix r1 · 마스터에 status" <<<"$0" && f=orchestration/state/advance/X-R2b.decision-r1.md && grep -q "^# 보장 축소 (마스터 승인" $f && grep -q "^- G1: 문자열 입력만 받는다" $f && grep -q "보장 밖(축소)" $f && grep -qx -- "--retry $f --suffix r1 X-R2b" "$2" && grep -q "^orchestration send --to run:run_m3 --type status --subject guarantee narrowed (as approved): X-R2b" "$3" && ! grep -A16 "id: X-R2b" orchestration/tasks.yaml | grep -q "hold:" && ! grep -q "허용 목록 꼴로 바꾼다" <<<"$0"' "$o" "$rc" "$W/kf3-launch.log" "$W/kf3.log"
+
+# ── 추적표: 표시는 그대로이고 한계만 바뀔 때 · 쓰기 범위 고치기(KF-51 일부)
+o=$(python3 $T/rec.py rtm R-WEB-001 --mark partial --limit '실제 장비에서는 아직 돌리지 않았다' 2>&1); o2=$(python3 $T/rec.py rtm R-WEB-001 --mark partial --limit '실제 장비에서는 아직 돌리지 않았다' 2>&1); o3=$(python3 $T/rec.py rtm R-WEB-001 --mark partial 2>&1)
+check "rec rtm: 표시가 그대로여도 --limit은 적는다(조용히 넘기지 않는다) — 같은 한계를 또 주면 그대로라고 알린다" bash -c 'grep -q "^R-WEB-001: ① ◐ 그대로 · 한계만 바꿨다 · 한계는 개정이력 줄에 적었다" <<<"$0" && grep -q "R-WEB-001 ① ◐ — 실제 장비에서는 아직 돌리지 않았다" docs/01_requirements/01_요구사항추적표_*.md && grep -q "같은 한계가 이미 개정이력에 있다" <<<"$1" && grep -q "^R-WEB-001: ① ◐ 그대로$" <<<"$2"' "$o" "$o2" "$o3"
+o=$(python3 $T/task_status.py X-B1 --add write_scope tests/test_b1.py 2>&1); rc=$?
+check "task_status --add write_scope: 쓰기 범위에 경로 하나를 더한다(tasks.yaml을 손으로 고치지 않는다)" bash -c 'test "$1" = 0 && grep -q "^X-B1: write_scope +1 → write_scope 2개" <<<"$0" && python3 orchestration/tools/validate_dag.py 2>&1 | grep -q "오류 0"' "$o" "$rc"
+git add -A docs orchestration >/dev/null 2>&1; git commit -qm "kf6 docs" >/dev/null 2>&1
 cp "$W/kf5-launch.real" orchestration/tools/launch.sh
 cd "$W"
 

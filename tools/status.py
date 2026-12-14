@@ -281,8 +281,9 @@ def transitions(s, now=None):
             last[w["kit_id"]] = max(done_at[w["dispatch"]], last.get(w["kit_id"], 0))
     moving, orphan = [], []
     seat = s.get("seat_wait") or {}
+    jobbed = {str(j.get("tid")) for j in ((s.get("jobs") or {}).get("items") or [])}   # 배경 사전 시험·관문을 기다린다(결과는 다음 advance가 받는다)
     for i in s.get("running") or []:
-        if i in live or i in seat:   # 자리 대기: 검토·보완 투입이 구독 상한 때문에 미뤄져 있다(다음 advance가 낸다)
+        if i in live or i in seat or i in jobbed:   # 자리 대기: 검토·보완 투입이 구독 상한 때문에 미뤄져 있다(다음 advance가 낸다)
             continue
         age = now - last[i] if i in last else None
         (moving if age is not None and 0 <= age <= grace else orphan).append((i, age))
@@ -418,6 +419,15 @@ def collect(repo, cfg, a):
         out["seat_wait"] = {str(w["tid"]): {"kind": w.get("kind"), "since": w.get("ts")} for w in wl if isinstance(w, dict) and w.get("tid")}
     except Exception:  # noqa: BLE001
         out["seat_wait"] = {}
+    try:   # 배경 작업 줄(병합 관문·사전 시험: jobs.py)과 지금 도는 키트 도구 — 사전 시험을 기다리는 작업을 고아·전이 누락으로 보지 않는다
+        import jobs
+        out["jobs"] = jobs.snapshot(repo)
+    except Exception:  # noqa: BLE001
+        out["jobs"] = {"items": [], "runner": False}
+    try:
+        out["tools_running"] = [list(x) for x in kitlib.run_holders(repo, phase=True)]
+    except Exception:  # noqa: BLE001
+        out["tools_running"] = []
     try:
         out["review_rounds"] = review_rounds(repo, tasks)
     except Exception:  # noqa: BLE001
@@ -660,6 +670,22 @@ QUOTA_STOP_RX = re.compile(r"quota (?:reached|exceeded)|hit your (?:usage )?limi
 QUOTA_NOISE_RX = re.compile(r"Error:|Exception|Traceback|assert|FAILED|must |should ", re.I)
 
 
+# 일시 용량 오류(공급자 쪽이 잠깐 받지 못한다: xAI 'resource-exhausted' · overloaded · at capacity). 사용량 한도가 아니다 —
+# 같은 워커를 잠깐 뒤에 다시 돌리면 이어진다. 한도 문구(QUOTA_SCREEN_RX)를 먼저 보고, 그다음에 이것을 본다.
+TRANSIENT_RX = re.compile(r"resource[-_ ]?exhausted|\boverloaded(?:_error)?\b|at capacity|capacity (?:error|exceeded|reached|limit|constraints?)|"
+                          r"insufficient capacity|(?:temporarily|currently) unavailable|service unavailable|server (?:is )?busy|"
+                          r"try again (?:later|shortly|in a (?:few )?(?:moment|second|minute)s?)", re.I)
+
+
+def transient_match(lo):
+    """escalation 메일 Last output의 끝 12줄에서 일시 용량 오류 문구 → 그 줄 | None(검토 대상 문서의 글이 섞이지 않게 끝만 본다)."""
+    lines = [ln.strip() for ln in str(lo or "").splitlines() if ln.strip()][-12:]
+    for ln in reversed(lines):
+        if len(ln) < 400 and TRANSIENT_RX.search(ln):
+            return " ".join(re.sub(r"^[\sⓘℹ•*>\-│|⚠✗✖×]+", "", ln).split())[:160]
+    return None
+
+
 def errored(m):
     """errored escalation인가: payload stopReason(--full일 때만 온다) · 제목('Worker stopped on an error') · 본문('ended its turn on an error')."""
     pl = kitlib.msg_payload(m)
@@ -692,6 +718,11 @@ def turn_stops(repo, o, rows, skip, tasks=None):
         return bool(r.get("kit_id")) and str((tasks or {}).get(r["kit_id"], {}).get("status", "")).lower() == "merged"
     found, errs = {}, {}
     live = {w["dispatch"] for w in o.get("workers") or []}
+    try:   # 일시 용량 오류로 한 번 재개시킨 기록(quota_switch.transient) {dispatch: {ts, ...}}
+        import store
+        resumed = store.kv_get(repo, "transient", {}) or {}
+    except Exception:  # noqa: BLE001
+        resumed = {}
     for m in o.get("escalations") or []:
         did = kitlib.msg_payload(m).get("dispatchId")
         if not did or did in done or did in found or stale(did) or not errored(m) or closed(did):
@@ -712,6 +743,16 @@ def turn_stops(repo, o, rows, skip, tasks=None):
             continue
         if ev:
             found[did] = dict(info(did), kind="filter", evidence=ev, source="메일 Last output", message=m.get("id"))
+            continue
+        tm = transient_match(lo) if did in live else None
+        rs = resumed.get(did) if tm else None
+        at = kitlib.msg_epoch(m)
+        if tm and rs and at <= float(rs.get("ts") or 0):
+            continue      # 이미 한 번 재개시킨 그 멈춤이다: 워커는 이어서 하고 있다(다시 멈추면 새 escalation이 온다)
+        if tm and rs:     # 재개 뒤에 다시 멈췄다: 잠깐이 아니다 → 이 구독을 쉬게 하고 다른 구독으로 넘긴다(한도 정지와 같은 길)
+            found[did] = dict(info(did), kind="capacity", evidence=tm, source="메일 Last output · 재개 뒤 반복", message=m.get("id"))
+        elif tm:
+            errs[did] = dict(info(did), message=m.get("id"), handled=kitlib.msg_handled(m), kind="transient", evidence=tm, at=at)
         else:
             errs[did] = dict(info(did), message=m.get("id"), handled=kitlib.msg_handled(m))
     for did in live:
@@ -997,6 +1038,25 @@ def scope_lines(s):
     return out
 
 
+def tick_lines(s, now=None):
+    """한 바퀴가 길게 붙잡혀 있는가 · 배경 작업 줄이 밀렸는가. 바퀴가 도는 동안에는 투입도 메일도 기다린다(현장: 23분짜리 바퀴가 두 번 이어졌다)."""
+    now = now or time.time()
+    cfg = s.get("_cfg") or {}
+    warn = kitlib.cfg_get(cfg, "status.tick_warn_min", 10)
+    warn = float(10 if warn in (None, "") else warn) * 60
+    out = []
+    for name, pid, ts, ph in s.get("tools_running") or []:
+        if name == "advance" and pid != os.getpid() and warn and ts and now - float(ts) > warn:
+            out.append(f"바퀴 지연: advance가 {int((now - float(ts)) // 60)}분째 돈다(pid {pid}" + (f" · {ph} 중" if ph else "") + ") → 그동안 투입·메일 처리가 기다린다. "
+                       "끝나기를 기다린다(끊지 않는다). 되풀이되면 kit.yaml flow.gate_background를 켠다(관문·사전 시험을 배경으로)")
+    try:
+        import jobs
+        out += jobs.stall_lines(s.get("jobs") or {}, cfg, now)
+    except Exception:  # noqa: BLE001
+        pass
+    return out
+
+
 def cooldown_note(name, cd, caps):
     """'grok 1439분(슬롯 2 · 이유)' — 쿨다운은 이유를 같이 적는다: 한도인지, 꺼진 에이전트·신뢰 폴더 때문인지에 따라 푸는 법이 다르다."""
     why = " ".join(str(cd.get("reason") or "").split())[:60]
@@ -1059,9 +1119,17 @@ def stall_lines(s, stale_min):
             lines.append(f"한도 정지 {who_}: \"{x['evidence']}\" ({x.get('source', '?')}, 사용량 조회에는 안 잡힘) · {x.get('model') or x.get('agent') or '?'} → "
                          "python3 orchestration/tools/quota_switch.py (다른 구독으로 이어받기, 이 구독은 쿨다운)")
             continue
+        if x.get("kind") == "capacity":
+            lines.append(f"용량 오류 반복 {who_}: \"{x['evidence']}\" (한 번 재개시켰는데 다시 멈췄다) · {x.get('model') or x.get('agent') or '?'} → "
+                         "python3 orchestration/tools/quota_switch.py (다른 구독으로 이어받기, 이 구독은 잠깐 쿨다운)")
+            continue
         lines.append(f"필터 중단 {who_}: \"{x['evidence']}\" ({x.get('source', '?')}) · {x.get('model') or x.get('agent') or '?'} → "
                      "python3 orchestration/tools/quota_switch.py (다른 구독으로 이어받기, 이 모델은 이 작업 후보에서 뺀다)")
     for x in s.get("error_stops") or []:
+        if x.get("kind") == "transient":
+            lines.append(f"일시 오류 {x.get('kit_id') or x.get('title') or '?'} ({x['dispatch']}): \"{x.get('evidence', '')}\" — 공급자 용량 오류다(한도·필터 아님) → "
+                         "다음 advance.py --tick이 같은 워커를 한 번 재개시킨다(손으로 넘기지 않는다). 다시 멈추면 '용량 오류 반복'으로 올라온다")
+            continue
         lines.append(f"오류 중단 {x.get('kit_id') or x.get('title') or '?'} ({x['dispatch']}): Orca escalation stopReason=errored, "
                      f"차단 문구는 못 찾음 → 메일 {x.get('message')}의 Last output·worker-read로 확인(한도면 '한도 정지', 필터면 문구를 키트에 알린다)")
     for w in o["workers"]:
@@ -1119,6 +1187,7 @@ def stall_lines(s, stale_min):
                          f"(기준 {int(float(kitlib.cfg_get(s.get('_cfg') or {}, 'status.context_warn_k', 300) or 300))}k) → "
                          "호출마다 이만큼 다시 읽는다. 끝난 묶음까지 커밋하고 부분 완료로 넘기게 하거나 다음 작업은 더 작게 자른다")
     lines += hygiene_lines(s, {w["kit_id"] for w in o["workers"]} if not o.get("error") else None)
+    lines += tick_lines(s, now)
     lines += root_context_lines(s)
     lines += cooldown_lines(s)
     lines += slot_lines(s)
@@ -1229,6 +1298,16 @@ def print_report(s, a):
         kn = {"review": "검토", "retry": "보완", "new": "작업"}
         print("- 자리 대기 " + ", ".join(f"{i}({kn.get(v.get('kind'), v.get('kind') or '?')})" for i, v in sorted(sw_.items()))
               + ": 구독이 모두 동시 상한·한도라 투입을 미뤘다 → 자리가 나면 advance.py가 낸다(손으로 내지 않는다)")
+    try:
+        import jobs
+        jb = jobs.brief(s.get("jobs") or {})
+    except Exception:  # noqa: BLE001
+        jb = ""
+    if jb:
+        print(f"- 배경 작업 {jb}: 병합 관문·사전 시험은 바퀴 밖에서 돈다 → 결과는 다음 advance.py가 받는다(손으로 다시 돌리지 않는다)")
+    for name, pid, ts, ph in s.get("tools_running") or []:
+        if name == "advance" and pid != os.getpid() and ts and time.time() - float(ts) > 120:
+            print(f"- 바퀴 도는 중: advance {int((time.time() - float(ts)) // 60)}분째(pid {pid}" + (f" · {ph} 중" if ph else "") + ")")
     rl = review_rounds_line(s.get("review_rounds"))
     if rl:
         print(f"## {rl}")
