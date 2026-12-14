@@ -35,6 +35,8 @@
 | 상주 매니저 없이 돌리기(정해진 전이·투입은 스크립트, `[판단]`·질문만 짧은 새 판단 세션에) | Orca 터미널의 일반 셸에서 `orchestration/tools/drive.py` (kit.yaml `drive:`·`flow.auto_gate`). 이때 이 문서의 메일함 운영 절은 스크립트가 대신한다 |
 | 병합 관문(req → 통합 브랜치: 병합·build·전체 시험·기록·반영·merged를 한 번에. 실패면 통합 브랜치 그대로) | `python3 orchestration/tools/gate.py [--dry-run] <ID>` (`flow.auto_gate: true`면 advance가 자동으로, 배경 줄에서) |
 | 배경 작업 줄 보기(도는 관문·사전 시험, 기다리는 것, 아직 받지 않은 결과) | `python3 orchestration/tools/jobs.py` — 결과는 `advance.py`가 받는다. 대기 중인 것을 빼려면 `jobs.py --drop <ID>` |
+| 사전 시험이 무엇을 돌릴지 보기(바뀐 모듈의 시험만인지, 전체인지와 그 까닭) | `python3 orchestration/tools/gate.py --check --dry-run <ID>` |
+| 쉬는 시험 임시 폴더 지우기('임시 폴더 여유 적음'일 때) | `python3 orchestration/tools/worktree_sweep.py --test-tmp --apply` |
 | 회차 상한에 걸린 작업 닫기(마스터의 답대로) | 한계를 적고 병합: `python3 orchestration/tools/advance.py --accept <ID> --limits '<남기는 한계>'`(보류 해제 → 카드·의사결정기록에 한계 → 병합 관문 → 추적표 ◐). 보장 축소: `task_status.py <ID> --rm/--add guarantees …` 뒤 `advance.py --decide <ID> --narrow --note '<결정>'`(한 회차 더). 상한: `kit.yaml flow.max_rounds`(기본 5, 후속 작업 3) · 작업의 `max_rounds` |
 | 효과 지표(처리 시간·겹침·재작업·복구·자동 전이) | `python3 orchestration/tools/metrics.py --since 7d [--tokens]` (이정표마다 지표 문서에) |
 | 전체 시험 동시 수 제한 | `orchestration/tools/slot.sh test -- <시험 명령>` (줄은 status.py의 '슬롯 대기'·'슬롯 줄', 수는 kit.yaml `slots.test`) |

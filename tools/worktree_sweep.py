@@ -264,12 +264,13 @@ def remove(repo, cfg, info, log):
     hook = os.environ.get("KIT_CLEANUP_HOOK") or kitlib.cfg_get(cfg, "run.cleanup_hook", "")
     if hook and os.access(hook if os.path.isabs(hook) else repo / hook, os.X_OK):
         subprocess.run([str(hook if os.path.isabs(hook) else repo / hook), info["name"]], capture_output=True)
-    try:   # run_logged.sh가 이 워크트리에 준 시험 임시 폴더(<임시>/kit-pt-<uid>/<경로의 cksum>)
+    try:   # run_logged.sh가 이 워크트리에 준 시험 임시 폴더(<자리>/<경로의 cksum>. 자리는 test_tmp_parents)
         ck = subprocess.run(["cksum"], input=info["path"].encode(), capture_output=True, timeout=10).stdout.split()
-        pt = Path(os.environ.get("TMPDIR") or "/tmp") / f"kit-pt-{os.getuid()}" / (ck[0].decode() if ck else "-")
-        if ck and pt.is_dir() and pt.parent.name.startswith("kit-pt-"):
-            import shutil
-            shutil.rmtree(pt, ignore_errors=True)
+        for par in test_tmp_parents():
+            pt = par / (ck[0].decode() if ck else "-")
+            if ck and pt.is_dir():
+                import shutil
+                shutil.rmtree(pt, ignore_errors=True)
     except (OSError, subprocess.SubprocessError, AttributeError):
         pass
     if info.get("kit_id"):
@@ -363,6 +364,105 @@ def sweep(repo, cfg, apply=False, orphans=False, idle_min=60, quiet=False, limit
     return (res, done), None
 
 
+def test_tmp_parents():
+    """run_logged.sh가 시험 임시 폴더를 두는 자리들(있을 수 있는 곳 모두): KIT_PT_ROOT · <임시>/kit-pt-<uid> · <캐시>/orca-kit/pt."""
+    out = []
+    if os.environ.get("KIT_PT_ROOT", "").strip():
+        out.append(Path(os.environ["KIT_PT_ROOT"].strip()))
+    try:
+        out.append(Path(os.environ.get("TMPDIR") or "/tmp") / f"kit-pt-{os.getuid()}")
+    except AttributeError:
+        pass
+    home = os.environ.get("HOME", "").strip()
+    cache = os.environ.get("XDG_CACHE_HOME", "").strip() or (str(Path(home) / ".cache") if home else "")
+    if cache:
+        out.append(Path(cache) / "orca-kit" / "pt")
+    return list(dict.fromkeys(out))
+
+
+def _newest(p):
+    """폴더와 두 단계 아래까지에서 가장 최근에 바뀐 시각(pytest는 회차마다 <root>/pytest-of-<사용자>/pytest-<n>을 만든다)."""
+    best = 0.0
+    try:
+        best = p.stat().st_mtime
+        for a in os.scandir(p):
+            best = max(best, a.stat(follow_symlinks=False).st_mtime)
+            if a.is_dir(follow_symlinks=False):
+                for b in os.scandir(a.path):
+                    best = max(best, b.stat(follow_symlinks=False).st_mtime)
+    except OSError:
+        pass
+    return best
+
+
+def sweep_test_tmp(cfg, apply=True, now=None, budget_s=15):
+    """쉬는 시험 임시 폴더를 지운다 → [(경로, 까닭)] (apply가 아니면 지울 것만).
+    워크트리가 없어진 폴더(.kit-top에 적힌 경로가 없다)는 30분 쉬었으면, 워크트리가 살아 있는 폴더는 cleanup.test_tmp_idle_h(기본 24)시간 쉬었으면,
+    표식이 없는 옛 폴더는 6시간 쉬었으면 지운다. 0이면 살아 있는 워크트리의 폴더는 두고 나머지만 본다. 다른 프로젝트의 폴더도 같은 규칙이다
+    (같은 사용자의 자리를 함께 쓴다) — 지우는 것은 pytest가 남긴 지난 회차의 임시 파일뿐이다."""
+    import shutil
+    now = now or time.time()
+    v = kitlib.cfg_get(cfg or {}, "cleanup.test_tmp_idle_h", 24)
+    try:
+        live_h = float(24 if v in (None, "") else v)
+    except (TypeError, ValueError):
+        live_h = 24.0
+    t0, out = time.time(), []
+    for par in test_tmp_parents():
+        try:
+            kids = [e for e in os.scandir(par) if e.is_dir(follow_symlinks=False) and e.name.isdigit()]
+        except OSError:
+            continue
+        for e in kids:
+            if budget_s and time.time() - t0 > budget_s:
+                return out
+            p = Path(e.path)
+            try:
+                top = (p / ".kit-top").read_text(encoding="utf-8").strip()
+            except OSError:
+                top = ""
+            idle = now - _newest(p)
+            if top and not Path(top).exists():
+                lim, why = 1800, "워크트리 없음"
+            elif top:
+                lim, why = live_h * 3600, f"{live_h:g}시간 쉼"
+            else:
+                lim, why = 6 * 3600, "표식 없는 옛 폴더"
+            if lim <= 0 or idle < lim:
+                continue
+            if apply:
+                shutil.rmtree(p, ignore_errors=True)
+            out.append((str(p), why))
+    return out
+
+
+def tmp_state(cfg):
+    """임시 폴더의 여유 → {path, free_pct, free_gb, roots: [(자리, 폴더 수)]} | None(여유 충분·모름). status.tmp_free_warn_pct(기본 20, 0이면 끔)."""
+    import shutil
+    v = os.environ.get("KIT_TMP_WARN_PCT", "").strip() or kitlib.cfg_get(cfg or {}, "status.tmp_free_warn_pct", 20)
+    try:
+        warn = float(20 if v in (None, "") else v)
+    except (TypeError, ValueError):
+        warn = 20.0
+    tmp = os.environ.get("TMPDIR") or "/tmp"
+    if warn <= 0:
+        return None
+    try:
+        du = shutil.disk_usage(tmp)
+    except OSError:
+        return None
+    pct = du.free * 100.0 / du.total if du.total else 100.0
+    if pct >= warn:
+        return None
+    roots = []
+    for par in test_tmp_parents():
+        try:
+            roots.append((str(par), sum(1 for e in os.scandir(par) if e.is_dir(follow_symlinks=False))))
+        except OSError:
+            continue
+    return {"path": tmp, "free_pct": pct, "free_gb": du.free / 2 ** 30, "roots": [r for r in roots if r[1]]}
+
+
 def backlog(repo):
     """지난 정리가 남긴 '지워도 되는 워크트리' 수(모르면 0)."""
     try:
@@ -390,6 +490,8 @@ def main(argv=None):
     ap.add_argument("--limit", type=int, default=0, help="--apply: 한 번에 지울 최대 수(0 = 전부)")
     ap.add_argument("--budget", type=int, default=90, help="--apply: 지우는 데 쓸 최대 초(기본 90, 0 = 제한 없음). 남은 것은 다시 돌리면 잇는다")
     ap.add_argument("--brief", action="store_true", help="'남겨 둠' 목록은 수만 보인다(줄 수를 줄인다)")
+    ap.add_argument("--test-tmp", dest="test_tmp", action="store_true",
+                    help="쉬는 시험 임시 폴더(run_logged.sh의 pytest 임시 폴더)만 본다. --apply면 지운다")
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--merged", nargs=2, metavar=("HEAD", "REF"),
                     help="HEAD가 REF에 들어 있는지만 본다: 'ancestor'(그대로 병합) 또는 'content'(내용만 옮김)를 찍고 0, 아니면 1 (cleanup_worker.sh가 쓴다)")
@@ -401,6 +503,12 @@ def main(argv=None):
         print(how)
         return 0 if ok else 1
     cfg = kitlib.load_config(repo, a.config)
+    if a.test_tmp:
+        got = sweep_test_tmp(cfg, apply=a.apply, budget_s=a.budget)
+        for p, why in got:
+            print(f"{'지움' if a.apply else '지울 것'}: {p} ({why})")
+        print(f"시험 임시 폴더 {len(got)}개" + (" 지움" if a.apply else " — 지우려면 --apply") + f" (자리: {', '.join(str(x) for x in test_tmp_parents())})")
+        return 0
     r, err = sweep(repo, cfg, a.apply, a.orphans, a.idle_min, limit=a.limit, budget_s=a.budget)
     if err:
         print(err, file=sys.stderr)

@@ -36,6 +36,8 @@ chmod +x "$B"/*; export PATH="$B:$PATH" KIT_ORCA_HOME="$W/orca-home" XDG_CACHE_H
 unset KIT_GATE_ROOT
 # 앞의 시험들은 관문·사전 시험을 바퀴 안에서 돌린다(flow.gate_background: false와 같은 길). 배경 줄(jobs.py)은 [kf6]에서 따로 켜고 본다
 export KIT_GATE_SYNC=1
+# 이 장비의 진짜 임시 폴더는 건드리지 않는다(쉬는 시험 임시 폴더 정리 · 임시 폴더 여유 경고는 [kf7]에서 만든 자리로 본다)
+export KIT_NO_TMP_SWEEP=1 KIT_TMP_WARN_PCT=0
 pass=0; fail=0
 ok()  { pass=$((pass+1)); echo "  ok   $1"; }
 bad() { fail=$((fail+1)); echo "  FAIL $1"; }
@@ -2305,38 +2307,33 @@ check "gate --check: 통합 브랜치 단독으로도 같은 단계가 떨어지
 test "$1" = 5 && grep -q "사전 시험 중단(X-PT): 통합 브랜치 int/api(.*) 단독으로도 test 실패" <<<"$0" && test "$2" = 2 && test "$(git rev-parse int/api)" = "$6" &&
 test "$3" = 5 && test "$4" = 3 && grep -q "앞서 확인한 결과" <<<"$5"' "$bo1" "$brc1" "$bn1" "$brc2" "$bn2" "$bo2" "$pt_api"
 # v0.20.1(Astra 검토): 연결된 워크트리에서 불러도 같은 관문 잠금을 잡는다
-check "gate: 연결된 워크트리에서 불러도 공용 관문 잠금 하나를 잡는다" python3 - "$T" "$W/wt-pt" <<'PYLOCK'
-import fcntl, sys
+check "gate: 연결된 워크트리에서 불러도 공용 git 폴더의 관문 잠금을 잡는다(저장소에 하나 또는 통합 브랜치별)" python3 - "$T" "$W/wt-pt" <<'PYLOCK'
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 sys.path.insert(0, sys.argv[1])
 import gate, kitlib
 repo = Path(sys.argv[2])
-shared = kitlib.slots_dir(Path.cwd()).parent / "gate/.lock"
+shared = kitlib.slots_dir(Path.cwd()).parent / "gate"
 cfg = kitlib.load_config(Path.cwd())
 _, tasks = kitlib.all_tasks(Path.cwd(), cfg)
-original = kitlib.locked
+seen = []
 class Contended(Exception):
     pass
 
-def probe(*args, **kwargs):
-    lock = original(*args, **kwargs)
-    with lock.path.open("a") as f:
-        try:
-            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            raise Contended
-    raise AssertionError(f"independent gate lock: {lock.path}")
+def probe(path, block=True):
+    seen.append(Path(path))
+    raise Contended
 
-with shared.open("r") as held, patch.object(kitlib, "locked", probe):
-    fcntl.flock(held, fcntl.LOCK_EX)
+with patch.object(gate, "_flock", probe):
     try:
         gate.run_one(repo, cfg, tasks, "X-PT", SimpleNamespace(check=True, dry_run=False, force=False))
     except Contended:
         pass
     else:
-        raise AssertionError("gate did not take the shared lock")
+        raise AssertionError("gate did not take a gate lock")
+assert seen[0].parent == shared and seen[0].name in (".lock", "wt-int-api.lock"), seen
 PYLOCK
 gate_wt="$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import kitlib; print(kitlib.gate_root(".") / "int-api")' "$T")"
 check "gate: 관문 워크트리는 저장소 .git 밖에 둔다(웹 빌드 도구가 .git 아래 모듈을 내주지 않는다)" bash -c 'case "$0" in "$(git rev-parse --absolute-git-dir)"/*) exit 1;; esac; test -e "$0/.git"' "$gate_wt"
@@ -4871,7 +4868,7 @@ cp "$W/kf4-kit.pre2" orchestration/kit.yaml
 mkdir -p "$W/kf4-pt"; (cd "$W/kf4-pt" && git init -q . && printf 'echo "root=$PYTEST_DEBUG_TEMPROOT"\n' > t.sh)
 o=$(cd "$W/kf4-pt" && TMPDIR="$W/kf4-tmp" bash "$G/$T/run_logged.sh" 20 "$W/kf4-pt/x.log" -- bash t.sh >/dev/null 2>&1; cat "$W/kf4-pt/x.log")
 o2=$(cd "$W/kf4-pt" && PYTEST_DEBUG_TEMPROOT=/keep/mine bash "$G/$T/run_logged.sh" 20 "$W/kf4-pt/y.log" -- bash t.sh >/dev/null 2>&1; cat "$W/kf4-pt/y.log")
-check "run_logged: 시험 임시 폴더를 워크트리마다 따로 준다(PYTEST_DEBUG_TEMPROOT) — 이미 정해져 있으면 그대로" bash -c 'r=$(grep -o "root=.*" <<<"$0" | head -1); d=${r#root=}; case "$d" in "$2"/kf4-tmp/kit-pt-*/[0-9]*) test -d "$d" ;; *) exit 1 ;; esac && grep -q "^root=/keep/mine" <<<"$1"' "$o" "$o2" "$W"
+check "run_logged: 시험 임시 폴더를 워크트리마다 따로 준다(PYTEST_DEBUG_TEMPROOT) — 이미 정해져 있으면 그대로" bash -c 'r=$(grep -o "root=.*" <<<"$0" | head -1); d=${r#root=}; case "$d" in "$2"/kf4-tmp/kit-pt-*/[0-9]*|"$2"/cache/orca-kit/pt/[0-9]*) test -d "$d" ;; *) exit 1 ;; esac && grep -q "^root=/keep/mine" <<<"$1"' "$o" "$o2" "$W"
 check "gate.tmp_vanished: 실패 0·오류만·임시 폴더 FileNotFoundError일 때만 참(진짜 실패가 섞이면 거짓)" python3 - <<'PY'
 import sys, tempfile, os
 sys.path.insert(0, "orchestration/tools")
@@ -5247,7 +5244,7 @@ o2=$(TMPDIR="$GD" KIT_GUARD_ROLE=manager python3 $T/guard.py <<<'{"session_id":"
 check "guard: 매니저가 tasks.yaml·추적표·의사결정기록을 손으로 고치려 하면 쓰기 도구를 알린다" bash -c 'grep -q "does not hand-edit tasks.yaml" <<<"$0" && grep -q "task_status.py <ID> --add|--rm" <<<"$0" && grep -q "rec.py decide" <<<"$1"' "$o" "$o2"
 echo "[kf6] v0.30 배경 관문·사전 시험(KF-52) · 일시 용량 오류(KF-49) · 회차 상한(KF-50) · 추적표 한계만 바꾸기"
 G="$W/kf3"; cd "$G"; T=orchestration/tools
-K6="$K5 KIT_RUN_WAIT=5 KIT_GATE_SYNC= KIT_GATE_ROOT=$W/kf6-gate"
+K6="$K5 KIT_RUN_WAIT=5 KIT_GATE_SYNC= KIT_GATE_ROOT=$W/kf6-gate KIT_GATE_PARALLEL=1"   # 동시 실행은 [kf7]에서 본다
 # 투입은 대역으로(무엇을 투입하려 했는지만 적는다. 끝에서 진짜로 되돌린다)
 cat > orchestration/tools/launch.sh <<'SH'
 #!/usr/bin/env bash
@@ -5388,7 +5385,7 @@ for _ in range(240):      # 실행기가 셋을 끝낼 때까지(최대 60초)
         break
     time.sleep(0.25)
 PY
-check "배경 실행기: 하나씩, 관문을 사전 시험보다 먼저 돌리고 결과(rc)를 줄에 남긴다 — 끝나면 작업 Run에 깨우는 메일" python3 - "$W/kf3.log" <<'PY'
+check "배경 실행기(동시 실행 1): 하나씩, 관문을 사전 시험보다 먼저 돌리고 결과(rc)를 줄에 남긴다 — 끝나면 작업 Run에 깨우는 메일" python3 - "$W/kf3.log" <<'PY'
 import json, subprocess, sys
 snap = json.loads(subprocess.run([sys.executable, "orchestration/tools/jobs.py", "--json"], capture_output=True, text=True).stdout)
 it = {j["tid"]: j for j in snap["items"]}
@@ -5615,6 +5612,325 @@ check "rec rtm: 표시가 그대로여도 --limit은 적는다(조용히 넘기�
 o=$(python3 $T/task_status.py X-B1 --add write_scope tests/test_b1.py 2>&1); rc=$?
 check "task_status --add write_scope: 쓰기 범위에 경로 하나를 더한다(tasks.yaml을 손으로 고치지 않는다)" bash -c 'test "$1" = 0 && grep -q "^X-B1: write_scope +1 → write_scope 2개" <<<"$0" && python3 orchestration/tools/validate_dag.py 2>&1 | grep -q "오류 0"' "$o" "$rc"
 git add -A docs orchestration >/dev/null 2>&1; git commit -qm "kf6 docs" >/dev/null 2>&1
+echo "[kf7] v0.31 관문 처리량(KF-55: 사전 시험 범위 · 통합 브랜치별 병합 · 동시 실행 · 부하) · 시험 임시 폴더(KF-56) · 주간 한도 문구(KF-54)"
+G="$W/kf3"; cd "$G"; T=orchestration/tools
+K7="$K5 KIT_RUN_WAIT=5 KIT_GATE_SYNC= KIT_GATE_ROOT=$W/kf7-gate KIT_JOBS_POLL=0.2 KIT_GATE_POLL=0.2"
+cp orchestration/tools/launch.sh "$W/kf7-launch.real"; cp orchestration/kit.yaml "$W/kf7-kit.yaml"; cp orchestration/tasks.yaml "$W/kf7-tasks.yaml"
+cat > orchestration/tools/launch.sh <<'SH'
+#!/usr/bin/env bash
+for last; do :; done
+echo "$*" >> "${KF3_LAUNCH_LOG:-/dev/null}"; echo "[$last]"; echo "  투입됨"
+SH
+chmod +x orchestration/tools/launch.sh
+check "init: kit.yaml에 새 키(flow.pretest · gate.parallel · gate.load · jobs.wait_warn_minutes · test_tmp_idle_h · tmp_free_warn_pct) · 절차 문서" python3 - <<'PY'
+import sys, yaml; sys.path.insert(0, "orchestration/tools")
+c = yaml.safe_load(open("orchestration/kit.yaml", encoding="utf-8"))
+f = c["flow"]
+assert f["pretest"] == {"scope": "affected", "cmd": "", "always": "auto", "map": {}, "full_on": [], "ignore": []}, f["pretest"]
+assert f["gate"]["parallel"] == "auto" and f["gate"]["load"] == {"soft": 1.0, "hard": 1.5} and f["jobs"]["wait_warn_minutes"] == 30, f["gate"]
+assert c["cleanup"]["test_tmp_idle_h"] == 24 and c["status"]["tmp_free_warn_pct"] == 20
+st = open("orchestration/sessions/procedures/stall.md", encoding="utf-8").read()
+assert "'배경 작업 대기'" in st and "'임시 폴더 여유 적음'" in st and "worktree_sweep.py --test-tmp --apply" in st
+ms = open("orchestration/sessions/MASTER.md", encoding="utf-8").read()
+assert "관문은 여럿이 함께 돈다" in ms and "한 번에 하나다" not in ms
+assert "gate.py --check --dry-run <ID>" in open("orchestration/sessions/procedures/manager-ops.md", encoding="utf-8").read()
+PY
+
+# ── 동시 실행 수와 부하
+printf '10.0 9 9 1/1 1\n' > "$W/kf7-load"
+check "kitlib.gate_parallel · gate_cap: 기본은 시험 자리 수(slots.test) · 숫자·1(끔) · load가 코어 × 1.0을 넘으면 절반(올림), × 1.5를 넘으면 하나 · soft 0이면 보지 않는다" env KIT_LOADAVG_FILE="$W/kf7-load" KIT_CORES=8 python3 - <<'PY'
+import os, sys; sys.path.insert(0, "orchestration/tools")
+import kitlib
+c = {"slots": {"test": 3}}
+g = lambda **k: dict(c, flow={"gate": k})
+assert kitlib.gate_parallel({}) == 1 and kitlib.gate_parallel(c) == 3
+assert [kitlib.gate_parallel(g(parallel=v)) for v in (1, 2, "auto", False, "x", 99)] == [1, 2, 3, 1, 1, 16]
+os.environ["KIT_GATE_PARALLEL"] = "4"; assert kitlib.gate_parallel(c) == 4; del os.environ["KIT_GATE_PARALLEL"]
+p = os.environ["KIT_LOADAVG_FILE"]
+def at(load, cfg=c):
+    open(p, "w").write(f"{load} 1 1 1/1 1\n"); return kitlib.gate_cap(cfg)
+assert at(7.9) == (3, "") and at(8.0) == (3, "")
+n, why = at(9); assert n == 2 and "load 9 > 코어 8 × 1" in why, (n, why)
+n, why = at(12.5); assert n == 1 and "× 1.5" in why, (n, why)
+assert at(99, g(load={"soft": 0})) == (3, "")
+assert at(99, g(parallel=1)) == (1, "")
+n, _ = at(20, g(load={"soft": 2, "hard": 4})); assert n == 2
+PY
+
+# ── 사전 시험 범위
+mkdir -p "$W/kf7-tree"/{api,web,common,contracts,docs,scripts,tests/api,tests/web,tests/contract,pay,configs}
+( cd "$W/kf7-tree" && : > api/a.py && : > tests/api/test_a.py && : > tests/web/test_w.py && : > tests/contract/test_c.py && : > tests/test_root.py && : > tests/helper.py \
+  && printf '#!/bin/sh\nset -eu\nuv run pytest -q "$@"\n' > scripts/test.sh && printf '#!/bin/sh\nmake check\n' > scripts/other.sh && : > pay/p.py )
+check "gate.auto_pretest_cmd: pytest를 직접 부르는 명령·인자를 pytest에 넘기는 스크립트만 알아본다 — 이미 경로를 준 명령·셸 연산자·다른 도구는 짐작하지 않는다" python3 - "$W/kf7-tree" <<'PY'
+import sys; sys.path.insert(0, "orchestration/tools")
+import gate
+t = gate.FsTree(sys.argv[1])
+ok = ["pytest -q", "uv run --locked pytest -q -n 4", "python -m pytest -x", "FOO=1 python3 -m pytest", "scripts/test.sh", "sh scripts/test.sh -x"]
+no = ["pytest tests", "pytest -q tests/api", "npm test", "make test", "pytest -q && echo ok", "scripts/other.sh", "scripts/missing.sh", "pytest $(ls)", "", "scripts/test.sh tests/api"]
+for c in ok:
+    assert gate.auto_pretest_cmd(c, t) == c + " {tests}", c
+for c in no:
+    assert gate.auto_pretest_cmd(c, t) == "", c
+PY
+check "gate.pretest_scope: 바뀐 모듈의 시험 + 늘 도는 시험(계약·tests/ 바로 아래) — 문서·증적은 무관 · 어느 모듈에도 들지 않는 변경·시험 경로 없는 모듈·모르는 명령은 전체" python3 - "$W/kf7-tree" <<'PY'
+import sys; sys.path.insert(0, "orchestration/tools")
+import gate
+t = gate.FsTree(sys.argv[1])
+cfg = {"modules": [{"key": "api"}, {"key": "web"}, {"key": "pay"}]}
+S = lambda ch, cfg=cfg, task=None, cmd="scripts/test.sh": gate.pretest_scope(cfg, task or {}, t, ch, cmd, "docs/06_evidence/")
+r = S(["api/a.py", "docs/x.md", "docs/06_evidence/X-1/report.md", "README.md", "orchestration/tasks.yaml"])
+assert not r["full"] and r["tests"] == ["tests/api", "tests/contract", "tests/test_root.py"], r
+assert r["cmd"] == "scripts/test.sh tests/api tests/contract tests/test_root.py" and "모듈 api" in r["why"] and "변경 5개" in r["why"], r
+r = S(["api/a.py", "tests/web/test_w.py"]); assert r["tests"][:2] == ["tests/api", "tests/web"], r
+for ch, word in ((["api/a.py", "common/util.py"], "common/util.py는 어느 모듈에도 들지 않는다"), (["contracts/c.py"], "어느 모듈에도"), (["pyproject.toml"], "어느 모듈에도"),
+                 (["configs/api.yaml"], "어느 모듈에도"), (["tests/helper.py"], "어느 모듈에도"), (["pay/p.py"], "모듈 pay의 시험 경로를 못 찾았다")):
+    r = S(ch); assert r["full"] and r["cmd"] == "scripts/test.sh" and word in r["why"], (ch, r)
+assert "flow.pretest.map: {pay: [" in S(["pay/p.py"])["hint"]
+r = S(["docs/a.md"]); assert not r["full"] and r["tests"] == ["tests/contract", "tests/test_root.py"] and "코드 변경 없음" in r["why"], r
+r = S(["api/a.py"], cmd="npm test"); assert r["full"] and "flow.pretest.cmd" in r["hint"], r
+P = lambda **k: dict(cfg, flow={"pretest": k})
+r = S(["api/a.py"], P(cmd="npm test -- {tests}", always=[])); assert r["cmd"] == "npm test -- tests/api" and r["tests"] == ["tests/api"], r
+r = S(["pay/p.py"], P(map={"pay": ["tests/api", "tests/none"]}, always=["tests/contract"])); assert r["tests"] == ["tests/api", "tests/contract"], r
+r = S(["docs/a.md"], P(always=[])); assert not r["full"] and r["cmd"] == "" and r["tests"] == [], r
+assert S(["api/a.py"], P(scope="full"))["full"] and S(["api/a.py"], task={"pretest": "full"})["full"]
+r = S(["api/a.py", "api/schema.sql"], P(full_on=["**/*.sql"])); assert r["full"] and "full_on" in r["why"], r
+r = S(["api/a.py", "scripts/x.sh"], P(ignore=["scripts/"])); assert not r["full"] and r["tests"][0] == "tests/api", r
+assert S(["api/a.py"], {"modules": []})["full"]
+assert "영향 범위 3곳(모듈 api" in gate.scope_text(S(["api/a.py"])) and gate.scope_text(S(["common/u.py"])).startswith("전체(") and "돌릴 시험 없음" in gate.scope_text(S(["docs/a.md"], P(always=[])))
+PY
+
+# ── 사전 시험을 실제로: 고른 경로만 돈다 · 워크트리 · 기준 확인
+cat > "$W/kf7-test.sh" <<'SH'
+#!/bin/sh
+# 시험 대역: 받은 인자(시험 경로)를 적는다. web/FAIL_ME가 있으면 떨어지고, api/NO_TESTS가 있고 경로를 받았으면 '모은 시험 0건'(rc 5)
+echo "$(basename "$PWD") args=[$*]" >> "$KF7_LOG"
+[ -n "${KF7_SLEEP:-}" ] && { echo "start $(basename "$PWD") $(date +%s.%N)" >> "$KF7_LOG"; sleep "$KF7_SLEEP"; echo "end $(basename "$PWD") $(date +%s.%N)" >> "$KF7_LOG"; }
+if [ -f api/NO_TESTS ] && [ $# -gt 0 ]; then echo "collected 0 items"; echo "no tests ran in 0.01s"; exit 5; fi
+if [ -f web/FAIL_ME ]; then echo "1 failed, 2 passed in 0.10s"; exit 1; fi
+echo "3 passed in 0.10s"
+SH
+python3 - "$W" <<'PY'
+import re, sys
+p = "orchestration/kit.yaml"; s = open(p, encoding="utf-8").read()
+s = re.sub(r"(?m)^  build_cmd:.*$", '  build_cmd: ""', s)
+s = re.sub(r"(?m)^  test_cmd:.*$", f'  test_cmd: "sh {sys.argv[1]}/kf7-test.sh"', s)
+s = re.sub(r"(?m)^  test_before_review:.*$", "  test_before_review: true", s)
+s = re.sub(r"(?m)^    cmd: \"\"(\s+# 시험 경로를 받는 명령.*)$", f'    cmd: "sh {sys.argv[1]}/kf7-test.sh {{tests}}"', s)
+s = re.sub(r"(?m)^  test: \d+(.*)$", "  test: 3", s)
+assert "kf7-test.sh {tests}" in s and "\n  test: 3" in s, "kit.yaml 꼴이 바뀌었다"
+open(p, "w", encoding="utf-8").write(s)
+PY
+
+task7() {   # ID 모듈 통합브랜치 상태
+  cat >> orchestration/tasks.yaml <<YAML
+- id: $1
+  title: 관문 처리량 시험 $1
+  layer: L2
+  module: $2
+  branch: req/$1
+  base: $3
+  deps: []
+  write_scope: [$2/, tests/$2/, shared/]
+  acceptance: [동작한다]
+  guarantees: [한 가지]
+  out_of_scope: [나머지]
+  agent: claude
+  model: claude-test
+  status: $4
+YAML
+}
+git rev-parse -q --verify refs/heads/int/web >/dev/null || git branch int/web main
+task7 Y-A1 api int/api review; task7 Y-A2 api int/api review; task7 Y-W1 web int/web review
+task7 Y-C1 api int/api running; task7 Y-N1 api int/api running; task7 Y-F1 web int/web running
+rm -rf "$W/kf7-wt"; git worktree add -q "$W/kf7-wt" --detach int/api 2>/dev/null
+mk7() {   # ID 기준브랜치 명령…
+  local id=$1 base=$2; shift 2
+  (cd "$W/kf7-wt" && git checkout -q -B "req/$id" "$base" && eval "$*" && git add -A && git commit -qm "[$id] impl")
+}
+mk7 Y-A1 int/api 'mkdir -p api tests/api && echo "x = 1" > api/ya1.py && echo "def test_a(): pass" > tests/api/test_ya1.py'
+mk7 Y-A2 int/api 'mkdir -p api tests/api && echo "x = 2" > api/ya2.py && echo "def test_b(): pass" > tests/api/test_ya2.py'
+mk7 Y-W1 int/web 'mkdir -p web tests/web && echo "x = 1" > web/yw1.js && echo "t" > tests/web/yw1.test.js'
+mk7 Y-C1 int/api 'mkdir -p api shared && echo "x = 3" > api/yc1.py && echo "u = 1" > shared/util.py'
+mk7 Y-N1 int/api 'mkdir -p api tests/api && echo "x = 4" > api/yn1.py && : > api/NO_TESTS && : > tests/api/.keep'
+mk7 Y-F1 int/web 'mkdir -p web tests/web && echo "x = 5" > web/yf1.js && : > web/FAIL_ME && echo "t" > tests/web/yf1.test.js'
+git worktree remove --force "$W/kf7-wt" 2>/dev/null
+git add -A orchestration >/dev/null 2>&1; git commit -qm "kf7 setup" >/dev/null 2>&1
+export KF7_LOG="$W/kf7.log"; : > "$KF7_LOG"; rm -rf "$W/kf7-gate"
+o=$($K7 python3 $T/gate.py --check --dry-run Y-A1 2>&1); rc=$?
+oc=$($K7 python3 $T/gate.py --check --dry-run Y-C1 2>&1)
+check "gate --check --dry-run: 무엇을 돌릴지 보인다(영향 범위와 실제 명령 · 전체면 그 까닭) — 아무것도 돌리지 않는다" bash -c 'test "$2" = 0 && grep -q "사전 시험 범위: 영향 범위 1곳(모듈 api · 변경 2개): tests/api" <<<"$0" && grep -q "실제 명령: sh .*kf7-test.sh tests/api$" <<<"$0" && grep -q "사전 시험 범위: 전체(shared/util.py는 어느 모듈에도 들지 않는다" <<<"$1" && test ! -s "$3" && test ! -d "$4"' "$o" "$oc" "$rc" "$KF7_LOG" "$W/kf7-gate"
+o=$($K7 python3 $T/gate.py --check Y-A1 2>&1); rc=$?
+oc=$($K7 python3 $T/gate.py --check Y-C1 2>&1); rcc=$?
+check "gate --check: 바뀐 모듈의 시험만 돌린다(tests/api) — 공용 코드를 건드린 작업은 전체를 돌린다 · 결과 줄에 시험 범위" bash -c 'test "$2$3" = 00 && grep -q "^\[참고\] Y-A1: 사전 시험 범위 — 영향 범위 1곳(모듈 api" <<<"$0" && grep -q "^사전 시험 통과(Y-A1): .*시험 범위 1곳(모듈 api · 변경 2개) · 반영하지 않음" <<<"$0" && grep -q "^\[참고\] Y-C1: 사전 시험 범위 — 전체(shared/util.py" <<<"$1" && grep -q "^사전 시험 통과(Y-C1): .*시험 범위 전체" <<<"$1" && test "$(sed -n 1p "$4")" = "int-api args=[tests/api]" && test "$(sed -n 2p "$4")" = "int-api args=[]" && ! git merge-base --is-ancestor req/Y-A1 int/api' "$o" "$oc" "$rc" "$rcc" "$KF7_LOG"
+: > "$KF7_LOG"
+o=$($K7 python3 $T/gate.py --check Y-N1 2>&1); rc=$?
+check "gate --check: 고른 경로에 시험이 하나도 없으면(모은 시험 0건) 실패로 적지 않고 전체로 다시 돌린다" bash -c 'test "$1" = 0 && grep -q "^\[참고\] Y-N1: 고른 경로에 시험이 없다(모은 시험 0건) → 전체 시험으로 다시 돌린다" <<<"$0" && grep -q "^사전 시험 통과(Y-N1): .*시험 범위 전체" <<<"$0" && test "$(sed -n 1p "$2")" = "int-api args=[tests/api]" && test "$(sed -n 2p "$2")" = "int-api args=[]"' "$o" "$rc" "$KF7_LOG"
+: > "$KF7_LOG"
+o=$($K7 python3 $T/gate.py --check Y-F1 2>&1); rc=$?
+check "gate --check: 고른 시험이 떨어지면 실패(rc 1) — 그 시험 경로가 통합 브랜치 단독에는 없으면 기준 확인을 돌리지 않는다('기준도 깨졌다'로 잘못 읽지 않는다)" bash -c 'test "$1" = 1 && grep -q "^사전 시험 실패(Y-F1): test 실패(rc 1" <<<"$0" && ! grep -q "단독으로도" <<<"$0" && test "$(cat "$2")" = "int-web args=[tests/web]" && test ! -d "$3/"*/int-web.base' "$o" "$rc" "$KF7_LOG" "$W/kf7-gate"
+
+# ── 워크트리 잠금: 병합은 통합 브랜치마다, 사전 시험은 비어 있는 것
+check "gate.gate_slot: 사전 시험은 <브랜치> → .c1 → .c2 가운데 비어 있는 워크트리를 쥔다 · 병합은 그 통합 브랜치의 워크트리만 기다린다(다른 통합 브랜치는 따로) · 동시 실행 1이면 잠금 하나" python3 - "$W/kf7-slot" <<'PY'
+import sys; sys.path.insert(0, "orchestration/tools")
+from pathlib import Path
+import gate
+c, r = Path(sys.argv[1]) / "common", Path(sys.argv[1]) / "root"
+with gate.gate_slot(c, r, "int-api", True, 3) as w1, gate.gate_slot(c, r, "int-api", True, 3) as w2, gate.gate_slot(c, r, "int-api", True, 3) as w3:
+    assert [w.name for w in (w1, w2, w3)] == ["int-api", "int-api.c1", "int-api.c2"], (w1, w2, w3)
+    assert gate._flock(c / "gate" / "wt-int-api.lock", block=False) is None        # 병합은 기다려야 한다
+    with gate.gate_slot(c, r, "int-web", False, 3) as w4:                          # 다른 통합 브랜치의 병합은 바로
+        assert w4.name == "int-web"
+with gate.gate_slot(c, r, "int-api", False, 3) as m:                               # 풀렸다
+    assert m.name == "int-api"
+    with gate.gate_slot(c, r, "int-api", True, 3) as w5:
+        assert w5.name == "int-api.c1"                                             # 병합이 도는 동안 사전 시험은 옆 워크트리
+with gate.gate_slot(c, r, "int-api", True, 1) as w6:
+    assert w6.name == "int-api" and gate._flock(c / "gate" / ".lock", block=False) is None
+    assert gate._flock(c / "gate" / "wt-int-api.lock", block=False) is None
+f = gate._flock(c / "gate" / ".lock", block=False); assert f is not None; f.close()
+PY
+
+# ── 실행기: 통합 브랜치가 다르면 함께, 같으면 차례로 · 부하가 높으면 하나씩
+runs7() {   # 로그에서 (워크트리 이름, 시작, 끝) 구간을 읽어 겹침을 본다
+  python3 - "$KF7_LOG" "$@" <<'PY'
+import sys
+st, iv = {}, []
+for ln in open(sys.argv[1], encoding="utf-8"):
+    p = ln.split()
+    if p[:1] == ["start"]:
+        st[p[1]] = float(p[2])
+    elif p[:1] == ["end"]:
+        iv.append((p[1], st.pop(p[1]), float(p[2])))
+ov = lambda a, b: a[1] < b[2] and b[1] < a[2]
+names = sorted({n for n, _, _ in iv})
+pairs = sorted({tuple(sorted((a[0], b[0]))) for i, a in enumerate(iv) for b in iv[i + 1:] if ov(a, b)})
+print("names=" + ",".join(names), "n=%d" % len(iv), "overlap=" + ";".join("+".join(p) for p in pairs))
+PY
+}
+: > "$KF7_LOG"; : > "$W/kf3.log"
+python3 - <<'PY'
+import sys; sys.path.insert(0, "orchestration/tools")
+import jobs, kitlib
+r = kitlib.repo_root(None)
+(jobs.jobs_dir(r) / "history.jsonl").unlink(missing_ok=True)      # 앞 시험([kf6])의 기록은 빼고 센다
+for tid in ("Y-A1", "Y-W1", "Y-A2"):
+    jobs.enqueue(r, "gate", tid, lead="시험")
+PY
+KF7_SLEEP=1.2 $K7 python3 $T/jobs.py --run >/dev/null 2>&1
+o=$(runs7)
+check "배경 실행기: 서로 다른 통합 브랜치의 병합은 함께 돌고(int/api + int/web), 같은 통합 브랜치의 병합은 차례로 돈다 — 셋 다 합쳐진다" bash -c 'grep -q "names=int-api,int-web n=3 overlap=int-api+int-web$" <<<"$0" && git merge-base --is-ancestor req/Y-A1 int/api && git merge-base --is-ancestor req/Y-A2 int/api && git merge-base --is-ancestor req/Y-W1 int/web && python3 - <<PY
+import sys; sys.path.insert(0, "orchestration/tools")
+import jobs, kitlib
+it = jobs.snapshot(kitlib.repo_root(None))["items"]
+assert sorted((j["tid"], j["state"], j["rc"]) for j in it) == [("Y-A1", "done", 0), ("Y-A2", "done", 0), ("Y-W1", "done", 0)], it
+PY' "$o"
+check "깨우는 메일: 남은 일이 있으면 묶어서, 끝나면 바로 — 세 건에 두 통을 넘지 않는다(쏟아지지 않는다)" python3 - "$W/kf3.log" <<'PY'
+import sys
+m = [ln for ln in open(sys.argv[1], encoding="utf-8") if "--subject background job done: " in ln]
+assert 1 <= len(m) <= 2 and all("--to run:run_w3 --type status" in x for x in m), m
+assert sum(x.count("merge gate Y-") for x in m) == 3, m
+PY
+python3 - <<'PY'
+import sys; sys.path.insert(0, "orchestration/tools")
+import jobs, kitlib
+r = kitlib.repo_root(None)
+jobs.take_done(r, "gate")
+for tid in ("Y-C1", "Y-N1"):
+    jobs.enqueue(r, "check", tid, did="d1")
+PY
+: > "$KF7_LOG"; printf '99.0 9 9 1/1 1\n' > "$W/kf7-load"
+KF7_SLEEP=1.2 KIT_LOADAVG_FILE="$W/kf7-load" KIT_CORES=4 $K7 python3 $T/jobs.py --run >/dev/null 2>&1
+o1=$(runs7)
+python3 - <<'PY'
+import sys; sys.path.insert(0, "orchestration/tools")
+import jobs, kitlib
+r = kitlib.repo_root(None)
+assert all(jobs.take(r, jobs.key_of("check", t, "d1")) for t in ("Y-C1", "Y-N1"))
+for tid in ("Y-C1", "Y-N1"):
+    jobs.enqueue(r, "check", tid, did="d2")
+PY
+: > "$KF7_LOG"; printf '1.0 1 1 1/1 1\n' > "$W/kf7-load"
+KF7_SLEEP=1.2 KIT_LOADAVG_FILE="$W/kf7-load" KIT_CORES=4 $K7 python3 $T/jobs.py --run >/dev/null 2>&1
+o2=$(runs7)
+check "배경 실행기: 장비 부하가 높으면 하나씩(겹치지 않는다), 낮으면 사전 시험을 함께 돌린다(워크트리 둘: <브랜치> · <브랜치>.c1)" bash -c 'grep -q "names=int-api n=3 overlap=$" <<<"$0" && grep -q "names=int-api,int-api.c1 n=3 overlap=int-api+int-api.c1$" <<<"$1"' "$o1" "$o2"
+o=$($K7 python3 $T/status.py --no-orca 2>&1)
+check "현황: 관문 처리(최근 1시간) — 사전 시험·관문의 건수와 대기·실행 시간, 검토 투입 수 · jobs.stats" bash -c 'grep -q "^- 관문 처리(최근 1시간): 사전 시험 4건(대기 평균 .*실행 평균 .*) · 관문 3건(대기 평균 .*) · 검토 투입 [0-9]*건$" <<<"$0" && python3 - <<PY
+import sys; sys.path.insert(0, "orchestration/tools")
+import jobs, kitlib
+st = jobs.stats(kitlib.repo_root(None))
+assert st["gate"]["n"] == 3 and st["check"]["n"] == 4 and st["gate"]["wait_max"] >= 1.0 and st["check"]["run_avg"] >= 1.0 and st["check"]["fail"] == 0, st
+assert jobs.stats(kitlib.repo_root(None), window_s=0) == {}
+PY' "$o"
+check "정지 점검 '배경 작업 대기': 줄에서 오래 기다리면 동시 실행 수와 줄인 까닭(부하)을 함께 보인다 · 요약 줄" python3 - <<'PY'
+import sys, time; sys.path.insert(0, "orchestration/tools")
+import jobs
+now = time.time()
+snap = {"items": [{"key": "check:X:d", "kind": "check", "tid": "X", "state": "queued", "queued": now - 2400},
+                  {"key": "gate:Y", "kind": "gate", "tid": "Y", "state": "running", "started": now - 300}], "runner": True, "cap": 3, "eff": 1, "why": "load 40 > 코어 24 × 1.5"}
+ln = [x for x in jobs.stall_lines(snap, {}, now) if x.startswith("배경 작업 대기")]
+assert len(ln) == 1 and "사전 시험 X(40분): 동시 실행 1/3(load 40 > 코어 24 × 1.5)" in ln[0], ln
+assert not [x for x in jobs.stall_lines(snap, {"flow": {"jobs": {"wait_warn_minutes": 0}}}, now) if x.startswith("배경 작업 대기")]
+assert jobs.brief(snap, now).endswith("동시 실행 1/3(load 40 > 코어 24 × 1.5)"), jobs.brief(snap, now)
+PY
+
+# ── KF-54: 한도 문구
+check "status: 'hit your weekly limit'처럼 한도의 종류가 낀 문구도 한도 정지로 본다(usage만 받아 놓치던 것) — 시험 출력의 낱말은 그대로 받지 않는다" python3 - <<'PY'
+import sys; sys.path.insert(0, "orchestration/tools")
+import status
+for s in ("You hit your weekly limit.", "You've hit your usage limit", "you hit your limit", "You hit your 5-hour limit", "hit your session limit — resets 3pm", "Weekly limit reached · resets in 2d"):
+    assert status.QUOTA_SCREEN_RX.search(s) and status.QUOTA_STOP_RX.search(s), s
+for s in ("the request hit your endpoint", "assert rate_limit == 3"):
+    assert not status.QUOTA_STOP_RX.search(s), s
+PY
+
+# ── KF-56: 시험 임시 폴더
+mkdir -p "$W/kf7-bin" "$W/kf7-home" "$W/kf7-tmp" "$W/kf7-ptw"; (cd "$W/kf7-ptw" && git init -q . 2>/dev/null; printf 'echo "root=$PYTEST_DEBUG_TEMPROOT"\n' > t.sh)
+printf '#!/bin/sh\necho "Filesystem 1024-blocks Used Available Capacity Mounted on"\necho "${KF7_FS:-tmpfs} 100 10 90 10%% /tmp"\n' > "$W/kf7-bin/df"; chmod +x "$W/kf7-bin/df"
+r7() { (cd "$W/kf7-ptw" && env -u XDG_CACHE_HOME -u KIT_PT_ROOT PATH="$W/kf7-bin:$PATH" HOME="$W/kf7-home" TMPDIR="$W/kf7-tmp" "$@" bash "$G/$T/run_logged.sh" 20 "$W/kf7-ptw/x.log" -- bash t.sh >/dev/null 2>&1; grep -o 'root=.*' "$W/kf7-ptw/x.log" | head -1); }
+o1=$(r7 KF7_FS=tmpfs); o2=$(r7 KF7_FS=/dev/sda1); o3=$(r7 KF7_FS=tmpfs KIT_PT_ROOT="$W/kf7-mine")
+check "run_logged: 임시 폴더가 메모리(tmpfs)면 시험 임시 폴더를 디스크의 캐시 폴더에 둔다 · 아니면 종전 자리 · KIT_PT_ROOT가 앞선다 — 폴더에 워크트리 경로를 적어 둔다(.kit-top)" bash -c 'd1=${0#root=}; d2=${1#root=}; d3=${2#root=}; case "$d1" in "$3"/kf7-home/.cache/orca-kit/pt/[0-9]*) ;; *) exit 1 ;; esac; case "$d2" in "$3"/kf7-tmp/kit-pt-*/[0-9]*) ;; *) exit 1 ;; esac; case "$d3" in "$3"/kf7-mine/[0-9]*) ;; *) exit 1 ;; esac; test "$(cat "$d1/.kit-top")" = "$(cd "$3/kf7-ptw" && pwd -P)" && test -f "$d2/.kit-top" && test -f "$d3/.kit-top"' "$o1" "$o2" "$o3" "$W"
+check "worktree_sweep.sweep_test_tmp: 워크트리가 없어진 폴더는 30분, 살아 있는 워크트리의 폴더는 24시간, 표식 없는 옛 폴더는 6시간 쉬었으면 지운다 — 쓰는 중인 것은 둔다 · --test-tmp" env KIT_PT_ROOT="$W/kf7-pt" TMPDIR="$W/kf7-tmp2" HOME="$W/kf7-home2" XDG_CACHE_HOME="$W/kf7-cache2" python3 - "$W" "$G/$T" <<'PY'
+import os, subprocess, sys, time; sys.path.insert(0, "orchestration/tools")
+from pathlib import Path
+import worktree_sweep as ws
+W = Path(sys.argv[1]); root = W / "kf7-pt"; now = time.time()
+def mk(name, top, idle_s):
+    d = root / name; (d / "pytest-of-u" / "pytest-0").mkdir(parents=True)
+    if top is not None:
+        (d / ".kit-top").write_text(top + "\n", encoding="utf-8")
+    for p in [d / "pytest-of-u" / "pytest-0", d / "pytest-of-u", d] + ([d / ".kit-top"] if top is not None else []):
+        os.utime(p, (now - idle_s, now - idle_s))
+    return d
+live = str(W)
+a = mk("101", str(W / "gone-wt"), 31 * 60); b = mk("102", str(W / "gone-wt"), 5 * 60)
+c = mk("103", live, 25 * 3600); d = mk("104", live, 3600)
+e = mk("105", None, 7 * 3600); f = mk("106", None, 3600)
+g = mk("107", live, 25 * 3600); os.utime(g / "pytest-of-u" / "pytest-0", None)      # 안쪽이 방금 바뀌었다: 쓰는 중
+(root / "notes").mkdir()                                                             # 숫자 이름이 아니다: 건드리지 않는다
+assert ws.test_tmp_parents()[0] == root and len(ws.test_tmp_parents()) == 3
+dry = ws.sweep_test_tmp({}, apply=False, now=now)
+assert sorted(Path(p).name for p, _ in dry) == ["101", "103", "105"] and all(x.exists() for x in (a, c, e)), dry
+assert dict((Path(p).name, w) for p, w in dry) == {"101": "워크트리 없음", "103": "24시간 쉼", "105": "표식 없는 옛 폴더"}
+assert sorted(Path(p).name for p, _ in ws.sweep_test_tmp({"cleanup": {"test_tmp_idle_h": 0}}, apply=False, now=now)) == ["101", "105"]
+o = subprocess.run([sys.executable, sys.argv[2] + "/worktree_sweep.py", "--test-tmp"], capture_output=True, text=True).stdout
+assert "지울 것: " in o and "시험 임시 폴더 3개 — 지우려면 --apply" in o and a.exists(), o
+got = ws.sweep_test_tmp({}, apply=True, now=now)
+assert len(got) == 3 and not a.exists() and not c.exists() and not e.exists() and all(x.exists() for x in (b, d, f, g, root / "notes"))
+PY
+check "정지 점검 '임시 폴더 여유 적음': 임시 폴더의 여유가 기준(20%) 아래면 알리고 지우는 명령을 보인다 — 0이면 끔" python3 - <<'PY'
+import os, sys; sys.path.insert(0, "orchestration/tools")
+import status, worktree_sweep as ws
+os.environ["KIT_TMP_WARN_PCT"] = "100"
+st = ws.tmp_state({}); assert st and 0 <= st["free_pct"] < 100 and st["path"], st
+ln = [x for x in status.tick_lines({"_cfg": {}}) if x.startswith("임시 폴더 여유 적음")]
+assert len(ln) == 1 and "worktree_sweep.py --test-tmp --apply" in ln[0] and "여유 " in ln[0], ln
+os.environ["KIT_TMP_WARN_PCT"] = "0"
+assert ws.tmp_state({}) is None and not [x for x in status.tick_lines({"_cfg": {}}) if x.startswith("임시 폴더")]
+del os.environ["KIT_TMP_WARN_PCT"]
+assert ws.tmp_state({"status": {"tmp_free_warn_pct": 0}}) is None
+PY
+unset KF7_LOG
+cp "$W/kf7-kit.yaml" orchestration/kit.yaml; cp "$W/kf7-tasks.yaml" orchestration/tasks.yaml; git add -A orchestration >/dev/null 2>&1; git commit -qm "kf7 restore" >/dev/null 2>&1
 cp "$W/kf5-launch.real" orchestration/tools/launch.sh
 cd "$W"
 
