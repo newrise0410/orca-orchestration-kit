@@ -774,6 +774,9 @@ def tick(repo, cfg, dry=False, log=print, replay=False):
                     kitlib.log_event(repo, "drive:launch", tid)
                     busy, acted = busy + 1, True
                 else:
+                    if f"[자리 대기] {tid}:" in (o or ""):   # 구독이 모두 동시 상한·한도: 실패가 아니다(판단 세션에 올리지 않는다. 다음 바퀴에 다시 고른다)
+                        log(f"[참고] {tid}: 투입 대기 — 쓸 수 있는 구독이 모두 동시 상한·한도다")
+                        continue
                     why = _launch_reason(o, tid, ready_batch)
                     if why is None:              # launch가 이 작업까지 가지 못했다 → 실패가 아니다(다음 바퀴에 다시 투입 대상)
                         continue

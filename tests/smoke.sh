@@ -176,8 +176,8 @@ printf '#!/bin/bash\necho "FAILED tests/test_a.py::test_x - assert 1"\nexec pyth
 o=$(KIT_RUN_GRACE=2 $T/run_logged.sh 2 "$W/rl/hang.log" -- "$W/hang.sh"); rc=$?
 check "run_logged: 시간 제한이면 rc 124 · SIGABRT로 파이썬 스택이 로그에 · 실패 이름 요약" bash -c 'test "$2" = 124 && grep -q "시간 제한 2초로 끝냄 rc=124" <<<"$0" && grep -q "FAILED tests/test_a.py::test_x" <<<"$0" && grep -q "in spin" "$1" && ! grep -q "코어 덤프" <<<"$0"' "$o" "$W/rl/hang.log" "$rc"
 check "run_logged: 시간 제한 뒤 남은 프로세스 없음" bash -c '! pgrep -f "[d]ef spin" >/dev/null'
-o=$($T/run_logged.sh 20 "$W/rl/ok.log" -- bash -c 'echo hi; (sleep 300; :) & exit 3'); rc=$?
-check "run_logged: 명령 종료코드 그대로 · 출력은 로그로만 · 남은 묶음 정리" bash -c 'test "$2" = 3 && grep -q "rc=3" <<<"$0" && grep -q "^hi$" "$1" && grep -Eq "남은 프로세스 [0-9]+개를 정리" "$1" && ! pgrep -f "[s]leep 300" >/dev/null' "$o" "$W/rl/ok.log" "$rc"
+o=$($T/run_logged.sh 20 "$W/rl/ok.log" -- bash -c 'echo hi; (sleep 31337; :) & exit 3'); rc=$?
+check "run_logged: 명령 종료코드 그대로 · 출력은 로그로만 · 남은 묶음 정리" bash -c 'test "$2" = 3 && grep -q "rc=3" <<<"$0" && grep -q "^hi$" "$1" && grep -Eq "남은 프로세스 [0-9]+개를 정리" "$1" && ! pgrep -f "[s]leep 31337" >/dev/null' "$o" "$W/rl/ok.log" "$rc"
 check "run_logged: 끝나면 실행 표시 파일 없음" bash -c 'test -z "$(ls "$(git rev-parse --git-common-dir)/orca-kit/runs/" 2>/dev/null)"'
 # v0.23.1 이식성(macOS 기본 /bin/bash 3.2 · /usr/bin/python3 3.9): bash 3.2는 UTF-8 로캘에서 중괄호 없는 `$이름` 바로 뒤 한글의 첫 바이트를
 # 이름으로 읽어 set -u로 죽는다(현장: run_logged.sh가 시간 제한 때 명령을 죽이기 전에 rc 1로 끝나 명령이 계속 돌았다)
@@ -339,6 +339,14 @@ $M cooldown --clear claude >/dev/null
 sedi 's/^    codex: 4$/    codex: 0/' orchestration/models.yaml
 o=$($M route --review F-03 2>&1)
 check "동시 상한이 찬 구독은 제외" bash -c '! head -1 <<<"$0" | grep -q "→ codex " && grep -q "동시 상한" <<<"$0"' "$o"
+cp orchestration/models.yaml "$W/models.pre-cap"
+sedi 's/^    claude: 4$/    claude: 0/; s/^    antigravity: 2$/    antigravity: 0/; s/^    grok: 2$/    grok: 0/' orchestration/models.yaml
+o=$($M route --json F-01 2>/dev/null)
+check "모든 구독이 동시 상한이면 넘겨 내지 않고 후보 없음(cap_blocked) — 기다린다" python3 -c "import json,sys;d=json.loads(sys.argv[1]);sys.exit(0 if d.get('key') is None and d.get('cap_blocked') and any('동시 상한' in v for v in d['excluded'].values()) else 1)" "$o"
+sedi 's/^  overcommit: 0 .*/  overcommit: 1/' orchestration/models.yaml
+o=$($M route --json F-01 2>/dev/null); o2=$($M route F-01 2>&1)
+check "routing.overcommit: 1이면 상한 + 1까지 넘겨 내고 결정에 '상한 초과 투입'을 적는다" bash -c 'python3 -c "import json,sys;d=json.loads(sys.argv[1]);sys.exit(0 if d.get(\"key\") and d.get(\"overcommit\") is True else 1)" "$0" && grep -q "상한 초과 투입(routing.overcommit)" <<<"$1"' "$o" "$o2"
+cp "$W/models.pre-cap" orchestration/models.yaml
 sedi 's/^    codex: 0$/    codex: 4/' orchestration/models.yaml
 sedi 's/^  agents: .*/  agents: [codex]/' orchestration/models.yaml
 o=$($M route F-01 2>&1)
@@ -431,7 +439,7 @@ o=$($M route --json X-DOC 2>/dev/null)
 check "route: 캐시된 한도로 소진 구독 제외" python3 -c "import json,sys;d=json.loads(sys.argv[1]);sys.exit(0 if d['agent']!='codex' and any('한도' in v for v in d['excluded'].values()) else 1)" "$o"
 rm -f orchestration/state/quota_cache.json
 o=$(FAKE_QUOTA=full ORCA_CLI_COMMAND="$W/fake-orca-q" KIT_RUN=run_x $T/launch.sh --dry-run --force X-DOC 2>&1)
-check "launch: 모든 구독 한도 소진이면 기본 에이전트로 띄우지 않고 보류" bash -c 'grep -q "보류: 후보 없음" <<<"$0" && grep -q "한도가 모두 찼다" <<<"$0" && ! grep -q "worker-start" <<<"$0"' "$o"
+check "launch: 모든 구독 한도 소진이면 기본 에이전트로 띄우지 않고 보류" bash -c 'grep -q "보류\[자리 대기\] X-DOC: 후보 없음" <<<"$0" && grep -q "한도가 모두 찼다" <<<"$0" && ! grep -q "worker-start" <<<"$0"' "$o"
 rm -f orchestration/state/quota_cache.json
 # 한도 전환: 도는 워커의 구독이 한도 100% → 정지 점검 '한도 정지' → quota_switch.py(대기 판정 또는 보존·정리·이어받기)
 cat > "$W/fake-orca-sw.py" <<'PY'
@@ -1184,7 +1192,8 @@ check "--apply: '정리'만 지운다(끝난 워커 터미널 해제 → worktre
 o=$($WS python3 $T/worktree_sweep.py --apply --orphans 2>&1)
 check "--orphans: 주인 없지만 main에 다 들어 있는 것도" bash -c 'grep -q "worktree rm --worktree path:$1/scratch-e" "$0"' "$W/swp.log" "$SWP"
 o=$($WS python3 $T/status.py --stall 2>&1)
-check "정지 점검: 워크트리 정리·확인 필요 줄" bash -c 'grep -q "워크트리 정리 .*→ python3 orchestration/tools/worktree_sweep.py --apply" <<<"$0" && grep -q "워크트리 확인 필요 .*개" <<<"$0"' "$o"
+sedi 's/^  tick_sweep: 4/  tick_sweep: 0/' orchestration/kit.yaml; o2=$($WS python3 $T/status.py --stall 2>&1); sedi 's/^  tick_sweep: 0/  tick_sweep: 4/' orchestration/kit.yaml
+check "정지 점검: 워크트리 확인 필요 줄 · 정리 줄은 --tick이 치우는 동안 몇 개 남은 것으로는 내지 않는다(tick_sweep을 끄면 낸다)" bash -c '! grep -q "워크트리 정리 " <<<"$0" && grep -q "워크트리 확인 필요 .*개" <<<"$0" && grep -q "워크트리 정리 .*→ python3 orchestration/tools/worktree_sweep.py --apply" <<<"$1"' "$o" "$o2"
 check "launch 자동 정리는 한 시간에 한 번(sweep_due) · cleanup.auto_sweep: false면 안 함" python3 -c "
 import sys,json,time; sys.path.insert(0,'$T'); import worktree_sweep as w, kitlib
 cfg=kitlib.load_config('.'); assert not w.sweep_due('.',cfg)
@@ -4337,6 +4346,247 @@ for i in 1 2 3 4 5 6; do $FB python3 $T/kitfeedback.py add --title "동시 $i" -
 check "kitfeedback add: 있는 번호 다음부터 매기고, 여섯 세션이 동시에 적어도 번호가 겹치지 않는다" bash -c 'grep -q "^KF-36 기록" <<<"$0" && test "$(grep -c "^### KF-" "$1")" = 9 && test "$(grep "^### KF-" "$1" | cut -d" " -f2 | sort -u | wc -l | tr -d " ")" = 9 && grep -q "^### KF-42 동시" "$1" && grep -q "^- 비용: 왕복 1회" "$1"' "$o" "$W/kf2-feedback.md"
 o=$($FB python3 $T/kitfeedback.py list 2>&1)
 check "kitfeedback list · path: 번호와 제목 · 기본 위치는 git 공용 폴더(커밋되지 않는다)" bash -c 'grep -q "^KF-36 첫 도구 기록" <<<"$0" && python3 orchestration/tools/kitfeedback.py path | grep -q "/.git/orca-kit/kit-feedback.md$"' "$o"
+echo "[kf3] v0.27 현장 피드백(검토 회차·범위 결정 위임·워크트리 정리·상한 초과·장비 자원)"
+G="$W/kf3"; rm -rf "${G:?}" "$W/kf3.git" "$W"/kf3-wt*; mkdir -p "$G"
+git -C "$G" init -q -b main; git -C "$G" commit -q --allow-empty -m root
+o=$(KIT_INOTIFY=120/128 $KIT init --target "$G" --answers "$K/examples/demo-project/answers.yaml" --git-remote '' 2>&1)
+cd "$G" && git add -A && git commit -qm "[L0] init"
+T=orchestration/tools
+check "init: 장비 점검이 찬 inotify 한도를 알리고 올리는 명령을 보인다" bash -c 'grep -q "장비 점검: inotify 인스턴스 120/128(93%)" <<<"$0" && grep -q "sysctl fs.inotify.max_user_instances=512" <<<"$0"' "$o"
+o1=$(KIT_INOTIFY=30/128 $KIT init --target "$W/kf3-dry" --answers "$K/examples/demo-project/answers.yaml" --git-remote '' --dry-run 2>&1 || true)
+mkdir -p "$W/kf3-dry"; git -C "$W/kf3-dry" init -q -b main 2>/dev/null
+o1=$(KIT_INOTIFY=30/128 $KIT init --target "$W/kf3-dry" --answers "$K/examples/demo-project/answers.yaml" --git-remote '' --dry-run 2>&1)
+o2=$(KIT_INOTIFY=30/1024 $KIT init --target "$W/kf3-dry" --answers "$K/examples/demo-project/answers.yaml" --git-remote '' --dry-run 2>&1)
+check "init: 한도가 낮으면(128) 여유가 있어도 미리 알리고, 넉넉하면(1024) 조용하다" bash -c 'grep -q "장비 점검: inotify 인스턴스 한도 128(지금 30)" <<<"$0" && ! grep -q "장비 점검" <<<"$1"' "$o1" "$o2"
+check "init: kit.yaml·models.yaml에 새 키(tick_sweep·merged_idle_min·scope_decide·inotify_warn_pct·overcommit)" bash -c 'grep -q "^  tick_sweep: 4" orchestration/kit.yaml && grep -q "^  merged_idle_min: 10" orchestration/kit.yaml && grep -q "^  scope_decide: manager" orchestration/kit.yaml && grep -q "^  inotify_warn_pct: 80" orchestration/kit.yaml && grep -q "^  overcommit: 0" orchestration/models.yaml'
+check "MANAGER.md·MASTER.md·review.md: 범위 결정을 둘로 가른다(조이기는 매니저가 --decide로) · 자리 대기 · inotify · 검토 회차" bash -c "grep -q '범위 결정은 둘로 가른다' orchestration/sessions/MANAGER.md && grep -q 'advance.py --decide <ID> --note' orchestration/sessions/MANAGER.md && grep -q '자리 대기' orchestration/sessions/MANAGER.md && grep -q 'inotify 인스턴스' orchestration/sessions/MANAGER.md && grep -q '조이는 범위 결정은 매니저가 내리고 보고만 한다' orchestration/sessions/MASTER.md && grep -q '검토 회차를 본다' orchestration/sessions/procedures/review.md && grep -q '결정은 둘로 가른다' orchestration/sessions/procedures/review.md"
+sedi 's/^  work_run: ""/  work_run: "run_w3"/; s/^  master_run: ""/  master_run: "run_m3"/; s/^  test_before_review: true/  test_before_review: false/' orchestration/kit.yaml
+cat >> orchestration/tasks.yaml <<'YAML'
+- id: X-W1
+  title: 자리 대기 시험
+  layer: L2
+  module: api
+  branch: req/X-W1
+  base: int/api
+  deps: []
+  write_scope: [api/w1.py]
+  acceptance: [동작한다]
+  guarantees: [허용한 키만 받는다]
+  out_of_scope: [나머지]
+  agent: claude
+  model: claude-test
+  status: running
+- id: X-D1
+  title: 범위 결정 시험
+  layer: L2
+  module: api
+  branch: req/X-D1
+  base: int/api
+  deps: []
+  write_scope: [api/d1.py]
+  acceptance: [동작한다]
+  guarantees: [허용한 경로만 읽는다]
+  out_of_scope: [나머지]
+  agent: claude
+  model: claude-test
+  status: review
+  hold: "범위 결정 필요: 계열 경로 검사 2회 연속(advance)"
+- id: X-M1
+  title: 끝난 작업
+  layer: L2
+  module: api
+  branch: req/X-M1
+  base: int/api
+  deps: []
+  write_scope: [api/m1.py]
+  acceptance: [동작한다]
+  guarantees: [한 가지]
+  out_of_scope: [나머지]
+  status: merged
+YAML
+git branch int/api main; git branch int/common main; git branch req/X-W1 main; git branch req/X-D1 main
+D3() { python3 - "$@" <<'PY'
+import sys; sys.path.insert(0, "orchestration/tools")
+import store, kitlib
+store.add_dispatch(kitlib.repo_root(), title=sys.argv[1], otid="task_x", did=sys.argv[2], name=sys.argv[2], ts=sys.argv[3], agent=sys.argv[4] if len(sys.argv) > 4 else "claude", model="m", effort="")
+PY
+}
+# KF-40: 명세 문구
+python3 $T/render_spec.py X-W1 >/dev/null; python3 $T/render_spec.py --review X-W1 >/dev/null
+printf '# 지적\n- H-01 키 검사 우회\n' > "$W/kf3-notes.md"; python3 $T/render_spec.py --retry "$W/kf3-notes.md" --suffix r1 X-W1 >/dev/null
+check "구현 명세: 구현 전에 보장 항목마다 반례 목록을 쓰고 '반례 점검' 절로 남긴다" bash -c "grep -q '구현하기 전에 반례 목록부터 쓴다' orchestration/specs/X-W1.md && grep -q '반례 점검' orchestration/specs/X-W1.md"
+check "검토 명세: 차단 H를 찾아도 멈추지 않고 보장 항목을 끝까지 대조한다(전수 대조) · 계열 수 제한 없음 · 이웃 경로" bash -c "grep -q '이번 회차에 낼 수 있는 지적은 모두 낸다(전수 대조)' orchestration/specs/X-W1.review.md && grep -q '수에 제한 없이' orchestration/specs/X-W1.review.md && grep -q '이웃 경로' orchestration/specs/X-W1.review.md"
+check "보완 명세: 지적 줄만 고치지 않고 같은 꼴의 이웃 경로를 찾아 함께 고친다(보고서 '이웃 경로' 절)" bash -c "f=\$(ls orchestration/specs/X-W1.retry-r1.md) && grep -q '같은 꼴의 이웃 경로를 스스로 찾아 함께 고친다' \$f && grep -q \"증적 보고서 '이웃 경로' 절\" \$f"
+python3 $T/render_spec.py --review --suffix r2 X-W1 >/dev/null
+check "검토 2회차 명세: 해소 판정은 이웃 경로까지 · 건드리지 않은 코드의 새 계열은 '앞 회차 누락'으로 표시" bash -c "grep -q '앞 회차 누락' orchestration/specs/X-W1.review-r2.md && grep -q '그 지적의 이웃 경로' orchestration/specs/X-W1.review-r2.md"
+
+# KF-40: 검토 회차 지표
+D3 "X-M1" ctx_m1_new "2026-12-14 01:00:00"; D3 "X-M1-RV" ctx_m1_rv1 "2026-12-14 01:10:00"; D3 "X-M1 retry-r1" ctx_m1_r1 "2026-12-14 01:20:00"; D3 "X-M1-RV-r2" ctx_m1_rv2 "2026-12-14 01:30:00"; D3 "X-M1-RV-r3" ctx_m1_rv3 "2026-12-14 01:40:00"
+D3 "X-D1" ctx_d1_new "2026-12-14 02:00:00"; D3 "X-D1-RV" ctx_d1_rv1 "2026-12-14 02:10:00"; D3 "X-D1 retry-r1" ctx_d1_r1 "2026-12-14 02:20:00"; D3 "X-D1-RV-r2" ctx_d1_rv2 "2026-12-14 02:30:00"
+D3 "X-W1" ctx_w1_new "$(ago 900)"
+check "status.review_rounds: 끝난 작업의 평균 회차·분포·한 번에 통과 수, 진행 중 최다 · 멈춘 투입은 세지 않는다" python3 - <<'PY'
+import sys; sys.path.insert(0, "orchestration/tools")
+import status, kitlib
+repo = kitlib.repo_root(); cfg = kitlib.load_config(repo); _, tasks = kitlib.all_tasks(repo, cfg)
+rr = status.review_rounds(repo, tasks)
+assert rr["done"] == {"n": 1, "avg": 3.0, "dist": {3: 1}, "first_pass": 0}, rr
+assert rr["open"]["n"] == 1 and rr["open"]["worst"] == [("X-D1", 2)], rr
+ln = status.review_rounds_line(rr)
+assert ln == "검토 회차: 끝난 작업 1건 평균 3회(3회 1 · 한 번에 통과 0) · 진행 중 1건 평균 2회(최다 X-D1 2회)", ln
+assert status.review_rounds(repo, tasks, dead={"ctx_m1_rv3"})["done"]["avg"] == 2.0
+assert status.review_rounds_line({}) == ""
+PY
+
+# 가짜 Orca(워크트리 목록·삭제를 파일로) · 가짜 launch.sh(자리 없음·실패·성공을 파일로)
+sed -e 's|    out({"worktrees": \[\]})|    out({"worktrees": load("FAKE3_WTS", [])})|' "$W/fake-orca-kf2.py" > "$W/fake-orca-kf3.py"
+python3 - "$W/fake-orca-kf3.py" <<'PY'
+import sys
+p = sys.argv[1]; s = open(p, encoding="utf-8").read()
+hook = '''if cmd == "worktree rm":
+    sel = arg("--worktree").replace("path:", "", 1)
+    p_ = os.environ.get("FAKE3_WTS")
+    if p_:
+        json.dump([w for w in load("FAKE3_WTS", []) if w.get("path") != sel], open(p_, "w"))
+    out({"removed": sel})
+'''
+mark = 'if cmd == "repo list":'
+assert mark in s and 'load("FAKE3_WTS"' in s
+open(p, "w", encoding="utf-8").write(s.replace(mark, hook + mark))
+PY
+printf '#!/bin/sh\nexec python3 "%s" "$@"\n' "$W/fake-orca-kf3.py" > "$W/fake-orca-kf3"; chmod +x "$W/fake-orca-kf3"
+cp orchestration/tools/launch.sh "$W/kf3-launch.real"
+cat > orchestration/tools/launch.sh <<'SH'
+#!/usr/bin/env bash
+# 시험용 대역: 투입 요청을 적고, 표식 파일에 따라 '자리 없음'·실패·성공으로 답한다
+for last; do :; done
+echo "$*" >> "${KF3_LAUNCH_LOG:-/dev/null}"
+echo "[$last]"
+if [ -f "${KF3_FLAG:-/nonexistent}.full" ]; then
+  echo "  보류[자리 대기] $last: 후보 없음 (claude-opus: claude 동시 상한 4) — 쓸 수 있는 구독이 모두 동시 상한이다. 자리가 나면 다시 낸다" >&2; exit 1
+fi
+if [ -f "${KF3_FLAG:-/nonexistent}.fail" ]; then echo '  {"error": {"message": "fake failedStage"}}' >&2; exit 1; fi
+echo "  투입됨"
+SH
+chmod +x orchestration/tools/launch.sh
+K3="env ORCA_CLI_COMMAND=$W/fake-orca-kf3 KIT_NO_CLI_UPDATE=1 KIT_NO_FETCH=1 KIT_TRANSCRIPT_DIRS=$W/none KIT_CODEX_SESSIONS=$W/none KIT_INOTIFY=10/1024 KF3_LAUNCH_LOG=$W/kf3-launch.log KF3_FLAG=$W/kf3-flag FAKE2_INBOX=$W/kf3-inbox.json FAKE2_WORKERS=$W/kf3-workers.json FAKE3_WTS=$W/kf3-wts.json FAKE2_LOG=$W/kf3.log"
+echo '[]' > "$W/kf3-wts.json"; echo '[]' > "$W/kf3-workers.json"; : > "$W/kf3.log"; : > "$W/kf3-launch.log"
+
+# KF-39: 구독이 모두 상한이면 넘겨 내지 않고 기다린다 → 대기 목록 → 자리가 나면 다음 실행이 낸다
+cat > "$W/kf3-inbox.json" <<'JSON'
+{"run_w3": [{"id": "msg_w1", "type": "worker_done", "subject": "X-W1", "body": "결과: 통과", "read": 0, "handled": false, "created_at": "NOW", "payload": "{\"dispatchId\": \"ctx_w1_new\", \"outcome\": \"succeeded\"}"}]}
+JSON
+touch "$W/kf3-flag.full"
+o=$($K3 python3 $T/advance.py 2>&1)
+check "advance: 검토 투입이 '구독이 모두 상한'으로 미뤄지면 [판단]이 아니라 대기 목록에 두고 [참고]로 알린다(status는 그대로)" bash -c 'grep -q "^\[참고\] X-W1: 검토 투입 대기: 쓸 수 있는 구독이 모두 동시 상한" <<<"$0" && ! grep -q "^\[판단\] X-W1" <<<"$0" && grep -A14 "id: X-W1" orchestration/tasks.yaml | grep -q "status: running" && python3 orchestration/tools/kitcfg.py orca.work_run >/dev/null && python3 -c "
+import sys; sys.path.insert(0, \"orchestration/tools\"); import store, kitlib
+w = (store.kv_get(kitlib.repo_root(), \"advance\", {}) or {}).get(\"waiting\")
+assert len(w) == 1 and w[0][\"tid\"] == \"X-W1\" and w[0][\"kind\"] == \"review\" and w[0][\"args\"] == [\"--review\", \"X-W1\"] and w[0][\"after\"] == \"review\", w"' "$o"
+o=$($K3 python3 $T/status.py --no-read 2>&1)
+check "현황: 자리 대기 작업을 그렇게 보이고 '전이 누락'·'running 고아'로 올리지 않는다" bash -c 'grep -q "자리 대기 X-W1(검토)" <<<"$0" && ! grep -q "전이 누락 X-W1" <<<"$0" && ! grep -q "running 고아 X-W1" <<<"$0"' "$o"
+o=$($K3 python3 $T/advance.py 2>&1)
+check "advance: 아직 자리가 없으면 대기 목록에 그대로 두고 한 줄로만 알린다" bash -c 'grep -q "^\[참고\] 자리 대기 1건(X-W1)" <<<"$0" && ! grep -q "^\[판단\]" <<<"$0"' "$o"
+rm -f "$W/kf3-flag.full"; : > "$W/kf3-launch.log"
+o=$($K3 python3 $T/advance.py --dry-run 2>&1); o2=$($K3 python3 $T/advance.py 2>&1)
+check "advance: 자리가 나면 대기하던 검토를 내고 status review로 바꾼다(dry-run은 보이기만)" bash -c 'grep -q "^\[자동\] X-W1: 대기하던 검토 투입(dry-run)" <<<"$0" && grep -q "^\[자동\] X-W1: 대기하던 검토 투입(자리가 났다)" <<<"$1" && grep -qx -- "--review X-W1" "$2" && grep -A14 "id: X-W1" orchestration/tasks.yaml | grep -q "status: review" && python3 -c "
+import sys; sys.path.insert(0, \"orchestration/tools\"); import store, kitlib
+assert not (store.kv_get(kitlib.repo_root(), \"advance\", {}) or {}).get(\"waiting\")"' "$o" "$o2" "$W/kf3-launch.log"
+check "routing: 모두 상한이면 후보 없음(cap_blocked) · overcommit: 1이면 상한+1까지 넘겨 내고 그렇게 적는다" python3 - <<'PY'
+import sys; sys.path.insert(0, "orchestration/tools")
+import routing
+src = open("orchestration/tools/routing.py", encoding="utf-8").read()
+assert '"cap_blocked": True' in src and 'rcfg(pol, "overcommit", 0)' in src
+d = routing.describe({"key": "grok", "agent": "grok", "model": "g", "effort": None, "difficulty": 2.0, "tags": [], "overcommit": True})
+assert d.endswith("상한 초과 투입(routing.overcommit)"), d
+assert "상한 초과" not in routing.describe({"key": "grok", "agent": "grok", "model": "g", "effort": None, "difficulty": 2.0, "tags": [], "overcommit": False})
+PY
+
+# KF-38: 조이는 범위 결정은 매니저가 한 번의 호출로
+mkdir -p orchestration/state/advance; printf '## 판정\n차단 · H 1\n\n## 지적\n- H-01 경로 검사 우회: ../ 뒤의 심볼릭 링크\n' > orchestration/state/advance/X-D1-RV-r2.report.md
+: > "$W/kf3-launch.log"; : > "$W/kf3.log"
+o=$($K3 python3 $T/advance.py --decide X-D1 2>&1); rc=$?
+check "advance --decide: 결정 한 줄(--note) 없이는 받지 않는다(2)" bash -c 'test "$1" = 2 && grep -q -- "--note" <<<"$0"' "$o" "$rc"
+o=$($K3 python3 $T/advance.py --decide X-D1 --note '허용 목록으로: data/ 아래 정규화된 경로만 읽고 나머지는 거부' --dry-run 2>&1)
+check "advance --decide --dry-run: 할 일만 보이고 보류·투입은 그대로" bash -c 'grep -q "^\[자동\] X-D1: 범위 결정(매니저) → 보류 해제(범위 결정 필요.*보완 투입 --suffix r2 · 마스터에 status(dry-run)" <<<"$0" && grep -A16 "id: X-D1" orchestration/tasks.yaml | grep -q "hold:" && ! test -s "$1"' "$o" "$W/kf3-launch.log"
+touch "$W/kf3-flag.fail"
+o=$($K3 python3 $T/advance.py --decide X-D1 --note '허용 목록으로: data/ 아래 정규화된 경로만 읽고 나머지는 거부' 2>&1); rc=$?
+check "advance --decide: 보완 투입이 실패하면 보류를 되돌리고 [판단]으로 알린다(1)" bash -c 'test "$1" = 1 && grep -q "^\[판단\] X-D1: 범위 결정은 적었지만 보완 투입 실패(보류는 그대로)" <<<"$0" && grep -A16 "id: X-D1" orchestration/tasks.yaml | grep -q "hold: .*범위 결정 필요"' "$o" "$rc"
+rm -f "$W/kf3-flag.fail"; : > "$W/kf3-launch.log"; : > "$W/kf3.log"
+o=$($K3 python3 $T/advance.py --decide X-D1 --note '허용 목록으로: data/ 아래 정규화된 경로만 읽고 나머지는 거부' 2>&1); rc=$?
+check "advance --decide: 보류 해제 → 결정문을 앞에 붙인 보완 투입 → status running → 마스터에 status(질문이 아니다)를 한 번에" bash -c 'test "$1" = 0 && grep -q "^\[자동\] X-D1: 범위 결정(매니저) → 보류 해제 · 보완 투입 --suffix r2 · 마스터에 status" <<<"$0" && grep -q "의사결정기록에 행" <<<"$0" && ! grep -A16 "id: X-D1" orchestration/tasks.yaml | grep -q "hold:" && grep -A16 "id: X-D1" orchestration/tasks.yaml | grep -q "status: running" && grep -qx -- "--retry orchestration/state/advance/X-D1.decision-r2.md --suffix r2 X-D1" "$2" && f=orchestration/state/advance/X-D1.decision-r2.md && grep -q "^# 범위 결정 (매니저" $f && grep -q "data/ 아래 정규화된 경로만" $f && grep -q "H-01 경로 검사 우회" $f && grep -q "^orchestration send --to run:run_m3 --type status --subject 범위 결정(매니저): X-D1" "$3"' "$o" "$rc" "$W/kf3-launch.log" "$W/kf3.log"
+sedi 's/^  scope_decide: manager/  scope_decide: master/' orchestration/kit.yaml
+o=$($K3 python3 $T/advance.py --decide X-D1 --note x 2>&1); rc=$?
+check "review.scope_decide: master면 --decide를 받지 않는다(모두 마스터에 올리는 프로젝트)" bash -c 'test "$1" = 2 && grep -q "scope_decide: master" <<<"$0"' "$o" "$rc"
+sedi 's/^  scope_decide: master/  scope_decide: manager/' orchestration/kit.yaml
+check "advance: '범위 결정 필요' 판단 줄이 조이기·줄이기 기준과 --decide 명령을 알려 준다" python3 - <<'PY'
+import sys; sys.path.insert(0, "orchestration/tools")
+import advance
+s = advance.SCOPE_RULE.format(tid="X-1")
+assert "advance.py --decide X-1 --note" in s and "기능 제거·보장 축소·요구 문구 변경이면 선택지를 마스터에" in s, s
+PY
+
+# KF-37: 끝난 워크트리를 조금씩 치운다
+for i in 1 2 3; do git worktree add -q "$W/kf3-wt$i" -b "wt-m1-$i" main; done
+git worktree add -q "$W/kf3-wt9" -b "wt-other" main
+python3 - "$W" <<'PY'
+import json, sys, time
+W = sys.argv[1]; now = time.time()
+wts = [{"path": f"{W}/kf3-wt{i}", "branch": f"wt-m1-{i}", "lastActivityAt": int((now - 20 * 60) * 1000)} for i in (1, 2, 3)]
+wts.append({"path": f"{W}/kf3-wt9", "branch": "wt-other", "lastActivityAt": int((now - 20 * 60) * 1000)})
+json.dump(wts, open(f"{W}/kf3-wts.json", "w"))
+ws = [{"dispatchId": d, "taskId": "task_x", "state": "succeeded", "liveness": "exited", "terminal": f"term_{d}", "terminalState": "released",
+       "workspace": f"rid::{W}/kf3-wt{i}"} for i, d in ((1, "ctx_m1_new"), (2, "ctx_m1_rv1"), (3, "ctx_m1_r1"))]
+ws.append({"dispatchId": "ctx_follow1", "taskId": "task_mail", "state": "succeeded", "liveness": "exited", "terminal": "term_follow", "terminalState": "retained",
+           "workspace": f"rid::{W}/kf3-wt3"})
+json.dump(ws, open(f"{W}/kf3-workers.json", "w"))
+PY
+check "worktree_sweep.classify: merged 작업의 워크트리는 10분만 쉬어도 정리(전에는 60분) · 주인 모르는 것은 그대로 · 같은 워크트리의 후속 디스패치 터미널도 해제 대상" $K3 python3 - <<'PY'
+import sys; sys.path.insert(0, "orchestration/tools")
+import worktree_sweep as ws, kitlib, status
+repo = kitlib.repo_root(); cfg = kitlib.load_config(repo); _, tasks = kitlib.all_tasks(repo, cfg)
+wts, _ = ws.orca_worktrees(repo, cfg); workers, _ = status.all_workers("run_w3")
+res = {i["name"]: (v, why) for v, why, i in ws.classify(repo, cfg, tasks, workers, wts)}
+assert all(res[f"kf3-wt{i}"][0] == ws.SAFE for i in (1, 2, 3)), res
+assert res["kf3-wt9"][0] != ws.SAFE, res
+old = {i["name"]: v for v, _, i in ws.classify(repo, cfg, tasks, workers, wts, merged_idle_min=60)}
+assert all(old[f"kf3-wt{i}"] == ws.KEEP for i in (1, 2, 3)), old
+rel = ws.release_terminals(repo, cfg, tasks, workers, dry=True)
+assert rel == [("ctx_follow1", "X-M1")], rel
+PY
+: > "$W/kf3.log"
+o=$($K3 python3 $T/worktree_sweep.py --apply --limit 2 --brief 2>&1)
+check "worktree_sweep --apply --limit 2 --brief: 둘만 지우고 남은 수를 알린다 · '남겨 둠'은 수만" bash -c 'grep -q "^정리함 2 · 남은 1개" <<<"$0" && test "$(grep -c "^worktree rm " "$1")" = 2 && grep -q "^# 남겨 둠 1$" <<<"$0" && ! grep -q "^- kf3-wt9" <<<"$0" && python3 -c "
+import json; d = json.load(open(\"orchestration/state/sweep.json\")); assert d[\"left\"] == 1, d"' "$o" "$W/kf3.log"
+echo '{}' > "$W/kf3-inbox.json"; : > "$W/kf3.log"
+o=$($K3 python3 $T/advance.py --tick 2>&1)
+check "advance --tick: 남은 정리 대상을 이어서 치우고 한 줄로 알린다(5분을 기다리지 않는다)" bash -c 'grep -q "^\[자동\] 워크트리 정리 1개(kf3-wt" <<<"$0" && test "$(grep -c "^worktree rm " "$1")" = 1 && grep -q "^정지 점검: " <<<"$0"' "$o" "$W/kf3.log"
+: > "$W/kf3.log"; cp orchestration/state/sweep.json "$W/kf3-sweep.before"
+o=$($K3 python3 $T/advance.py --tick 2>&1)
+check "advance --tick: 방금 돌았고 남은 것이 없으면 정리를 다시 돌리지 않는다" bash -c '! grep -q "워크트리 정리" <<<"$0" && ! grep -q "^worktree rm" "$1" && cmp -s orchestration/state/sweep.json "$2"' "$o" "$W/kf3.log" "$W/kf3-sweep.before"
+sedi 's/^  tick_sweep: 4/  tick_sweep: 0/' orchestration/kit.yaml; rm -f orchestration/state/sweep.json
+o=$($K3 python3 $T/advance.py --tick 2>&1)
+check "cleanup.tick_sweep: 0이면 --tick이 정리를 돌리지 않는다" bash -c '! test -f orchestration/state/sweep.json'
+
+# 장비 자원 · 상한 초과 표시
+o=$($K3 KIT_INOTIFY=110/128 python3 $T/status.py --stall --no-read 2>&1); o2=$($K3 KIT_INOTIFY=60/128 python3 $T/status.py --stall --no-read 2>&1)
+check "정지 점검: inotify 인스턴스가 한도의 80%를 넘으면 알리고 올리는 명령을 보인다(아래면 조용)" bash -c 'grep -q "inotify 인스턴스 110/128(85%)" <<<"$0" && grep -q "sysctl fs.inotify.max_user_instances=512" <<<"$0" && grep -q "사용자에게 올린다" <<<"$0" && ! grep -q "inotify" <<<"$1"' "$o" "$o2"
+check "kitlib.inotify_usage: 이 장비의 값을 읽거나(Linux) None(그 밖) · 한도가 512 이상이면 두 배를 권한다" python3 - <<'PY'
+import os, sys; sys.path.insert(0, "orchestration/tools")
+import kitlib
+os.environ.pop("KIT_INOTIFY", None)
+u = kitlib.inotify_usage()
+assert u is None or (isinstance(u[0], int) and u[1] > 0), u
+assert "max_user_instances=1024" in kitlib.inotify_note(500, 512) and kitlib.inotify_note(10, 512) == ""
+PY
+for i in 1 2 3; do D3 "X-W1 retry-g$i" "ctx_g$i" "$(ago 60)" grok; done
+python3 - "$W" <<'PY'
+import json, sys
+W = sys.argv[1]
+json.dump([{"dispatchId": f"ctx_g{i}", "taskId": "task_x", "state": "running", "liveness": "live", "terminal": f"term_g{i}", "terminalState": "active",
+            "workspace": f"rid::{W}/none{i}"} for i in (1, 2, 3)], open(f"{W}/kf3-workers.json", "w"))
+PY
+o=$($K3 python3 $T/status.py --no-read 2>&1)
+check "현황: 상한을 넘겨 도는 구독은 '(초과 투입)'으로 적고, 검토 회차 줄을 보인다" bash -c 'grep -q "grok 3/2(초과 투입)" <<<"$0" && grep -q "^## 검토 회차: 끝난 작업 1건 평균 3회" <<<"$0"' "$o"
+cp "$W/kf3-launch.real" orchestration/tools/launch.sh
 cd "$W"
 
 echo

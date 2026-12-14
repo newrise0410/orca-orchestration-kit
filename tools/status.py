@@ -280,8 +280,9 @@ def transitions(s, now=None):
         if w.get("kit_id") and w["dispatch"] in done_at:
             last[w["kit_id"]] = max(done_at[w["dispatch"]], last.get(w["kit_id"], 0))
     moving, orphan = [], []
+    seat = s.get("seat_wait") or {}
     for i in s.get("running") or []:
-        if i in live:
+        if i in live or i in seat:   # 자리 대기: 검토·보완 투입이 구독 상한 때문에 미뤄져 있다(다음 advance가 낸다)
             continue
         age = now - last[i] if i in last else None
         (moving if age is not None and 0 <= age <= grace else orphan).append((i, age))
@@ -411,6 +412,21 @@ def collect(repo, cfg, a):
         out["scope_flags"] = scope_flags(repo, cfg, tasks, resolved=out["scope_resolved"])
     except Exception:  # noqa: BLE001 — 현황은 기록이 깨져도 나와야 한다
         out["scope_flags"] = []
+    try:   # advance.py가 '구독이 모두 동시 상한·한도'라 미뤄 둔 투입(다음 실행이 낸다) — 고아·전이 누락으로 보지 않는다
+        import store
+        wl = (store.kv_get(repo, "advance", {}) or {}).get("waiting") or []
+        out["seat_wait"] = {str(w["tid"]): {"kind": w.get("kind"), "since": w.get("ts")} for w in wl if isinstance(w, dict) and w.get("tid")}
+    except Exception:  # noqa: BLE001
+        out["seat_wait"] = {}
+    try:
+        out["review_rounds"] = review_rounds(repo, tasks)
+    except Exception:  # noqa: BLE001
+        out["review_rounds"] = {}
+    try:
+        iu = kitlib.inotify_usage()
+        out["inotify"] = {"used": iu[0], "max": iu[1]} if iu else None
+    except Exception:  # noqa: BLE001
+        out["inotify"] = None
     out["flock_missing"] = flock_missing()
     try:
         out["slots"] = slot_state(repo, cfg)
@@ -837,6 +853,38 @@ def split_cats(text):
     return {x.strip() for x in re.split(r"[,/]", str(text or "")) if x.strip() and x.strip() not in ("-", "없음")}
 
 
+def review_rounds(repo, tasks, dead=()):
+    """작업마다 검토를 몇 번 받았는가 → {done: {n, avg, dist{회차: 수}, first_pass}, open: {n, avg, worst[(id, 회차)]}}.
+    검토 회차는 워커 2개(검토 + 보완)와 수십 분이다. 요구당 평균 회차가 3 ~ 4면 처리량의 대부분이 재작업이다 —
+    검토 1회차의 전수 대조, 보완의 이웃 경로 수정, 구현 전 반례 목록이 듣는지 이 수로 본다. dead: 일을 못 하고 끝난 투입(세지 않는다)."""
+    cnt = {}
+    for r in routing.read_dispatch(repo, set(tasks)):
+        if r.get("kit_id") and r.get("mode") == "review" and r.get("did") not in dead:
+            cnt[r["kit_id"]] = cnt.get(r["kit_id"], 0) + 1
+    done = {i: n for i, n in cnt.items() if str((tasks.get(i) or {}).get("status", "")).lower() == "merged"}
+    opn = {i: n for i, n in cnt.items() if i not in done and i in tasks}
+    dist = {}
+    for n in done.values():
+        dist[n] = dist.get(n, 0) + 1
+    avg = lambda d: round(sum(d.values()) / len(d), 2) if d else 0  # noqa: E731
+    return {"done": {"n": len(done), "avg": avg(done), "dist": dist, "first_pass": dist.get(1, 0)},
+            "open": {"n": len(opn), "avg": avg(opn), "worst": sorted(opn.items(), key=lambda x: (-x[1], x[0]))[:3]}}
+
+
+def review_rounds_line(rr):
+    d, o = (rr or {}).get("done") or {}, (rr or {}).get("open") or {}
+    if not d.get("n") and not o.get("n"):
+        return ""
+    parts = []
+    if d.get("n"):
+        dist = d.get("dist") or {}
+        parts.append(f"끝난 작업 {d['n']}건 평균 {d['avg']:g}회(" + " · ".join(
+            f"{k}회 {dist[k]}" for k in sorted(dist, key=int)) + f" · 한 번에 통과 {d.get('first_pass', 0)})")
+    if o.get("n"):
+        parts.append(f"진행 중 {o['n']}건 평균 {o['avg']:g}회" + ("(최다 " + ", ".join(f"{i} {n}회" for i, n in o.get("worst") or []) + ")" if o.get("worst") else ""))
+    return "검토 회차: " + " · ".join(parts)
+
+
 def scope_flags(repo, cfg, tasks, n=None, extra=None, resolved=None):
     """같은 작업의 검토 차단(major·fail)이 이어질 때 → [(작업 ID, 종류, 연속 수, 계열)]. 끝없는 약속을 고치기로 돌지 않게.
     extra: 아직 적지 않은 판정 행(advance --dry-run이 '이 판정을 적으면 어떻게 되나'를 본다).
@@ -1046,12 +1094,22 @@ def stall_lines(s, stale_min):
     lines += root_context_lines(s)
     lines += cooldown_lines(s)
     lines += slot_lines(s)
+    iu = s.get("inotify") or {}
+    if iu.get("max"):
+        wp = kitlib.cfg_get(s.get("_cfg") or {}, "status.inotify_warn_pct", 80)
+        ln_ = kitlib.inotify_note(int(iu.get("used") or 0), int(iu["max"]), float(80 if wp in (None, "") else wp)) if wp != 0 else ""
+        if ln_:
+            lines.append(ln_)
     sw = s.get("sweep") or {}
-    if sw.get("safe"):
+    ts_ = kitlib.cfg_get(s.get("_cfg") or {}, "cleanup.tick_sweep", 4)
+    tick_on = (4 if ts_ in (None, "") else ts_) != 0
+    # advance.py --tick이 한 바퀴에 몇 개씩 치우므로 몇 개 남아 있는 것은 알리지 않는다. 쌓였을 때만(치우는 속도를 넘었다) 알린다
+    if sw.get("safe") and (not tick_on or len(sw["safe"]) >= 12):
         lines.append(f"워크트리 정리 {len(sw['safe'])}개 ({', '.join(sw['safe'][:5])}{' …' if len(sw['safe']) > 5 else ''}) → "
-                     "python3 orchestration/tools/worktree_sweep.py --apply")
+                     "python3 orchestration/tools/worktree_sweep.py --apply --brief"
+                     + (" (한 번에 90초까지 지우고 남은 수를 알린다. 평소에는 advance.py --tick이 조금씩 치운다)" if tick_on else ""))
     if sw.get("check"):
-        lines.append(f"워크트리 확인 필요 {len(sw['check'])}개 → python3 orchestration/tools/worktree_sweep.py (이유별 목록)")
+        lines.append(f"워크트리 확인 필요 {len(sw['check'])}개 → python3 orchestration/tools/worktree_sweep.py --brief (이유별 목록)")
     live_d = {w["dispatch"] for w in o["workers"]}
     for did, wt in (s.get("quota_waits") or {}).items():
         if wt.get("resets") and wt["resets"] <= now and did in live_d and did not in qs:
@@ -1131,11 +1189,21 @@ def print_report(s, a):
         if md.get("error"):
             print(f"## 모델: 라우팅 설정 오류 ({md['error']})")
         elif md.get("enabled") or md.get("running") or md.get("cooldowns"):
-            parts = [f"{ag} {md['running'].get(ag, 0)}/{cap}" for ag, cap in md["caps"].items()]
+            # 상한을 넘겨 돈다면 그렇게 적는다(routing.overcommit이나 --agent 지정으로 낸 것 — 고장이 아니다. 확인하느라 묻지 않게)
+            parts = [f"{ag} {md['running'].get(ag, 0)}/{cap}" + ("(초과 투입)" if cap is not None and md['running'].get(ag, 0) > int(cap) else "")
+                     for ag, cap in md["caps"].items()]
             parts += [f"{ag} {n}" for ag, n in md["running"].items() if ag not in md["caps"]]
             cd = [cooldown_note(k, v, md["caps"]) for k, v in md["cooldowns"].items()]
             print("## 모델: 진행 " + (" · ".join(parts) or "0") + (f" · 쿨다운 {', '.join(cd)}" if cd else "")
                   + ("" if md.get("enabled") else " (자동 라우팅 꺼짐)"))
+    sw_ = s.get("seat_wait") or {}
+    if sw_:
+        kn = {"review": "검토", "retry": "보완", "new": "작업"}
+        print("- 자리 대기 " + ", ".join(f"{i}({kn.get(v.get('kind'), v.get('kind') or '?')})" for i, v in sorted(sw_.items()))
+              + ": 구독이 모두 동시 상한·한도라 투입을 미뤘다 → 자리가 나면 advance.py가 낸다(손으로 내지 않는다)")
+    rl = review_rounds_line(s.get("review_rounds"))
+    if rl:
+        print(f"## {rl}")
     for name, g in sorted((s.get("slots") or {}).items()):
         ws = g["waiters"]
         print(f"## 슬롯 '{name}': 사용 {len(g['holders'])}/{g['n']} · 대기 {len(ws)}"

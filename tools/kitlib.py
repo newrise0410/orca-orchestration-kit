@@ -250,6 +250,53 @@ def machine_spec():
     return os.cpu_count(), mem
 
 
+def inotify_usage():
+    """(이 사용자가 연 inotify 인스턴스 수, 한도) — Linux가 아니거나 읽지 못하면 None.
+
+    한도(fs.inotify.max_user_instances, 흔한 기본값 128)는 사용자 단위라 에이전트 세션·편집기·파일 감시 도구가 나눠 쓴다. 차면 새 프로세스의
+    파일 감시가 'Too many open files'·'inotify instance limit reached'로 실패한다(현장: 에이전트 세션 스무 개 남짓에서 128이 차
+    시뮬 실행이 14회 가운데 4회 실패, 512로 올린 뒤 0회). 수는 프로세스별 fd로 센다(포크로 물려받은 것은 겹쳐 세어 조금 크게 나올 수 있다).
+    시험·다른 환경: KIT_INOTIFY='<쓴 수>/<한도>'."""
+    ov = os.environ.get("KIT_INOTIFY")
+    if ov is not None:
+        try:
+            u, m = ov.split("/")
+            return int(u), int(m)
+        except ValueError:
+            return None
+    try:
+        with open("/proc/sys/fs/inotify/max_user_instances", encoding="utf-8") as f:
+            mx = int(f.read().strip())
+        uid, n = os.getuid(), 0
+        for d in os.scandir("/proc"):
+            if not d.name.isdigit():
+                continue
+            try:
+                if d.stat().st_uid != uid:
+                    continue
+                for f in os.scandir(d.path + "/fd"):
+                    try:
+                        if os.readlink(f.path) == "anon_inode:inotify":
+                            n += 1
+                    except OSError:
+                        pass
+            except OSError:
+                continue
+        return n, mx
+    except (OSError, ValueError):
+        return None
+
+
+def inotify_note(used, mx, warn_pct=80):
+    """한도에 가까우면 한 줄 안내, 아니면 ''. 올리는 것은 장비 설정이라 사용자가 한다."""
+    if not mx or used * 100 < mx * warn_pct:
+        return ""
+    rec = 512 if mx < 512 else mx * 2
+    return (f"inotify 인스턴스 {used}/{mx}({used * 100 // mx}%): 에이전트 세션·파일 감시 도구가 사용자 한도를 나눠 쓴다. 차면 새 프로세스의 파일 감시가 "
+            f"실패해 시험·시뮬·개발 서버가 드문드문 죽는다 → 사용자에게 올린다(장비 설정): sudo sysctl fs.inotify.max_user_instances={rec} "
+            f"(재부팅 뒤에도: /etc/sysctl.d/에 같은 줄). 세는 법: find /proc/*/fd -lname anon_inode:inotify 2>/dev/null | wc -l")
+
+
 def suggest_slots(cores=None, mem=None):
     """전체 시험 동시 수 제안: 코어 4개·메모리 8 GiB당 하나(1~8). 시험 하나가 코어 서너 개·메모리 수 GiB를 쓴다고 본 보수적 값."""
     if cores is None and mem is None:

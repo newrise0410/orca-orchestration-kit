@@ -3,7 +3,7 @@
 # launch.sh는 작업에 agent/model이 없으면 여기 정책으로 (에이전트, 모델, effort)를 고른다.
 #   1) 작업 분류: 계층·쓰기 범위·완료 조건 수·어려운 말·성능 측정·선행 수 → 난이도 1~5와 태그
 #   2) 후보 점수: 능력 부족 벌점(품질 = 벤치마크) + 구독 소모·느림 벌점(목표별 가중) + 강점 가점 + 실적(학습) − 부하 − 잔여 한도 빠듯
-#   3) 제외: 설치 안 된 CLI, 모델 목록에 없는 모델, 쿨다운, 한도 소진, 동시 상한, min_quality
+#   3) 제외: 설치 안 된 CLI, 모델 목록에 없는 모델, 쿨다운, 한도 소진, 동시 상한(모두 차면 기다린다), min_quality
 # 확인: python3 orchestration/tools/models.py discover | update | plan | route <ID> | stats
 # 모델 판: 카탈로그 family:(예: gpt-{v}-sol)가 CLI 목록에서 가장 높은 판을 고른다. 여기 models:에서 model을 직접 정하면 그 항목은 고정된다
 # 우선순위: launch.sh --agent/--model > 작업 항목 agent/model(route: <카탈로그 키>) > kit.yaml review.* (검토) > 이 라우팅 > kit.yaml orca.agent
@@ -25,7 +25,8 @@ routing:
     work: medium
   max_first_effort:            # 첫 시도의 effort 상한(앞선 시도가 실패한 작업·objective: quality에는 적용 안 함). 비우면 제한 없음
     work: high
-  max_concurrent:              # 구독별 동시 워커 상한 (한도 보호). 모두 차면 상한을 무시하고 가장 나은 쪽
+  overcommit: 0                # 쓸 구독이 모두 동시 상한일 때 구독마다 몇 개까지 넘겨 낼지. 0(기본): 넘기지 않고 기다린다(자리가 나면 advance.py가 다시 낸다) · N: 상한 + N까지
+  max_concurrent:              # 구독별 동시 워커 상한 (한도 보호). 모두 차면 기다린다(overcommit)
     claude: 4
     codex: 4
     antigravity: 2

@@ -53,7 +53,9 @@ spec_templates:
 cleanup:
   auto_archive: 15             # tasks.yaml에 merged 작업이 이만큼 쌓이면 launch.sh가 보관 파일(tasks.archive.yaml)로 옮긴다(도구는 보관 파일도 읽는다). tasks.yaml은 읽을 때마다 문맥에 들어간다. 0이면 끈다
   release_on_merge: true       # 작업이 merged가 되면(gate.py·task_status.py) 그 작업의 끝난 워커 터미널을 바로 해제한다(워크트리는 auto_sweep이 나중에). 끄면 retained로 남는다
-  auto_sweep: true             # launch.sh가 한 시간에 한 번 끝난 워커 워크트리를 정리한다(작업 merged·변경 없음·진행 중 디스패치 없음·1시간 넘게 쉼·고정 안 됨). 미리 보기: worktree_sweep.py
+  auto_sweep: true             # launch.sh가 한 시간에 한 번 끝난 워커 워크트리를 정리한다(작업 merged·변경 없음·진행 중 디스패치 없음·쉼·고정 안 됨). 미리 보기: worktree_sweep.py
+  tick_sweep: 4                # advance.py --tick이 한 바퀴에 치우는 워크트리 수(5분에 한 번, 남은 것이 있으면 바로 잇는다). 보완·검토 회차마다 워크트리가 하나씩 생겨 몰아서 지우면 한 번에 수 분이 든다. 0이면 끈다
+  merged_idle_min: 10          # 작업이 merged인 워크트리는 이만큼(분) 쉬었으면 치운다(그 밖의 워크트리는 60분). 끝난 작업은 이어 쓸 일이 없다
 
 # 독립 채점(tools/grade.py · procedures/grade.md): 원 요구 문서와 저장소만으로, 구현에 쓰지 않은 구독이 요구사항별로 판정한다
 grade:
@@ -69,6 +71,7 @@ review:
   agent: ""
   model: ""
   effort: ""
+  scope_decide: manager        # 범위 결정: manager(조이는 결정 — 기본 거부·허용 목록, 인터페이스·요구 문구·보장 그대로 — 은 매니저가 advance.py --decide로 내리고 마스터에 보고만. 줄이는 결정은 마스터 질문) | master(모두 마스터에 올린다)
   scope_escalate_after: 2      # 같은 작업에서 같은 차단 계열(models.py feedback --category)이 이만큼 연속이면 정지 점검이 '범위 결정 필요'
   recheck_effort_step: 1       # 같은 작업의 2회차 이후 검토(좁은 확인)는 effort를 이만큼 낮춘다(0이면 그대로, --effort를 주면 그것)
 
@@ -125,6 +128,7 @@ status:
   transition_grace_min: 10     # 워커가 보고한 뒤 이 시간 안에는 running인데 워커가 없어도 '고아'로 보지 않는다(매니저가 검토 투입·상태 갱신 중). 넘기면 '전이 누락'
   context_warn_k: 300          # 진행 중 워커의 지금 문맥이 이 천 토큰을 넘으면 '문맥 큼'
   manager_context_warn_k: 200  # 매니저 세션(첫 글에 orca.manager_dispatch가 든 세션. 마스터 세션과 가린다)의 지금 문맥이 이 천 토큰을 넘으면 '매니저 문맥 큼'(handoff.py로 넘긴다)
+  inotify_warn_pct: 80         # 이 사용자의 inotify 인스턴스가 한도(fs.inotify.max_user_instances)의 이 %를 넘으면 정지 점검이 알린다(병렬 에이전트 세션이 나눠 쓴다. Linux만. 0이면 끈다)
 
 # 워크트리 사이 동시 실행 슬롯 (orchestration/tools/slot.sh <이름> -- <명령>)
 slots:

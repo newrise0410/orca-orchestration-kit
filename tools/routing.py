@@ -1306,10 +1306,24 @@ def route(repo, cfg, tid, tasks, mode="new", live_dids=None, refresh=False, cata
         # 쓸 수 있는 구독이 모두 한도 소진이면 기본 에이전트로 띄우지 말고 기다리게 한다
         return {"key": None, "difficulty": c["difficulty"], "tags": c["tags"], "reasons": c["reasons"], "excluded": excluded, "alts": [],
                 "jev": jv, "quota_blocked": bool(quota_out)}
-    open_c = [x for x in cands if not x[3]] or cands      # 모두 상한이면 상한 무시(가장 덜 붐비는 쪽이 점수로 이긴다)
+    ag_of = lambda x: catalog["models"][x[1]].get("agent")  # noqa: E731
+    open_c, over = [x for x in cands if not x[3]], False
+    if not open_c:
+        # 모두 상한이다. 기본은 기다린다(routing.overcommit: 0) — 자리가 나면 다음 바퀴에 다시 고른다.
+        # 상한을 넘겨 내면 그 구독이 한도·쿨다운에 더 빨리 걸리고(현장: grok 3/2, 같은 날 codex 쿨다운), 현황의 '3/2'가 오탐 확인을 부른다.
+        # overcommit: N이면 구독마다 상한 + N까지는 넘겨 낸다(가장 덜 붐비는 쪽이 점수로 이긴다).
+        try:
+            oc = max(0, int(rcfg(pol, "overcommit", 0) or 0))
+        except (TypeError, ValueError):
+            oc = 0
+        open_c = [x for x in cands if ctx["running"].get(ag_of(x), 0) < int(caps[ag_of(x)]) + oc]
+        over = bool(open_c)
     for x in cands:
         if x[3] and x not in open_c:
-            excluded[x[1]] = f"{catalog['models'][x[1]].get('agent')} 동시 상한 {caps.get(catalog['models'][x[1]].get('agent'))}"
+            excluded[x[1]] = f"{ag_of(x)} 동시 상한 {caps.get(ag_of(x))}"
+    if not open_c:
+        return {"key": None, "difficulty": c["difficulty"], "tags": c["tags"], "reasons": c["reasons"], "excluded": excluded, "alts": [],
+                "jev": jv, "cap_blocked": True}
     def tiekey(x):
         """점수(부동소수 오차는 같은 점수로) → 부하 적은 구독 → 이 대역 실적 → 소모 적은 쪽 → 품질 → 키 이름."""
         sc, k, _, _ = x
@@ -1329,7 +1343,7 @@ def route(repo, cfg, tid, tasks, mode="new", live_dids=None, refresh=False, cata
     effort, model, _want = pick_effort(m, eff_d, ctx["objective"], float(m.get("quality", 3)), floor, cap)
     return {"key": key, "agent": m.get("agent"), "model": model, "effort": effort, "score": round(s, 2), "kind": kind,
             "difficulty": c["difficulty"], "tags": c["tags"], "critical": c["critical"], "reasons": c["reasons"],
-            "why": why, "alts": [(k, round(sc, 2)) for sc, k, _, _ in open_c[1:5]], "excluded": excluded,
+            "why": why, "alts": [(k, round(sc, 2)) for sc, k, _, _ in open_c[1:5]], "excluded": excluded, "overcommit": over,
             "objective": ctx["objective"], "jev": jv, "rule_difficulty": c.get("rule_difficulty"),
             "resolved_from": m.get("resolved_from"), "quality": m.get("quality"), "quality_src": m.get("quality_src")}
 
@@ -1341,4 +1355,5 @@ def describe(dec):
     return (f"{dec['key']} → {dec['agent']} {dec['model']}{eff} · 난이도 {dec['difficulty']:.1f}"
             + (" · 역할 기획" if dec.get("kind") == "plan" else "") + (f" · 태그 {','.join(dec['tags'])}" if dec["tags"] else "") + (" · 임계 경로" if dec.get("critical") else "")
             + (f" · JEV {dec['jev']['difficulty']:.1f}{'(적용)' if dec['jev'].get('applied') else '(기록)'}"
-               if (dec.get("jev") or {}).get("difficulty") is not None else ""))
+               if (dec.get("jev") or {}).get("difficulty") is not None else "")
+            + (" · 상한 초과 투입(routing.overcommit)" if dec.get("overcommit") else ""))
