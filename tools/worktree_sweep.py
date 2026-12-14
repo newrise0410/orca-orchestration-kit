@@ -210,6 +210,10 @@ def classify(repo, cfg, tasks, workers, wts, idle_min=60, now=None, merged_idle_
             continue
         head = git(path, "rev-parse", "HEAD")[1]
         tid = info["kit_id"]
+        if not tid and any(str((by_did.get(w.get("dispatchId")) or {}).get("title") or "").startswith("ASK ") for w in ws):
+            # 조사 워커(ask.py): 읽기만 하고 답 한 줄로 끝난다. 남길 것이 없다(끝났고 변경이 없고 쉬었으면 치운다)
+            out.append((SAFE, "조사 워커(끝남 · 남길 것 없음)", info))
+            continue
         if not tid:
             ok, how = merged_any(repo, head, main_rs)
             out.append((CHECK, "어느 작업 것인지 모른다" + (f" — {'HEAD가' if how == 'ancestor' else '내용이'} {main_b}에 들어 있어 --orphans로 지울 수 있다" if ok else

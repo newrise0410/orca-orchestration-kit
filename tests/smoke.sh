@@ -2265,6 +2265,26 @@ PY
 ptmsg ctx_pte msg_pt4
 ao4=$($V161 FAKE_INBOX=v17-inbox.json FAKE_NEW_DID=ctx_pty python3 $T/advance.py 2>&1)
 check "advance: 사전 시험이 시간 제한에 걸린 것(rc 124)은 실적에 실패로 적지 않고 보완 없이 판단으로 올린다" bash -c 'grep -q "^\[판단\] X-PT: 사전 시험이 시간 제한에 걸렸다" <<<"$0" && test "$(wc -l < orchestration/state/route_feedback.tsv)" = "$1" && test "$(wc -l < orchestration/state/dispatch.tsv)" = "$2"' "$ao4" "$fb0" "$dp0"
+# v0.29.0(KF-45): 시험 요약은 '실패 0'인데 종료 코드가 0이 아니다 → 한 번 다시 돌리고, 또 그러면 실적·보완 없이 판단으로(rc 6)
+python3 - "$W/kf5-flaky" <<'PY'
+import sys, yaml
+p = "orchestration/kit.yaml"; d = yaml.safe_load(open(p))
+d["project"]["test_cmd"] = f'echo ran >> "{sys.argv[1]}"; echo "===== 5 passed in 0.10s ====="; test "$(wc -l < "{sys.argv[1]}" | tr -d " ")" -ge 2'
+d["flow"]["gate"]["timeout_s"] = 60
+yaml.safe_dump(d, open(p, "w"), allow_unicode=True, sort_keys=False)
+PY
+rm -f "$W/kf5-flaky"
+fo1=$(python3 $T/gate.py --check X-PT 2>&1); frc1=$?
+check "gate --check: 시험 요약이 실패 0인데 종료 코드가 0이 아니면 한 번 다시 돌린다 — 다시 통과하면 통과다(헛보완을 내지 않는다)" bash -c 'test "$1" = 0 && grep -q "^\[참고\] X-PT: 시험 요약은 실패 0인데 종료 코드 1 → 한 번 다시 돌린다" <<<"$0" && grep -q "^사전 시험 통과(X-PT)" <<<"$0" && test "$(wc -l < "$2" | tr -d " ")" = 2' "$fo1" "$frc1" "$W/kf5-flaky"
+python3 - <<'PY'
+import yaml
+p = "orchestration/kit.yaml"; d = yaml.safe_load(open(p))
+d["project"]["test_cmd"] = 'echo "===== 5 passed in 0.10s ====="; exit 2'
+yaml.safe_dump(d, open(p, "w"), allow_unicode=True, sort_keys=False)
+PY
+ptmsg ctx_pte msg_pt4b
+ao4b=$($V161 FAKE_INBOX=v17-inbox.json FAKE_NEW_DID=ctx_ptz python3 $T/advance.py 2>&1)
+check "advance: 두 번 돌려도 '요약은 실패 0 · 종료 코드는 0이 아님'이면 실적에 실패로 적지 않고 보완 없이 판단으로 올린다(rc 6)" bash -c 'grep -q "^\[판단\] X-PT: 사전 시험의 요약은 실패 0인데 종료 코드가 0이 아니다(두 번, 구현 실패로 적지 않음)" <<<"$0" && grep -q "종료 코드 2(두 번 돌려 같다" <<<"$0" && test "$(wc -l < orchestration/state/route_feedback.tsv)" = "$1" && test "$(wc -l < orchestration/state/dispatch.tsv)" = "$2"' "$ao4b" "$fb0" "$dp0"
 # v0.20.0: 사전 시험이 떨어졌을 때 통합 브랜치 단독으로도 떨어지면 구현 탓이 아니다(rc 5) — 실적·보완 없이 판단으로, 같은 커밋은 다시 돌리지 않는다
 setbl() { python3 - "$@" <<'PY'
 import sys, yaml
@@ -4526,7 +4546,7 @@ o=$($K3 python3 $T/advance.py --decide X-D1 --note '허용 목록으로: data/ �
 check "advance --decide: 보완 투입이 실패하면 보류를 되돌리고 [판단]으로 알린다(1)" bash -c 'test "$1" = 1 && grep -q "^\[판단\] X-D1: 범위 결정은 적었지만 보완 투입 실패(보류는 그대로)" <<<"$0" && grep -A16 "id: X-D1" orchestration/tasks.yaml | grep -q "hold: .*범위 결정 필요"' "$o" "$rc"
 rm -f "$W/kf3-flag.fail"; : > "$W/kf3-launch.log"; : > "$W/kf3.log"
 o=$($K3 python3 $T/advance.py --decide X-D1 --note '허용 목록으로: data/ 아래 정규화된 경로만 읽고 나머지는 거부' 2>&1); rc=$?
-check "advance --decide: 보류 해제 → 결정문을 앞에 붙인 보완 투입 → status running → 마스터에 status(질문이 아니다)를 한 번에" bash -c 'test "$1" = 0 && grep -q "^\[자동\] X-D1: 범위 결정(매니저) → 보류 해제 · 보완 투입 --suffix r2 · 마스터에 status" <<<"$0" && grep -q "의사결정기록에 행" <<<"$0" && ! grep -A16 "id: X-D1" orchestration/tasks.yaml | grep -q "hold:" && grep -A16 "id: X-D1" orchestration/tasks.yaml | grep -q "status: running" && grep -qx -- "--retry orchestration/state/advance/X-D1.decision-r2.md --suffix r2 X-D1" "$2" && f=orchestration/state/advance/X-D1.decision-r2.md && grep -q "^# 범위 결정 (매니저" $f && grep -q "data/ 아래 정규화된 경로만" $f && grep -q "H-01 경로 검사 우회" $f && grep -q "^orchestration send --to run:run_m3 --type status --subject scope decided (manager): X-D1" "$3" && grep -q "manager: 허용 목록으로" orchestration/state/cards/X-D1.yaml && grep -q "^next: .*scope decided by manager" orchestration/state/cards/X-D1.yaml' "$o" "$rc" "$W/kf3-launch.log" "$W/kf3.log"
+check "advance --decide: 보류 해제 → 결정문을 앞에 붙인 보완 투입 → status running → 마스터에 status(질문이 아니다)를 한 번에" bash -c 'test "$1" = 0 && grep -q "^\[자동\] X-D1: 범위 결정(매니저) → 보류 해제 · 보완 투입 --suffix r2 · 마스터에 status" <<<"$0" && grep -q "^\[자동\] X-D1: 의사결정기록 D-[0-9]* 기록: .* · 커밋" <<<"$0" && grep -q "| \[X-D1\] 허용 목록으로: data/ 아래 정규화된 경로만 읽고 나머지는 거부 | " docs/07_process/02_의사결정기록_*.md && ! grep -q "매니저: D-" orchestration/state/cards/X-D1.yaml && ! grep -A16 "id: X-D1" orchestration/tasks.yaml | grep -q "hold:" && grep -A16 "id: X-D1" orchestration/tasks.yaml | grep -q "status: running" && grep -qx -- "--retry orchestration/state/advance/X-D1.decision-r2.md --suffix r2 X-D1" "$2" && f=orchestration/state/advance/X-D1.decision-r2.md && grep -q "^# 범위 결정 (매니저" $f && grep -q "data/ 아래 정규화된 경로만" $f && grep -q "H-01 경로 검사 우회" $f && grep -q "^orchestration send --to run:run_m3 --type status --subject scope decided (manager): X-D1" "$3" && grep -q "manager: 허용 목록으로" orchestration/state/cards/X-D1.yaml && grep -q "^next: .*scope decided by manager" orchestration/state/cards/X-D1.yaml' "$o" "$rc" "$W/kf3-launch.log" "$W/kf3.log"
 sedi 's/^  scope_decide: manager/  scope_decide: master/' orchestration/kit.yaml
 o=$($K3 python3 $T/advance.py --decide X-D1 --note x 2>&1); rc=$?
 check "review.scope_decide: master면 --decide를 받지 않는다(모두 마스터에 올리는 프로젝트)" bash -c 'test "$1" = 2 && grep -q "scope_decide: master" <<<"$0"' "$o" "$rc"
@@ -4916,6 +4936,314 @@ check "sweep(only=<ID>): 방금 merged가 된 작업의 워크트리만 지운�
 git worktree remove --force "$W/kf4-m1a" 2>/dev/null; git worktree remove --force "$W/kf4-w1a" 2>/dev/null; git branch -q -D req/X-M1-keep req/X-W1-keep 2>/dev/null
 echo '[]' > "$W/kf3-wts.json"; echo '[]' > "$W/kf3-workers.json"
 cp "$W/kf4-launch.real" orchestration/tools/launch.sh
+cd "$W"
+
+echo "[kf5] v0.29 매니저 역할 경계(조사 워커·지킴이·회귀 신호) · 업그레이드 잠금 · 훅 주입 끄기 (KF-44 ~ 47)"
+G="$W/kf3"; cd "$G"; T=orchestration/tools
+K5="$K3 ORCA_CLI_COMMAND=$W/fake-orca-kf4 FAKE4_CHECK=$W/kf4-check.json KIT_NO_SWEEP=1"
+cp orchestration/tools/launch.sh "$W/kf5-launch.real"
+# ── KF-47: 매니저 명세의 역할 경계
+check "MANAGER.md: 역할 경계(소스·시험 로그·보고서 전문을 읽지 않는다 · 회차별 기준 파일을 쓰지 않는다 · 조사 워커) — 8천 자 안" bash -c 'f=orchestration/sessions/MANAGER.md; grep -q "구현하지 않고, 조사하지도 않는다" $f && grep -q "소스 코드·시험 로그·보고서 전문·렌더된 명세를 읽지 않는다" $f && grep -q "회차마다 보완·검토 기준 파일을 손으로 쓰지 않는다" $f && grep -q "advance.py --investigate <ID>" $f && test "$(python3 -c "print(len(open(\"$f\", encoding=\"utf-8\").read()))")" -le 8000 && grep -q "매니저 직접 조사" orchestration/sessions/procedures/stall.md && grep -q "조사는 조사 워커가 한다" orchestration/sessions/procedures/manager-ops.md'
+check "init: kit.yaml에 새 키(harness.guard · keep.hooks · flow.ask · manager_raw_warn_k) · guard.py·ask.py 설치" bash -c 'grep -q "^  guard: warn" orchestration/kit.yaml && grep -q "^    hooks: \[\]" orchestration/kit.yaml && grep -q "^    max_open: 2" orchestration/kit.yaml && grep -q "^  manager_raw_warn_k: 20" orchestration/kit.yaml && test -x orchestration/tools/guard.py && test -x orchestration/tools/ask.py'
+
+# ── 조사 워커
+echo '{}' > "$W/kf3-inbox.json"; : > "$W/kf3.log"; rm -f orchestration/state/ask.json
+o=$($K5 python3 $T/advance.py --investigate X-C1 'load()가 data/ 밖 경로를 받는가? 받으면 어느 줄에서' --files api/c1.py --dry-run 2>&1)
+check "advance --investigate --dry-run: 무엇을 어디서 띄울지만 보인다(Orca를 부르지 않는다)" bash -c 'grep -q "^(dry-run) 조사 투입: ASK X-C1 q1 · 브랜치 req/X-C1 · " <<<"$0" && grep -q "상한 10분" <<<"$0" && ! grep -q "worker-start" "$1" && test ! -e orchestration/state/ask.json' "$o" "$W/kf3.log"
+o=$($K5 python3 $T/advance.py --investigate X-C1 'load()가 data/ 밖 경로를 받는가? 받으면 어느 줄에서' --files api/c1.py 2>&1); rc=$?
+check "advance --investigate: 읽기 전용 조사 워커를 그 작업의 브랜치에서 띄우고 기록한다(작업 status는 그대로)" bash -c 'test "$1" = 0 && grep -q "^조사 투입: ASK X-C1 q1 ctx_ab" <<<"$0" && grep -q "^orchestration worker-start --spec-file - --task-title ASK X-C1 q1 .* --base-branch req/X-C1 --name ask-x-c1-q1 .* --run run_w3" "$2" && grep -q "^ASK X-C1 q1	" orchestration/state/dispatch.tsv && grep -A14 "id: X-C1" orchestration/tasks.yaml | grep -q "status: review" && python3 -c "
+import json; r = json.load(open(\"orchestration/state/ask.json\"))[\"runs\"]; assert len(r) == 1 and r[0][\"tid\"] == \"X-C1\" and r[0][\"files\"] == [\"api/c1.py\"] and r[0][\"answer\"] == \"\", r"' "$o" "$rc" "$W/kf3.log"
+check "조사 명세: 질문·볼 곳·읽기 전용·시간 상한·답 꼴(answer: 한 줄 + 근거 12줄) — 보장 항목을 같이 준다" python3 - <<'PY'
+import sys; sys.path.insert(0, "orchestration/tools")
+import ask, kitlib
+repo = kitlib.repo_root(); cfg = kitlib.load_config(repo); _, tasks = kitlib.all_tasks(repo, cfg)
+s = ask.spec_text(cfg, "X-C1", tasks["X-C1"], 1, "does load() accept paths outside data/?", ["api/c1.py"], 10, "req/X-C1")
+ok = all(x in s for x in ("# Investigation X-C1 q1", "## Question\ndoes load() accept", "- `api/c1.py`", "Read-only: do not edit, commit", "Time cap: 10 minutes",
+                          "Line 1: `answer: <one line, at most 300 characters", "at most 12 lines of evidence", "- G1: 허용한 키만 받는다")) and len(s) < 1600
+cfg["project"]["agent_lang"] = "ko"
+k = ask.spec_text(cfg, "X-C1", tasks["X-C1"], 1, "q", [], 10, "req/X-C1")
+sys.exit(0 if ok and "첫 줄: `답: <한 줄" in k and "# 조사 X-C1 q1" in k else 1)
+PY
+did=$(python3 -c "import json; print(json.load(open('orchestration/state/ask.json'))['runs'][0]['dispatch'])")
+python3 - "$W" "$did" <<'PY'
+import json, sys
+W, did = sys.argv[1], sys.argv[2]
+json.dump({"run_w3": [{"id": "msg_a1", "type": "worker_done", "subject": "ASK X-C1 q1", "read": 0, "created_at": "NOW",
+                       "body": "answer: yes — load() joins the raw path without normalizing, so ../ escapes data/\napi/c1.py:10 — os.path.join(base, name)\napi/c1.py:14 — no realpath check",
+                       "payload": json.dumps({"dispatchId": did, "outcome": "succeeded"})}]}, open(f"{W}/kf3-inbox.json", "w"))
+PY
+: > "$W/kf3-launch.log"
+o=$($K5 python3 $T/advance.py 2>&1)
+check "advance: 조사 워커의 답 한 줄을 [판단]으로 보이고 카드에 적는다 — 작업 전이·투입은 없다 · 근거는 파일로" bash -c 'grep -q "^\[판단\] X-C1: 조사 답(q1): yes — load() joins the raw path" <<<"$0" && grep -q "근거 orchestration/state/advance/X-C1.ask-q1.md" <<<"$0" && grep -q "코드를 직접 확인하지 않는다" <<<"$0" && ! grep -q "^\[자동\]" <<<"$0" && ! grep -q "dispatch.tsv에 없는" <<<"$0" && grep -A14 "id: X-C1" orchestration/tasks.yaml | grep -q "status: review" && grep -q "api/c1.py:14 — no realpath check" orchestration/state/advance/X-C1.ask-q1.md && python3 -c "
+import yaml; c = yaml.safe_load(open(\"orchestration/state/cards/X-C1.yaml\", encoding=\"utf-8\"))
+assert c[\"answers\"][-1][\"a\"].startswith(\"yes — load()\") and c[\"answers\"][-1][\"q\"].startswith(\"q1: load()\"), c.get(\"answers\")"' "$o"
+o=$(python3 $T/digest.py X-C1 2>&1); o2=$(python3 $T/ask.py --list X-C1 2>&1)
+check "digest <ID>: 카드에 조사 답이 한 줄로 보인다 · ask --list" bash -c 'grep -q "^  answer q1: load()가 data/ 밖 경로를 받는가.* → yes — load() joins" <<<"$0" && grep -q "^X-C1 q1 \[" <<<"$1" && grep -q "→ yes — load()" <<<"$1"' "$o" "$o2"
+$K5 python3 $T/ask.py X-C1 '둘째 질문은 이것이다: 무엇이 저장되는가' --agent claude --model claude-test >/dev/null 2>&1
+$K5 python3 $T/ask.py X-C1 '셋째 질문은 이것이다: 어디서 거부하는가' --agent claude --model claude-test >/dev/null 2>&1
+o=$($K5 python3 $T/ask.py X-C1 '넷째 질문은 이것이다: 언제 닫는가' --agent claude --model claude-test 2>&1); rc=$?
+o2=$($K5 python3 $T/ask.py X-NONE '없는 작업에 대한 질문이다' 2>&1); rc2=$?; o3=$($K5 python3 $T/ask.py X-C1 '짧다' 2>&1); rc3=$?
+check "ask: 한 작업에 답을 기다리는 질문은 둘까지 · 없는 작업·빈 질문은 거절" bash -c 'test "$1" = 1 && grep -q "답을 기다리는 조사가 이미 2건이다(q2, q3)" <<<"$0" && test "$3" = 2 && grep -q "알 수 없는 작업 X-NONE" <<<"$2" && test "$5" = 2 && grep -q "질문이 비었다" <<<"$4"' "$o" "$rc" "$o2" "$rc2" "$o3" "$rc3"
+python3 - "$W" <<'PY'
+import json, sys, time
+W = sys.argv[1]
+did = next(r["dispatch"] for r in json.load(open("orchestration/state/ask.json"))["runs"] if r["n"] == 2)
+old = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(time.time() - 3 * 3600))
+p = "orchestration/state/dispatch.tsv"
+rows = [ln.split("\t") for ln in open(p, encoding="utf-8").read().splitlines()]
+for c in rows:
+    if len(c) > 4 and c[2] == did:
+        c[4] = old
+open(p, "w", encoding="utf-8").write("\n".join("\t".join(c) for c in rows) + "\n")
+json.dump([{"dispatchId": did, "state": "running", "liveness": "live", "terminal": "term_ask2", "terminalState": "active"}], open(f"{W}/kf3-workers.json", "w"))
+PY
+o=$($K5 python3 $T/status.py --stall --no-read 2>&1)
+check "정지 점검: 조사 워커는 '커밋 없음'으로 보지 않고, 시간 상한의 두 배를 넘겼을 때 '조사 시간 넘김'으로 알린다" bash -c 'grep -q "조사 시간 넘김 ASK X-C1 q2 (ctx_.*): 투입 .* (상한 10분) → worker-read" <<<"$0" && ! grep -q "커밋 없음 ASK" <<<"$0"' "$o"
+echo '[]' > "$W/kf3-workers.json"
+python3 - "$W" "$G" <<'PY'
+import json, os, subprocess, sys, time
+W, G = sys.argv[1], sys.argv[2]
+p = f"{W}/kf5-ask1"
+subprocess.run(["git", "-C", G, "worktree", "add", "-q", p, "-b", "ask-x-c1-q1", "req/X-C1"], capture_output=True)
+did = json.load(open(f"{G}/orchestration/state/ask.json"))["runs"][0]["dispatch"]
+json.dump([{"path": p, "branch": "ask-x-c1-q1", "isMainWorktree": False, "lastActivityAt": int((time.time() - 7200) * 1000)}], open(f"{W}/kf3-wts.json", "w"))
+json.dump([{"dispatchId": did, "state": "succeeded", "terminalState": "released", "workspace": p, "taskTitle": "ASK X-C1 q1"}], open(f"{W}/kf3-workers.json", "w"))
+PY
+check "worktree_sweep: 끝난 조사 워커의 워크트리는 남길 것이 없다(지워도 됨) — '어느 작업 것인지 모른다'로 쌓이지 않는다" $K5 python3 - <<'PY'
+import sys; sys.path.insert(0, "orchestration/tools")
+import worktree_sweep as ws, kitlib, status
+repo = kitlib.repo_root(); cfg = kitlib.load_config(repo); _, tasks = kitlib.all_tasks(repo, cfg)
+wts, _ = ws.orca_worktrees(repo, cfg); workers, _ = status.all_workers("run_w3")
+res = [(v, why, i["name"]) for v, why, i in ws.classify(repo, cfg, tasks, workers, wts)]
+sys.exit(0 if res == [(ws.SAFE, "조사 워커(끝남 · 남길 것 없음)", "kf5-ask1")] else 1)
+PY
+git worktree remove --force "$W/kf5-ask1" 2>/dev/null; git branch -q -D ask-x-c1-q1 2>/dev/null; echo '[]' > "$W/kf3-wts.json"; echo '[]' > "$W/kf3-workers.json"; echo '{}' > "$W/kf3-inbox.json"
+
+# ── 지킴이(PreToolUse 훅)
+GD="$W/kf5-guard"; rm -rf "$GD"; mkdir -p "$GD"
+gd() { TMPDIR="$GD" KIT_GUARD_ROLE="$1" python3 $T/guard.py --mode "${3:-warn}" <<<"$2"; }
+o1=$(gd manager '{"session_id":"s1","tool_name":"Bash","tool_input":{"command":"git show origin/req/X-C1:api/c1.py | head -80"}}')
+o2=$(gd manager '{"session_id":"s1","tool_name":"Bash","tool_input":{"command":"python3 orchestration/tools/digest.py X-C1 && git status --short && git diff --stat"}}')
+o3=$(gd manager '{"session_id":"s1","tool_name":"Read","tool_input":{"file_path":"/r/docs/06_evidence/X-C1-RV/report.md"}}')
+o4=$(gd manager '{"session_id":"s1","tool_name":"Bash","tool_input":{"command":"cat > orchestration/specs/X-C1.retry-r2.extra.md <<EOF\n기준\nEOF"}}')
+o5=$(gd worker '{"session_id":"s2","tool_name":"Bash","tool_input":{"command":"git show origin/req/X-C1:api/c1.py"}}')
+o6=$(gd manager '{"session_id":"s3","tool_name":"Bash","tool_input":{"command":"sed -n 1,52p .git/orca-kit/gate/logs/X-C1/test.log"}}' block)
+check "guard: 매니저가 소스·보고서·시험 로그를 직접 읽거나 명세를 손으로 쓰려 하면 대신 쓸 명령을 알린다 — 요약 도구·git status는 조용히, 워커 세션은 조용히" bash -c 'python3 -c "
+import json, sys
+a, c, d, f = (json.loads(x)[\"hookSpecificOutput\"] for x in sys.argv[1:5])
+assert a[\"hookEventName\"] == \"PreToolUse\" and \"does not read a file via git show\" in a[\"additionalContext\"] and \"advance.py --investigate\" in a[\"additionalContext\"], a
+assert \"does not read that file directly\" in c[\"additionalContext\"], c
+assert \"does not hand-write per-round spec\" in d[\"additionalContext\"] and \"--decide\" in d[\"additionalContext\"], d
+assert f[\"permissionDecision\"] == \"deny\" and \"a report or test log\" in f[\"permissionDecisionReason\"], f
+" "$0" "$2" "$3" "$5" && test -z "$1" && test -z "$4"' "$o1" "$o2" "$o3" "$o4" "$o5" "$o6"
+gd manager '{"session_id":"s1","tool_name":"Bash","tool_input":{"command":"git grep -n load origin/req/X-C1"}}' >/dev/null
+o=$(gd manager '{"session_id":"s1","tool_name":"Bash","tool_input":{"command":"git ls-tree -r origin/req/X-C1"}}')
+check "guard: 같은 세션에서 네 번째부터는 짧게 알린다(알림도 문맥이다)" bash -c 'grep -q "kit guard: raw read #[0-9]* this session" <<<"$0" && test "${#0}" -lt 260' "$o"
+python3 - "$GD" <<'PY'
+import json, sys
+d = sys.argv[1]
+spec = "# 작업관리 세션(매니저) 운영 명세 — 데모\n" + "명세 본문 " * 80
+open(f"{d}/mgr.jsonl", "w").write(json.dumps({"type": "attachment", "attachment": {"type": "x"}}) + "\n" + json.dumps({"type": "user", "message": {"role": "user", "content": spec}}) + "\n")
+open(f"{d}/wrk.jsonl", "w").write(json.dumps({"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": "You are a dispatched worker. " * 30}]}}) + "\n")
+PY
+o1=$(TMPDIR="$GD" python3 $T/guard.py <<<"{\"session_id\":\"t-mgr\",\"transcript_path\":\"$GD/mgr.jsonl\",\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"cat src/app.py\"}}")
+o2=$(TMPDIR="$GD" python3 $T/guard.py <<<"{\"session_id\":\"t-wrk\",\"transcript_path\":\"$GD/wrk.jsonl\",\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"cat src/app.py\"}}")
+o3=$(TMPDIR="$GD" python3 $T/guard.py <<<"{\"session_id\":\"t-none\",\"transcript_path\":\"$GD/none.jsonl\",\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"cat src/app.py\"}}")
+check "guard: 세션 기록의 첫 글이 매니저 명세일 때만 건다(워커·기록 없음은 조용히) — 세션마다 한 번 보고 적어 둔다" bash -c 'grep -q "does not read source code" <<<"$0" && test -z "$1" && test -z "$2" && d=$(ls -d "$3"/kit-guard-*) && test "$(cat "$d/t-mgr")" = 1 && test "$(cat "$d/t-wrk")" = 0 && test ! -e "$d/t-none"' "$o1" "$o2" "$o3" "$GD"
+
+# ── 하네스: 지킴이 훅 · 훅 주입 끄기 표식 · 측정
+HH="$W/hh5"; rm -rf "$HH" "$W/kf5-wts" "$W/kf5-mixed"; mkdir -p "$HH/projects/p1" "$W/kf5-wts" "$W/kf5-mixed"
+echo '{"enabledPlugins": {"a@m": true}, "hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": "/usr/bin/ai-memory hook session-start"}]}], "Stop": [{"hooks": [{"type": "command", "command": "orca agent-hook stop"}]}]}}' > "$HH/settings.json"
+git worktree add -q "$W/kf5-wts/w1" -b kf5-w1 main 2>/dev/null; git worktree add -q "$W/kf5-mixed/w2" -b kf5-w2 main 2>/dev/null
+git init -q "$W/kf5-mixed/other"   # 다른 저장소와 함께 쓰는 부모 폴더
+cp orchestration/kit.yaml "$W/kf5-kit.pre"; rm -f .claude/settings.local.json .git/orca-kit/harness.json .ai-memory.toml
+python3 - <<'PY'
+import json, os
+os.makedirs(".claude", exist_ok=True)
+json.dump({"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "echo mine"}]}], "Stop": [{"hooks": [{"type": "command", "command": "echo stop"}]}]}}, open(".claude/settings.local.json", "w"))
+PY
+python3 - "$HH" <<'PY'
+import json, sys
+h = sys.argv[1]
+rows = [{"type": "attachment", "attachment": {"type": "hook_success", "hookEvent": "SessionStart", "hookName": "SessionStart:startup", "command": "/usr/bin/ai-memory hook session-start", "stdout": "x" * 1200}},
+        {"type": "attachment", "attachment": {"type": "hook_additional_context", "hookEvent": "SessionStart", "hookName": "SessionStart", "content": ["y" * 800]}},
+        {"type": "user", "message": {"role": "user", "content": "reply ok"}}]
+open(f"{h}/projects/p1/sess-kf5-0001.jsonl", "w").write("\n".join(json.dumps(r) for r in rows) + "\n")
+PY
+o=$(KIT_HARNESS_HOMES="$HH" KIT_HARNESS_MEASURE_CMD="echo '{\"session_id\": \"sess-kf5-0001\", \"usage\": {\"input_tokens\": 100, \"cache_creation_input_tokens\": 21000}}'" python3 $T/harness.py --apply --measure 2>&1); rc=$?
+check "harness --apply: 매니저 지킴이 훅을 건다(절대 경로 · --mode warn) — 사용자가 적은 훅은 그대로" bash -c 'test "$1" = 0 && grep -q "매니저 지킴이: warn" <<<"$0" && python3 -c "
+import json, os
+h = json.load(open(\".claude/settings.local.json\"))[\"hooks\"]
+assert h[\"Stop\"] == [{\"hooks\": [{\"type\": \"command\", \"command\": \"echo stop\"}]}], h
+pre = h[\"PreToolUse\"]; assert len(pre) == 2 and pre[0][\"hooks\"][0][\"command\"] == \"echo mine\", pre
+g = pre[1]; assert g[\"matcher\"] == \"Bash|Read|Write|Edit\" and g[\"hooks\"][0][\"command\"].endswith(\"orchestration/tools/guard.py\\\" --mode warn\") and os.path.abspath(\"orchestration/tools/guard.py\") in g[\"hooks\"][0][\"command\"], g"' "$o" "$rc"
+check "harness --apply: 세션 시작 때 글을 넣는 훅(ai-memory)의 끄기 표식을 메인 체크아웃과 이 저장소만의 워크트리 부모 폴더에 쓴다(다른 저장소와 함께 쓰는 폴더는 건드리지 않는다 · 커밋되지 않는다)" bash -c 'grep -q "훅 주입 끔(ai-memory): 표식 .ai-memory.toml 2곳에 새로 씀" <<<"$0" && grep -q "inject_on_session_start = false" .ai-memory.toml && grep -q "^consume = false" "$1/kf5-wts/.ai-memory.toml" && test ! -e "$1/kf5-mixed/.ai-memory.toml" && grep -qx ".ai-memory.toml" .git/info/exclude && test -z "$(git status --porcelain -- .ai-memory.toml)" && ! grep -q "capture" <(grep -v "^#" .ai-memory.toml)' "$o" "$W"
+check "harness --measure: 세션 시작 때 훅이 넣은 글의 크기를 같이 보인다" bash -c 'grep -q "첫 호출 문맥(lean): 21.1k · 세션 시작 때 훅이 넣은 글 2000자(ai-memory 1200, additional_context 800)" <<<"$0"' "$o"
+o=$(KIT_HARNESS_HOMES="$HH" python3 $T/harness.py 2>&1)
+check "harness(상태): 깔린 훅 주인·표식 수·지킴이를 보인다" bash -c 'grep -q "훅 주입(세션 시작 때 글을 넣는 훅): 깔린 것 ai-memory · 끄기 표식 2곳" <<<"$0" && grep -q "매니저 지킴이(harness.guard): warn · 지금 적용 warn" <<<"$0"' "$o"
+sedi 's/^    hooks: \[\] .*/    hooks: [ai-memory]/; s/^  guard: warn .*/  guard: "off"/' orchestration/kit.yaml
+o=$(KIT_HARNESS_HOMES="$HH" python3 $T/harness.py --apply 2>&1)
+check "harness.keep.hooks · guard: off — 이 도구가 쓴 표식과 지킴이 훅만 걷는다(사용자 훅은 그대로)" bash -c 'test ! -e .ai-memory.toml && test ! -e "$0/kf5-wts/.ai-memory.toml" && python3 -c "
+import json; h = json.load(open(\".claude/settings.local.json\"))[\"hooks\"]
+assert h[\"PreToolUse\"] == [{\"matcher\": \"Bash\", \"hooks\": [{\"type\": \"command\", \"command\": \"echo mine\"}]}] and \"Stop\" in h, h"' "$W"
+cp "$W/kf5-kit.pre" orchestration/kit.yaml
+printf '[project]\nname = "mine"\n' > .ai-memory.toml
+o=$(KIT_HARNESS_HOMES="$HH" python3 $T/harness.py --apply 2>&1)
+check "harness: 이미 있는 표식(사용자 것)은 덮어쓰지 않고, 끄기 설정이 없다고 알린다" bash -c 'grep -q "이미 있는 표식에 끄기 설정이 없다" <<<"$0" && grep -q "^name = \"mine\"" .ai-memory.toml && ! grep -q "inject_on_session_start" .ai-memory.toml' "$o"
+o=$(KIT_HARNESS_HOMES="$HH" python3 $T/harness.py --off 2>&1)
+check "harness --off: 표식·지킴이를 걷는다(사용자 표식·사용자 훅은 남는다)" bash -c 'grep -q "^name = \"mine\"" .ai-memory.toml && test ! -e "$0/kf5-wts/.ai-memory.toml" && python3 -c "
+import json; d = json.load(open(\".claude/settings.local.json\")); assert list(d) == [\"hooks\"] and len(d[\"hooks\"][\"PreToolUse\"]) == 1, d"' "$W"
+rm -f .ai-memory.toml .claude/settings.local.json .git/orca-kit/harness.json
+git worktree remove --force "$W/kf5-wts/w1" 2>/dev/null; git worktree remove --force "$W/kf5-mixed/w2" 2>/dev/null; git branch -q -D kf5-w1 kf5-w2 2>/dev/null
+python3 $T/harness.py --apply >/dev/null 2>&1
+
+# ── 회귀 신호: 직접 읽은 양 · 손으로 쓴 명세
+KU5="$W/kf5-tr"; rm -rf "$KU5"; PD="$KU5/projects/$(python3 -c "import re,sys;print(re.sub(r'[^A-Za-z0-9]', '-', sys.argv[1]))" "$G")"; mkdir -p "$PD"
+python3 - "$PD" <<'PY'
+import json, sys, time
+d = sys.argv[1]
+ts = lambda off: time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(time.time() - off))
+rows = [{"type": "attachment", "attachment": {"type": "hook_success", "hookEvent": "SessionStart", "command": "ai-memory hook", "stdout": "z" * 3000}},
+        {"type": "user", "timestamp": ts(1500), "message": {"role": "user", "content": "# 작업관리 세션(매니저) 운영 명세 — 데모\n" + "명세 " * 100 + "\nctx_mgr5"}}]
+tools = [("Bash", {"command": "git show origin/req/X-C1:api/c1.py"}, 9000), ("Bash", {"command": "sed -n 1,80p .git/orca-kit/gate/logs/X-C1/test.log"}, 7000),
+         ("Bash", {"command": "git show origin/req/X-C1-RV:docs/06_evidence/X-C1-RV/report.md"}, 8000), ("Bash", {"command": "python3 orchestration/tools/digest.py X-C1"}, 1200),
+         ("Bash", {"command": "cat orchestration/state/handoff/manager.md"}, 2000), ("Bash", {"command": "git diff --stat main"}, 300),
+         ("Write", {"file_path": "/r/orchestration/specs/X-C1.retry-r2.extra.md", "content": "c"}, 50),
+         ("Bash", {"command": "cat > orchestration/specs/X-D1.retry-r3.extra.md <<EOF\nc\nEOF"}, 0), ("Edit", {"file_path": "/r/orchestration/specs/X-W1.extra.md"}, 50)]
+ctx = 40000
+for i, (name, inp, n) in enumerate(tools):
+    ctx += 6000
+    rows.append({"type": "assistant", "timestamp": ts(1400 - i * 60), "message": {"id": f"m{i}", "role": "assistant", "content": [{"type": "tool_use", "id": f"tu{i}", "name": name, "input": inp}],
+                                                                              "usage": {"input_tokens": 10, "cache_read_input_tokens": ctx - 10}}})
+    rows.append({"type": "user", "timestamp": ts(1390 - i * 60), "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": f"tu{i}", "content": "x" * n}]}})
+open(f"{d}/bbbb2222-mgr.jsonl", "w").write("\n".join(json.dumps(r) for r in rows) + "\n")
+PY
+cp orchestration/kit.yaml "$W/kf5-kit.pre2"
+grep -q '^  manager_dispatch:' orchestration/kit.yaml && sedi 's/^  manager_dispatch: .*/  manager_dispatch: "ctx_mgr5"/' orchestration/kit.yaml || sedi 's/^  work_run: "run_w3"/  work_run: "run_w3"\n  manager_dispatch: "ctx_mgr5"/' orchestration/kit.yaml
+K6="$K5 KIT_TRANSCRIPT_DIRS=$KU5"
+check "usage.growth: 요약 도구 밖에서 읽은 글(소스·시험 로그·보고서 전문)과 손으로 쓴 명세 파일을 센다 — digest·인계 메모·--stat은 세지 않는다" python3 - "$PD/bbbb2222-mgr.jsonl" <<'PY'
+import sys; sys.path.insert(0, "orchestration/tools")
+import usage
+g = usage.growth(sys.argv[1])
+sys.exit(0 if (g["raw"], g["raw_n"], g["wrote"]) == (24000, 3, 3) and 300 < g["sent"] < 800 and usage.hook_injection(sys.argv[1]) == (3000, {"ai-memory": 3000}) else 1)
+PY
+o=$($K6 python3 $T/status.py --stall --no-read 2>&1)
+check "정지 점검: '매니저 직접 조사' — 읽은 양·손으로 쓴 명세 수와 대신 쓸 명령(조사 워커)을 알린다" bash -c 'grep -q "매니저 직접 조사(세션 bbbb2222): 요약 도구 밖에서 읽은 글 24천 자(3회) · 손으로 쓴 명세 3개 → 매니저는 소스·시험 로그·보고서 전문을 읽지 않는다" <<<"$0" && grep -q "advance.py --investigate <ID>" <<<"$0"' "$o"
+sedi 's/^  manager_raw_warn_k: 20 .*/  manager_raw_warn_k: 0/' orchestration/kit.yaml
+o=$($K6 python3 $T/status.py --stall --no-read 2>&1)
+check "status.manager_raw_warn_k: 0이면 알리지 않는다" bash -c '! grep -q "매니저 직접 조사" <<<"$0"' "$o"
+sedi 's/^  manager_raw_warn_k: 0/  manager_raw_warn_k: 20/' orchestration/kit.yaml
+o=$($K6 python3 $T/handoff.py --note '시험' --commit --no-orca 2>&1); o2=$($K6 python3 $T/status.py --no-read 2>&1)
+check "handoff·현황: 교체 기록에 직접 읽은 양·손으로 쓴 명세 수·시작 훅 크기를 남기고 보인다(판마다 견주는 회귀 신호)" bash -c 'grep -q "이 매니저의 문맥: .* · 직접 읽기 24천 자(3회) · 손으로 쓴 명세 3개" <<<"$0" && tail -1 orchestration/state/manager_ctx.tsv | grep -Eq "	24000	3	3000	[0-9]+$" && grep -q "^## 매니저 문맥(최근 교체): .*직접 읽기 24천 자 · 손으로 쓴 명세 3 · 시작 훅 3.0천 자" <<<"$1"' "$o" "$o2"
+cp "$W/kf5-kit.pre2" orchestration/kit.yaml
+
+# ── KF-44·45: 업그레이드와 도는 도구의 잠금
+LD="$(cd "$(git rev-parse --git-common-dir)" && pwd)/orca-kit/locks"; mkdir -p "$LD"; rm -f "$LD"/upgrade.pending "$LD"/run.[0-9]*
+sleep 300 & SP=$!
+printf '{"pid": %s, "ts": %s}' "$SP" "$(date +%s)" > "$LD/upgrade.pending"
+echo '{}' > "$W/kf3-inbox.json"
+o=$($K5 KIT_RUN_WAIT=0 python3 $T/advance.py --tick 2>&1); rc=$?
+o2=$($K5 KIT_RUN_WAIT=0 python3 $T/gate.py --check X-C1 2>&1); rc2=$?
+o3=$($K5 KIT_RUN_WAIT=0 KIT_RUN_LOCKED=1 python3 $T/advance.py 2>&1); rc3=$?
+o4=$($K5 KIT_RUN_WAIT=0 python3 $T/advance.py --dry-run 2>&1); rc4=$?
+check "업그레이드가 돌거나 기다리는 중이면 advance --tick은 그 바퀴를 건너뛰고(0), gate는 돌지 않는다(2) — 부모의 잠금 아래 자식과 미리 보기는 그대로 돈다" bash -c 'test "$1" = 0 && grep -q "^\[참고\] 키트 업그레이드가 돌고 있다(pid $8) — advance는 끝난 뒤에 돈다. 판이 섞이지 않게 이번에는 돌리지 않는다" <<<"$0" && ! grep -q "정지 점검" <<<"$0" && test "$3" = 2 && grep -q "키트 업그레이드가 돌고 있다" <<<"$2" && test "$5" = 0 && ! grep -q "업그레이드" <<<"$4" && test "$7" = 0 && ! grep -q "업그레이드" <<<"$6"' "$o" "$rc" "$o2" "$rc2" "$o3" "$rc3" "$o4" "$rc4" "$SP"
+kill "$SP" 2>/dev/null; wait "$SP" 2>/dev/null
+o=$($K5 KIT_RUN_WAIT=0 python3 $T/advance.py 2>&1); rc=$?
+check "죽은 업그레이드가 남긴 표식은 무시하고 치운다" bash -c 'test "$1" = 0 && ! grep -q "업그레이드" <<<"$0" && test ! -e "$2/upgrade.pending"' "$o" "$rc" "$LD"
+python3 - <<'PY' &
+import sys, time; sys.path.insert(0, "orchestration/tools")
+import kitlib
+with kitlib.run_guard(".", "holdtest"):
+    time.sleep(4)
+PY
+HP=$!; for i in 1 2 3 4 5 6 7 8 9 10; do ls "$LD"/run.[0-9]* >/dev/null 2>&1 && break; python3 -c "import time; time.sleep(0.2)"; done
+cp orchestration/tools/status.py "$W/kf5-status.keep"; echo '# 사용자 변경 없음: 키트 판과 다르게 만들어 upgrade가 바꿀 것을 만든다' >/dev/null
+h0=$(git hash-object orchestration/tools/howto.py); printf '\n# kf5 drift\n' >> "$K/tools/howto.py"; git -C "$K" commit -qam "kf5 drift" 2>/dev/null
+o=$($KIT upgrade --target "$G" --apply --summary --wait 0 2>&1); rc=$?
+check "upgrade --apply: 키트 도구가 돌고 있으면 기다린 뒤에도 못 쥐면 적용하지 않고 무엇이 도는지 알린다(아무것도 바꾸지 않는다)" bash -c 'test "$1" != 0 && grep -q "키트 도구가 돌고 있어 적용하지 않았다: holdtest(pid " <<<"$0" && grep -q "아무것도 바꾸지 않았다" <<<"$0" && test "$(git hash-object orchestration/tools/howto.py)" = "$2" && test ! -e "$3/upgrade.pending"' "$o" "$rc" "$h0" "$LD"
+o=$($KIT upgrade --target "$G" --apply --summary --wait 30 2>&1); rc=$?
+wait "$HP" 2>/dev/null
+check "upgrade --apply --wait: 도는 도구가 끝나기를 기다렸다가 적용한다 · 끝나면 표식을 치운다" bash -c 'test "$1" = 0 && grep -q "도는 키트 도구를 기다린다(holdtest(pid " <<<"$0" && grep -q "적용 완료" <<<"$0" && grep -q "^# kf5 drift" orchestration/tools/howto.py && test ! -e "$2/upgrade.pending" && ! ls "$2"/run.[0-9]* >/dev/null 2>&1' "$o" "$rc" "$LD"
+check "write_atomic: 제자리에 덮어쓰지 않고 바꿔 끼운다 — 열어 둔 옛 파일은 옛 내용 그대로(bash가 읽던 스크립트가 바뀌지 않는다), 실행 권한 유지" python3 - "$K" "$W" <<'PY'
+import importlib.util, os, sys
+spec = importlib.util.spec_from_file_location("kitpy", sys.argv[1] + "/skills/orca-orchestration-kit/scripts/kit.py"); m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+p = sys.argv[2] + "/kf5-atomic.sh"
+open(p, "w").write("echo old\n"); os.chmod(p, 0o755)
+fh = open(p); ino = os.stat(p).st_ino
+m.write_atomic(p, "echo new\n")
+ok = fh.read() == "echo old\n" and open(p).read() == "echo new\n" and os.stat(p).st_ino != ino and os.stat(p).st_mode & 0o777 == 0o755 and not os.path.exists(p + ".kit-tmp")
+m.write_atomic(p, "echo x\n", "644")
+sys.exit(0 if ok and os.stat(p).st_mode & 0o777 == 0o644 else 1)
+PY
+check "gate.clean_tail: 시험 요약이 '통과만'으로 끝났을 때만 참(뒤에 다른 단계 출력이 이어지거나 실패·오류가 있으면 거짓)" python3 - <<'PY'
+import sys, tempfile, os
+sys.path.insert(0, "orchestration/tools")
+import gate
+def w(t):
+    f = tempfile.NamedTemporaryFile("w", suffix=".log", delete=False); f.write(t); f.close(); return f.name
+a = w("tests/test_a.py ....\n=========== 585 passed in 301.2s (0:05:01) ===========\n\n[run_logged] 실행 중 최대 load average(1분) 3.1 · 코어 8 · 시작할 때 1.0\n")
+b = w("=========== 585 passed in 301.2s ===========\nrunning mypy\nsrc/a.py:3: error: bad type\nFound 1 error in 1 file\nmore\nlines\nhere\n")
+c = w("=========== 1 failed, 584 passed in 301.2s ===========\n")
+d = w("=========== 584 passed, 2 errors in 301.2s ===========\n")
+r = [gate.clean_tail(x) for x in (a, b, c, d)]
+for x in (a, b, c, d): os.unlink(x)
+sys.exit(0 if r == [True, False, False, False] else 1)
+PY
+# ── KF-48: 기록은 도구가 쓴다(의사결정기록 · 추적표 · 작업의 목록 칸) · 도구 입력 크기
+git add -A docs orchestration >/dev/null 2>&1; git commit -qm "kf5 base" >/dev/null 2>&1
+o=$(python3 $T/rec.py decide '입력은 허용한 키만 받고 나머지는 거부한다' --task X-C1 --dry-run 2>&1); n0=$(grep -c "^| D-" docs/07_process/02_의사결정기록_*.md)
+o2=$(python3 $T/rec.py decide '입력은 허용한 키만 받고 | 나머지는 거부한다' --task X-C1 --commit 2>&1); rc2=$?
+check "rec decide: 번호를 매겨 의사결정기록에 행을 더한다(문서를 열지 않는다) — dry-run은 쓰지 않는다 · 카드에도 한 줄 · --commit은 그 문서만" bash -c 'grep -q "^(dry-run) .*| D-09 | \[X-C1\] 입력은 허용한 키만" <<<"$0" && test "$1" = 2 && test "$3" = 0 && grep -q "^D-09 기록: 02_의사결정기록_.* · 커밋 — 문서를 열어 확인하지 않는다(look.py D-09)" <<<"$2" && grep -q "^| D-09 | \[X-C1\] 입력은 허용한 키만 받고 \\\\| 나머지는 거부한다 | 매니저 |$" docs/07_process/02_의사결정기록_*.md && grep -q "D-09 입력은 허용한 키만" orchestration/state/cards/X-C1.yaml && git log -1 --format=%s | grep -q "^\[X-C1\] 의사결정기록 D-09$" && test "$(git show --stat --format= HEAD | grep -c "|")" = 1' "$o" "$n0" "$o2" "$rc2"
+check "rec decide: 표준 양식(개정이력 · 상태 열)에서는 판을 올리고 뒤집힌 결정을 '대체됨'으로 바꾼다 — 같은 날의 결정은 개정이력 한 줄에 잇는다" python3 - "$K" "$W" <<'PY'
+import os, re, sys, time
+sys.path.insert(0, "orchestration/tools")
+import rec
+d = sys.argv[2] + "/kf5-rec"; os.makedirs(d + "/docs/07_process", exist_ok=True); os.makedirs(d + "/orchestration/state", exist_ok=True)
+src = open(sys.argv[1] + "/templates/docs/process/02_의사결정기록_YYYYMMDD.md", encoding="utf-8").read().replace("{{TODAY}}", "2026-01-01")
+f = d + "/docs/07_process/02_의사결정기록_20260101.md"; open(f, "w", encoding="utf-8").write(src)
+r1 = rec.decide(d, {}, "API 오류는 사유 코드만 돌려준다", area="인터페이스", by="사용자", why="정보 노출", supersede="D-01")
+r2 = rec.decide(d, {}, "둘째 결정은 이것이다")
+t = open(f, encoding="utf-8").read(); today = time.strftime("%Y-%m-%d")
+ok = (r1[0] == 0 and r2[0] == 0 and f"| D-02 | {today} | 인터페이스 | API 오류는 사유 코드만 돌려준다 | - | 사용자 | 정보 노출 | - | 유효 |" in t
+      and re.search(r"^\| D-01 \|.*\| 대체됨\(D-02\) \|$", t, re.M) and f"| v1.1 | {today} | D-02, D-03 추가 | 사용자 |" in t and "v1.2" not in t
+      and t.index("| D-03 |") < t.index("영역 예:") and rec.decide(d, {}, "짧다")[0] == 2)
+sys.exit(0 if ok else 1)
+PY
+o=$(python3 $T/rec.py rtm R-API-001 --mark partial --limit '모의 입력으로만 확인' 2>&1); o2=$(python3 $T/rec.py rtm R-NONE-1 --mark pass 2>&1); rc2=$?; o3=$(python3 $T/rec.py rtm R-API-001 --mark pass --stage 없는열 2>&1); rc3=$?
+check "rec rtm: 추적표의 그 요구 행에서 검증 단계 칸만 바꾼다(열은 머리 줄 이름으로 찾는다) — 없는 식별자·없는 열은 바꾸지 않고 알린다" bash -c 'grep -q "^R-API-001: ① - → ◐ · 한계는 개정이력 줄에 적었다" <<<"$0" && grep -q "^| R-API-001 | (요구 요약) | 시험 | api/ |  | ◐ | - | - | - |$" docs/01_requirements/01_요구사항추적표_*.md && grep -q "^| v1.1 | .* | R-API-001 ① ◐ — 모의 입력으로만 확인 | 매니저 |$" docs/01_requirements/01_요구사항추적표_*.md && test "$1" = 1 && grep -q "그 식별자의 행이 없다" <<<"$2" && test "$3" = 1 && grep -q "추적표에 .없는열. 열이 없다(열: 식별자 · " <<<"$4" && grep -q "^| R-WEB-001 | (요구 요약) | 시험 | web/ | | - | - | - | - |$" docs/01_requirements/01_요구사항추적표_*.md' "$o" "$rc2" "$o2" "$rc3" "$o3"
+check "병합 관문의 추적표 갱신: 그 요구의 작업이 모두 merged이고 남은 한계가 없으면 ●, 아니면 ◐ — 이미 ●·✕인 칸은 그대로 · off면 하지 않는다 · 그 문서만 커밋" python3 - <<'PY'
+import glob, subprocess, sys
+sys.path.insert(0, "orchestration/tools")
+import rec, kitlib
+repo = kitlib.repo_root(); cfg = kitlib.load_config(repo)
+f = glob.glob("docs/01_requirements/01_요구사항추적표_*.md")[0]
+row = lambda r: next(ln for ln in open(f, encoding="utf-8") if ln.startswith(f"| {r} |"))
+T = lambda st2: {"X-C1": {"id": "X-C1", "reqs": ["R-API-001"], "status": "merged"}, "X-D1": {"id": "X-D1", "reqs": ["R-API-001", "R-WEB-001"], "status": st2}}
+a = rec.rtm_on_merge(repo, cfg, "X-D1", T("merged"))          # X-C1의 카드와 무관: X-D1 카드에 남은 것이 없고 모두 merged → ●
+ok = a[0].startswith("[자동] 추적표 R-API-001: ① ◐ → ●") and a[1].startswith("[자동] 추적표 R-WEB-001: ① - → ●") and "| ● | - | - | - |" in row("R-API-001")
+ok = ok and subprocess.run(["git", "status", "--porcelain", "--", "docs"], capture_output=True, text=True).stdout.strip() == ""
+b = rec.rtm_on_merge(repo, cfg, "X-C1", T("running"))        # 이미 ● → 그대로
+ok = ok and "그대로(이미 판정된 칸은 자동으로 바꾸지 않는다)" in b[0]
+rec.rtm(repo, cfg, "R-WEB-001", "none")
+c = rec.rtm_on_merge(repo, cfg, "X-D1", {**T("merged"), "X-E1": {"id": "X-E1", "reqs": ["R-WEB-001"], "status": "running"}})
+ok = ok and any("R-WEB-001: ① - → ◐" in x for x in c) and "남은 작업 X-E1" in open(f, encoding="utf-8").read()
+cfg.setdefault("flow", {})["rtm_on_merge"] = False
+ok = ok and rec.rtm_on_merge(repo, cfg, "X-D1", T("merged")) == [] and rec.rtm_on_merge(repo, {}, "X-NOREQ", {"X-NOREQ": {"id": "X-NOREQ"}}) == []
+sys.exit(0 if ok else 1)
+PY
+git add -A docs >/dev/null 2>&1; git commit -qm "kf5 docs" >/dev/null 2>&1
+o1=$(python3 $T/task_status.py X-C1 --add guarantees X-D1 2>&1); r1=$?; o2=$(python3 $T/task_status.py X-C1 --add deps X-NOPE 2>&1); r2=$?
+o3=$(python3 $T/task_status.py X-C1 --add deps X-D1 --add guarantees 'G9: 경로는 data/ 아래만 받는다' 2>&1); r3=$?
+o4=$(python3 $T/task_status.py X-D1 --add deps X-C1 2>&1); r4=$?; o5=$(python3 $T/task_status.py X-C1 --rm guarantees 'G9:' --rm deps X-D1 2>&1); r5=$?
+o6=$(python3 $T/task_status.py X-C1 --rm guarantees '없는 문구' 2>&1); r6=$?
+check "task_status --add/--rm: 작업의 선행·보장을 검증한 뒤에 쓴다 — 문구 칸에 작업 ID · 없는 선행 · 순환 · 맞는 항목 없음은 거절(파일 그대로)" bash -c 'test "$1" = 1 && grep -q "X-D1.은(는) 작업 ID다 — 선행 작업이면 --add deps X-D1" <<<"$0" && test "$3" = 1 && grep -q "없는 작업 ID다" <<<"$2" && test "$5" = 0 && grep -q "^X-C1: deps +1 · guarantees +1 → deps 1개 · guarantees 3개" <<<"$4" && test "$7" = 1 && grep -q "순환 의존: " <<<"$6" && test "$9" = 0 && grep -q "^X-C1: guarantees -1 · deps -1" <<<"$8" && test "${11}" = 1 && grep -q "맞는 항목이 0개다 — 바꾸지 않았다" <<<"${10}" && python3 -c "
+import sys; sys.path.insert(0, \"orchestration/tools\"); import kitlib
+t = kitlib.all_tasks(kitlib.repo_root(), kitlib.load_config(kitlib.repo_root()))[1][\"X-C1\"]
+assert kitlib.as_list(t.get(\"guarantees\")) == [\"허용한 키만 받는다\", \"오류는 사유만 알린다\"] and not kitlib.as_list(t.get(\"deps\")), t" && python3 orchestration/tools/validate_dag.py 2>&1 | grep -q "오류 0"' "$o1" "$r1" "$o2" "$r2" "$o3" "$r3" "$o4" "$r4" "$o5" "$r5" "$o6" "$r6"
+o=$(TMPDIR="$GD" KIT_GUARD_ROLE=manager python3 $T/guard.py <<<'{"session_id":"s9","tool_name":"Edit","tool_input":{"file_path":"/r/orchestration/tasks.yaml"}}')
+o2=$(TMPDIR="$GD" KIT_GUARD_ROLE=manager python3 $T/guard.py <<<'{"session_id":"s9","tool_name":"Edit","tool_input":{"file_path":"/r/docs/07_process/02_의사결정기록_20260101.md"}}')
+check "guard: 매니저가 tasks.yaml·추적표·의사결정기록을 손으로 고치려 하면 쓰기 도구를 알린다" bash -c 'grep -q "does not hand-edit tasks.yaml" <<<"$0" && grep -q "task_status.py <ID> --add|--rm" <<<"$0" && grep -q "rec.py decide" <<<"$1"' "$o" "$o2"
+cp "$W/kf5-launch.real" orchestration/tools/launch.sh
 cd "$W"
 
 echo

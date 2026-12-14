@@ -568,8 +568,14 @@ def main(argv=None):
                     f.write(f"{did}\t{agent}\t{acct}\t{int(time.time())}\n")
         launched[agent] = launched.get(agent, 0) + 1
         print(f"  {title} {otid} {did}")
+    if launched and not a.dry_run:
+        try:   # 새 워크트리 부모 폴더가 생겼을 수 있다: 훅 주입 끄기 표식을 맞춘다(하네스가 lean일 때만. 조용히)
+            import harness
+            harness.ensure_markers(repo, cfg)
+        except Exception:  # noqa: BLE001
+            pass
     return rc
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(kitlib.guarded_main(main, "launch", wait=60, busy_rc=1))

@@ -10,6 +10,10 @@
   플러그인(enabledPlugins: false) · 사용자 스킬과 claude.ai 동기화 스킬(skillOverrides: off) · 사용자 MCP 서버(deniedMcpServers)
   · claude.ai 커넥터(disableClaudeAiConnectors)
 끄지 않는 것: 내장 스킬(끄면 시스템 도구의 지연 로딩이 풀려 문맥이 오히려 는다 — 실측), 훅(Orca가 세션 상태를 훅으로 받는다).
+훅이 넣는 글: 설정으로는 사용자 훅을 저장소별로 뺄 수 없다. 그 훅의 주인이 주는 끄기 표식을 쓴다(아는 것: ai-memory →
+  메인 체크아웃과 워크트리 부모 폴더의 .ai-memory.toml에 '세션 시작 때 넣지 않음'. 수집은 그대로 둔다). 남기려면 harness.keep.hooks.
+매니저 지킴이(harness.guard: warn 기본 | block | off): 매니저 세션이 소스·시험 로그·보고서 전문을 직접 읽으려 하면 대신 쓸 명령을
+  알린다(tools/guard.py, PreToolUse 훅). 매니저가 아닌 세션에서는 아무것도 하지 않는다.
 
 범위: 설정 파일은 세션을 가리지 못한다. 이 저장소(와 그 워크트리)에서 이 장비로 여는 **모든** Claude 세션에 적용된다 —
 매니저·워커·검토 세션뿐 아니라 마스터와 사람이 직접 여는 세션도. 그 세션에서 쓰는 것은 harness.keep에 적는다.
@@ -29,6 +33,15 @@ import kitlib  # noqa: E402
 
 KEEP_SKILLS = ("orchestration", "orca-cli", "orca-orchestration-kit")   # 워커의 ask·worker_done, 마스터의 키트 조작
 SETTINGS = ".claude/settings.local.json"
+GUARD_MARK = "orchestration/tools/guard.py"
+# 세션 시작 때 문맥에 글을 넣는 훅의 주인과 그 끄기 표식. detect: 사용자 설정의 훅 명령에 이 글자가 있으면 깔린 것으로 본다.
+# 표식은 '넣지 않음'만 적는다 — 수집(capture)은 건드리지 않는다. Orca의 에이전트 훅은 여기에 올리지 않는다(끄면 세션 상태 보고가 끊긴다)
+PROVIDERS = {
+    "ai-memory": {"detect": "ai-memory", "file": ".ai-memory.toml",
+                  "body": "# orca-kit harness: no context injection for agent sessions here (capture stays on). Remove via harness.keep.hooks: [ai-memory]\n"
+                          "[profile]\nconsume = false\ncontribute = false\n\n[briefing]\ninject_on_session_start = false\n",
+                  "ok": re.compile(r"inject_on_session_start\s*=\s*false")},
+}
 
 
 def homes():
@@ -74,8 +87,124 @@ def scan(hs=None):
 
 def keep_of(cfg):
     g = lambda k, d=(): [str(x) for x in kitlib.as_list(kitlib.cfg_get(cfg, "harness.keep." + k, list(d)))]
-    return {"plugins": g("plugins"), "skills": g("skills", KEEP_SKILLS), "mcp": g("mcp"),
+    return {"plugins": g("plugins"), "skills": g("skills", KEEP_SKILLS), "mcp": g("mcp"), "hooks": g("hooks"),
             "connectors": bool(kitlib.cfg_get(cfg, "harness.keep.connectors", False))}
+
+
+def guard_mode(cfg):
+    v = kitlib.cfg_get(cfg, "harness.guard", "warn")
+    v = "off" if v is False else str(v or "warn").strip().lower()
+    return v if v in ("warn", "block", "off") else "warn"
+
+
+def hook_providers(hs=None):
+    """사용자 설정의 훅 명령에서 아는 주인을 찾는다 → 이름의 정렬된 목록."""
+    out = set()
+    for h in hs if hs is not None else homes():
+        blob = json.dumps(_json(h / "settings.json").get("hooks") or {}, ensure_ascii=False)
+        out |= {name for name, p in PROVIDERS.items() if p["detect"] in blob}
+    return sorted(out)
+
+
+def marker_dirs(root):
+    """끄기 표식을 둘 폴더: 메인 체크아웃 + 이 저장소의 워크트리만 들어 있는 부모 폴더(다른 저장소와 함께 쓰는 폴더에는 두지 않는다)."""
+    root = Path(root).resolve()
+    out = [root]
+    common = record_path(root)
+    common = common.parent.parent if common else None
+    p = subprocess.run(["git", "-C", str(root), "worktree", "list", "--porcelain"], capture_output=True, text=True)
+    parents = []
+    for ln in p.stdout.splitlines():
+        if ln.startswith("worktree "):
+            w = Path(ln[9:].strip())
+            if w.resolve() != root and w.parent not in parents:
+                parents.append(w.parent)
+    home = Path.home().resolve()
+    for d in parents:
+        try:
+            dr = d.resolve()
+            if dr in (home, Path("/")) or not dr.is_dir() or str(home).startswith(str(dr) + os.sep):   # 홈과 그 위는 건드리지 않는다
+                continue
+            mine = True
+            for c in dr.iterdir():
+                g = c / ".git"
+                if not g.exists():
+                    continue
+                cd = subprocess.run(["git", "-C", str(c), "rev-parse", "--git-common-dir"], capture_output=True, text=True).stdout.strip()
+                cd = (Path(cd) if Path(cd).is_absolute() else c / cd).resolve() if cd else None
+                if cd != common:
+                    mine = False
+                    break
+            if mine:
+                out.append(dr)
+        except OSError:
+            continue
+    return out
+
+
+def apply_markers(root, cfg, state, lean, hs=None):
+    """아는 훅 주인의 끄기 표식을 쓴다/걷는다 → 줄들. 이 도구가 만든 파일만 지운다(있던 파일은 건드리지 않는다)."""
+    lines, made = [], dict(state.get("markers") or {})
+    keep = set(keep_of(cfg)["hooks"])
+    want = [n for n in (hook_providers(hs) if lean else []) if n not in keep]
+    dirs = marker_dirs(root) if (want or made) else []
+    for path, name in list(made.items()):          # 걷기: 더는 원하지 않거나 폴더가 대상에서 빠진 것
+        f, p = Path(path), PROVIDERS.get(name)
+        if name in want and f.parent in dirs:
+            continue
+        try:
+            if p and f.is_file() and f.read_text(encoding="utf-8") == p["body"]:
+                f.unlink()
+        except OSError:
+            pass
+        made.pop(path, None)
+    for name in want:
+        p = PROVIDERS[name]
+        n_new, n_have, n_other = 0, 0, []
+        for d in dirs:
+            f = d / p["file"]
+            try:
+                if f.is_file():
+                    if str(f) in made or p["ok"].search(f.read_text(encoding="utf-8", errors="replace")):
+                        n_have += 1
+                    else:
+                        n_other.append(str(f))
+                    continue
+                f.write_text(p["body"], encoding="utf-8")
+                made[str(f)] = name
+                n_new += 1
+            except OSError:
+                continue
+        _exclude(root, p["file"])
+        lines.append(f"  훅 주입 끔({name}): 표식 {p['file']} {n_new}곳에 새로 씀 · {n_have}곳은 이미 있음(세션 시작 때 넣는 글만 끈다. 수집은 그대로) — 남기려면 harness.keep.hooks: [{name}]")
+        if n_other:
+            lines.append(f"  {name}: 이미 있는 표식에 끄기 설정이 없다(손으로 더한다: [briefing] inject_on_session_start = false) — {', '.join(n_other[:3])}")
+    state["markers"] = made
+    return lines
+
+
+def _guard_entry(root, mode):
+    tool = Path(root) / GUARD_MARK
+    return {"matcher": "Bash|Read|Write|Edit", "hooks": [{"type": "command", "command": f"python3 {json.dumps(str(tool))} --mode {mode}", "timeout": 5}]}
+
+
+def _merge_guard(cur, entry):
+    """settings의 hooks.PreToolUse에서 이 도구의 지킴이 항목만 갈아 끼운다(다른 훅은 그대로)."""
+    out = dict(cur)
+    hooks = dict(out.get("hooks") or {})
+    lst = [e for e in hooks.get("PreToolUse") or []
+           if not (isinstance(e, dict) and any(GUARD_MARK in str((h or {}).get("command", "")) for h in e.get("hooks") or [] if isinstance(h, dict)))]
+    if entry:
+        lst.append(entry)
+    if lst:
+        hooks["PreToolUse"] = lst
+    else:
+        hooks.pop("PreToolUse", None)
+    if hooks:
+        out["hooks"] = hooks
+    else:
+        out.pop("hooks", None)
+    return out
 
 
 def plan(cfg, found):
@@ -161,6 +290,8 @@ def apply(repo, cfg, off=False, hs=None):
     lean = mode == "lean" and not off
     found = scan(hs) if lean else {}
     new, put = _merge(cur, plan(cfg, found) if lean else {}, prev)
+    gm = guard_mode(cfg) if lean and (Path(root) / GUARD_MARK).is_file() else "off"
+    new = _merge_guard(new, _guard_entry(root, gm) if gm != "off" else None)
     if new != cur:
         if new:
             f.parent.mkdir(parents=True, exist_ok=True)
@@ -168,7 +299,8 @@ def apply(repo, cfg, off=False, hs=None):
         elif f.is_file():
             f.unlink()
     rec.parent.mkdir(parents=True, exist_ok=True)
-    state.update({"put": put, "mode": "lean" if lean else "full", "ts": int(time.time())})
+    mlines = apply_markers(root, cfg, state, lean, hs)
+    state.update({"put": put, "mode": "lean" if lean else "full", "ts": int(time.time()), "guard": gm})
     rec.write_text(json.dumps(state, ensure_ascii=False, indent=1), encoding="utf-8")
     _exclude(root)
     if not lean:
@@ -178,20 +310,41 @@ def apply(repo, cfg, off=False, hs=None):
              + (" claude.ai 커넥터도 껐다" if put.get("disableClaudeAiConnectors") else "") + f" ({SETTINGS}, 커밋되지 않는다)",
              "  이 저장소와 워크트리에서 이 장비로 여는 모든 Claude 세션에 적용된다(마스터·직접 여는 세션 포함). 새로 뜨는 세션부터다. "
              "남길 것은 kit.yaml harness.keep, 끄려면 harness.mode: full 뒤 다시 --apply"]
-    return 0, lines
+    if gm != "off":
+        lines.append(f"  매니저 지킴이: {gm} — 매니저 세션이 소스·시험 로그·보고서 전문을 직접 읽으려 하면 "
+                     + ("막는다" if gm == "block" else "대신 쓸 명령을 알린다") + "(다른 세션에는 아무것도 하지 않는다. 끄려면 harness.guard: off)")
+    return 0, lines + mlines
 
 
-def _exclude(root):
-    """settings.local.json이 커밋되지 않게 한다(추적 파일을 바꾸지 않고 .git/info/exclude에)."""
+def ensure_markers(repo, cfg):
+    """새 워크트리 부모 폴더가 생겼을 수 있다(투입 뒤): 끄기 표식만 다시 맞춘다. 조용히, 실패해도 그만."""
+    try:
+        root = kitlib.main_repo_root(repo) or repo
+        rec = record_path(root)
+        state = _json(rec) if rec else {}
+        if not rec or state.get("mode") != "lean":
+            return
+        before = dict(state.get("markers") or {})
+        apply_markers(root, cfg, state, True)
+        if state.get("markers") != before:
+            rec.write_text(json.dumps(state, ensure_ascii=False, indent=1), encoding="utf-8")
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _exclude(root, name=SETTINGS):
+    """이 도구가 쓰는 파일이 커밋되지 않게 한다(추적 파일을 바꾸지 않고 .git/info/exclude에). 이미 추적 중인 파일이면 두지 않는다."""
     gd = record_path(root)
     if gd is None:
+        return
+    if name != SETTINGS and subprocess.run(["git", "-C", str(root), "ls-files", "--error-unmatch", name], capture_output=True).returncode == 0:
         return
     ex = gd.parent.parent / "info" / "exclude"
     try:
         text = ex.read_text(encoding="utf-8") if ex.is_file() else ""
-        if SETTINGS not in text.split("\n"):
+        if name not in text.split("\n"):
             ex.parent.mkdir(parents=True, exist_ok=True)
-            ex.write_text(text + ("" if text.endswith("\n") or not text else "\n") + SETTINGS + "\n", encoding="utf-8")
+            ex.write_text(text + ("" if text.endswith("\n") or not text else "\n") + name + "\n", encoding="utf-8")
     except OSError:
         pass
 
@@ -202,11 +355,27 @@ def measure(repo):
     argv = ["bash", "-c", cmd] if cmd else ["claude", "-p", "reply ok", "--model", "haiku", "--output-format", "json"]
     try:
         p = subprocess.run(argv, cwd=str(repo), capture_output=True, text=True, timeout=180, stdin=subprocess.DEVNULL)
-        u = (json.loads(p.stdout) or {}).get("usage") or {}
+        d = json.loads(p.stdout) or {}
+        u = d.get("usage") or {}
     except (OSError, subprocess.SubprocessError, ValueError) as e:
         return None, f"재지 못했다({type(e).__name__}): claude 명령이 없거나 로그인이 필요하다"
     n = sum(int(u.get(k) or 0) for k in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"))
-    return (n, "") if n else (None, "재지 못했다: 응답에 usage가 없다")
+    return (n, hook_chars(str(d.get("session_id") or ""))) if n else (None, "재지 못했다: 응답에 usage가 없다")
+
+
+def hook_chars(sid):
+    """방금 잰 세션에서 시작 훅이 문맥에 넣은 글 → '훅 주입 N자(주인 …)' | ''. 세션 기록을 못 찾으면 ''."""
+    if not sid or not re.fullmatch(r"[0-9A-Za-z-]{8,64}", sid):
+        return ""
+    try:
+        import usage
+        for h in homes():
+            for f in (h / "projects").glob(f"*/{sid}.jsonl"):
+                tot, by = usage.hook_injection(f)
+                return f"세션 시작 때 훅이 넣은 글 {tot}자" + (f"({', '.join(f'{k} {v}' for k, v in sorted(by.items(), key=lambda x: -x[1])[:3])})" if by else "")
+    except Exception:  # noqa: BLE001
+        pass
+    return ""
 
 
 def show(repo, cfg):
@@ -222,7 +391,10 @@ def show(repo, cfg):
            f"- 끌 스킬 {len(frag.get('skillOverrides') or {})}: {clip(sorted(k for k in frag.get('skillOverrides') or {} if ':' not in k))}",
            f"- 끌 MCP 서버 {len(frag.get('deniedMcpServers') or [])}: {clip([x['serverName'] for x in frag.get('deniedMcpServers') or []])}",
            f"- claude.ai 커넥터: {'남김' if keep['connectors'] else '끔'}",
-           f"- 남기는 것(harness.keep): 스킬 {clip(keep['skills'])} · 플러그인 {clip(keep['plugins'])} · MCP {clip(keep['mcp'])}"]
+           f"- 남기는 것(harness.keep): 스킬 {clip(keep['skills'])} · 플러그인 {clip(keep['plugins'])} · MCP {clip(keep['mcp'])}",
+           f"- 훅 주입(세션 시작 때 글을 넣는 훅): 깔린 것 {clip(hook_providers())} · 끄기 표식 {len(state.get('markers') or {})}곳"
+           + (f" · 남김(keep.hooks) {clip(keep['hooks'])}" if keep["hooks"] else ""),
+           f"- 매니저 지킴이(harness.guard): {guard_mode(cfg)}" + (f" · 지금 적용 {state.get('guard')}" if state.get("guard") else "")]
     m = state.get("measured") or {}
     if m:
         out.append("- 첫 호출 문맥 실측: " + " → ".join(f"{v.get('mode')} {v.get('tokens', 0) / 1000:.1f}k" for v in m.get("log", [])[-3:]))
@@ -247,12 +419,13 @@ def main(argv=None):
         if n is None:
             print(f"  {label}: {why}")
             return None
+        hook = why
         st = _json(rec)
         log = ((st.get("measured") or {}).get("log") or [])[-9:] + [{"mode": label, "tokens": n, "ts": int(time.time())}]
         st["measured"] = {"log": log}
         rec.parent.mkdir(parents=True, exist_ok=True)
         rec.write_text(json.dumps(st, ensure_ascii=False, indent=1), encoding="utf-8")
-        print(f"  첫 호출 문맥({label}): {n / 1000:.1f}k")
+        print(f"  첫 호출 문맥({label}): {n / 1000:.1f}k" + (f" · {hook}" if hook else ""))
         return n
 
     if a.json:

@@ -361,7 +361,13 @@ def decide(repo, cfg, a):
                              if en else f"{note_}\n(조이는 결정: 인터페이스·요구 문구·보장 그대로. 보완 --suffix {sfx} {'대기' if waited else '투입'}. 되돌리려면 답한다)")])
         sent = " · 마스터에 status" if d.get("ok") else f" · 마스터 전송 실패({(d.get('error') or {}).get('message', '?')[:80]})"
     print(f"[자동] {tid}: 범위 결정(매니저) → " + ("보류 해제 · " if held else "") + f"보완 {'투입 대기(구독 상한)' if waited else '투입'} --suffix {sfx}{sent}")
-    print(f"[참고] {tid}: 의사결정기록에 행을 남긴다(결정자: 매니저). 보장 문구가 금지 목록 꼴이면 tasks.yaml guarantees를 허용 목록 꼴로 고친다")
+    try:
+        import rec
+        rrc, rline = rec.decide(repo, cfg, note_, task=tid, area="요구", by="매니저", why="같은 계열 차단 반복 → 받을 것을 정하고 나머지는 기본 거부(조이는 결정)", do_commit=True, card=False)
+    except Exception as e:   # noqa: BLE001 — 기록 실패가 결정을 막지 않는다
+        rrc, rline = 1, str(e)[:120]
+    print(f"[자동] {tid}: 의사결정기록 {rline}" if rrc == 0 else f"[참고] {tid}: 의사결정기록에 행을 쓰지 못했다({rline}) → rec.py decide '<결정>' --task {tid}")
+    print(f"[참고] {tid}: 보장 문구가 금지 목록 꼴이면 허용 목록 꼴로 바꾼다 — task_status.py {tid} --rm guarantees '<옛 문구>' --add guarantees '<새 문구>'")
     return 0
 
 
@@ -436,6 +442,10 @@ def main(argv=None):
     ap.add_argument("--message", help="이 메일 하나만")
     ap.add_argument("--decide", metavar="ID", help="매니저가 내린 범위 결정(조이는 쪽)을 반영: 보류 해제 → 결정문을 앞에 붙인 보완 투입 → 마스터에 status (--note 필요)")
     ap.add_argument("--note", help="--decide: 결정 한 줄(무엇을 받고 무엇을 거부하는가)")
+    ap.add_argument("--investigate", nargs=2, metavar=("ID", "QUESTION"),
+                    help="조사 워커에게 질문 하나를 맡긴다(매니저는 코드를 직접 읽지 않는다). 답 한 줄이 다음 --tick 출력과 카드에 온다")
+    ap.add_argument("--files", default="", help="--investigate: 볼 파일(쉼표로)")
+    ap.add_argument("--minutes", type=int, help="--investigate: 시간 상한(기본 flow.ask.minutes 10)")
     ap.add_argument("--since", type=float, default=0, help="이 시각(epoch 초) 전에 온 메일은 건너뛴다(처리했다고 적지 않는다)")
     ap.add_argument("--repo"), ap.add_argument("--config")
     a = ap.parse_args(argv)
@@ -445,6 +455,11 @@ def main(argv=None):
     cfg = kitlib.load_config(repo, a.config)
     if a.decide:
         return decide(repo, cfg, a)
+    if a.investigate:
+        import ask
+        rc_, lines_ = ask.launch(repo, cfg, a.investigate[0], a.investigate[1], [x for x in a.files.split(",") if x.strip()], a.minutes, dry=a.dry_run)
+        print("\n".join(lines_), file=sys.stderr if rc_ else sys.stdout)
+        return rc_
     wr = kitlib.cfg_get(cfg, "orca.work_run", "")
     if not wr:
         print("kit.yaml orca.work_run이 비어 있다", file=sys.stderr)
@@ -513,6 +528,11 @@ def _run_advance(repo, cfg, wr, flow, max_age, lim, a, heads=None):
         grade_dids = {r.get("dispatch") for r in grade_mod.runs_of(store.kv_get(repo, "grade", {}) or {})} - {None, ""}
     except Exception:  # noqa: BLE001 — 채점 기록을 못 읽어도 다른 보고는 처리한다
         grade_dids = set()
+    try:
+        import ask as ask_mod
+        ask_dids = ask_mod.dispatches(repo)
+    except Exception:  # noqa: BLE001
+        ask_mod, ask_dids = None, set()
     try:   # drive.py가 띄운 판단 세션의 보고는 drive가 받는다
         judges = set((store.kv_get(repo, "drive", {}) or {}).get("judges") or [])
     except (OSError, ValueError, AttributeError):
@@ -672,6 +692,11 @@ def _run_advance(repo, cfg, wr, flow, max_age, lim, a, heads=None):
             note("판단", tid, f"통합 브랜치({t_.get('base')})가 원래 깨져 있다(구현 실패로 적지 않음) → 통합 브랜치를 먼저 고친 뒤 "
                  f"tools/advance.py --message {mid}로 다시 처리한다. 그동안 검토는 내지 않는다: {first}", message=mid, did=did)
             return True
+        if rc == 6:
+            # 시험은 모두 통과했다고 요약했는데 종료 코드가 0이 아니다(두 번): 시험 명령·감싼 도구·환경 문제다 → 실적에 적지 않고 보완도 내지 않는다
+            note("판단", tid, f"사전 시험의 요약은 실패 0인데 종료 코드가 0이 아니다(두 번, 구현 실패로 적지 않음) → 시험 명령·감싼 스크립트를 고친 뒤 "
+                 f"tools/advance.py --message {mid}로 다시 처리한다(원인은 --investigate로 묻는다). 그동안 검토는 내지 않는다: {first}", message=mid, did=did)
+            return True
         if rc not in (1, 3):   # 시험을 돌리지 못했다(브랜치 없음·hold 등) → 막지 않고 검토로
             note("참고", tid, f"사전 시험을 돌리지 못해 건너뛴다(rc {rc}): {first}")
             return False
@@ -741,6 +766,19 @@ def _run_advance(repo, cfg, wr, flow, max_age, lim, a, heads=None):
         if not a.message and ts and ts < (a.since or 0):   # 시작점 전(drive 첫 실행): 처리했다고 적지 않는다 — drive --replay로 되살린다
             continue
         if did in judges:
+            mark()
+            continue
+        if did and did in ask_dids:
+            # 조사 워커의 답: 작업 전이가 아니다. 답 한 줄을 카드에 적고 매니저에게 보인다(근거는 파일로)
+            if a.dry_run:
+                out.append(f"[판단] {did}: 조사 답이 왔다(dry-run: 적지 않음)")
+                continue
+            got = ask_mod.answer(repo, did, m.get("body"), failed=str(pl.get("outcome") or "").lower() == "failed")
+            if got:
+                rec_, ans_, rel_ = got
+                out.append(f"[판단] {rec_['tid']}: 조사 답(q{rec_['n']}): {ans_}" + (f" · 근거 {rel_}" if rel_ else "")
+                           + " → 이 답으로 정한다(--decide · 보완 · 마스터 질문). 코드를 직접 확인하지 않는다")
+                carded.add(rec_["tid"])
             mark()
             continue
         if did and did in grade_dids:
@@ -925,4 +963,4 @@ def _run_advance(repo, cfg, wr, flow, max_age, lim, a, heads=None):
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(kitlib.guarded_main(main, "advance", wait=20, busy_rc=0))
