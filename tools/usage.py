@@ -289,7 +289,7 @@ def find_session(repo, cfg, prefix, since=0):
     return None
 
 
-GROW_RX = re.compile(r"((?:status|advance|launch|digest|usage|models|gate|quota_\w+|worktree_sweep|validate_dag|task_status|render_spec)\.(?:py|sh)[^|;&\n]{0,40}"
+GROW_RX = re.compile(r"((?:status|advance|launch|digest|mail|look|howto|kitcfg|handoff|harness|usage|models|gate|quota_\w+|worktree_sweep|validate_dag|task_status|render_spec)\.(?:py|sh)[^|;&\n]{0,40}"
                      r"|orca(?:\S*)? orchestration \S+|orca(?:\S*)? skills get \S+|git (?:show|diff|log|status|fetch|grep)\b[^|;&\n]{0,50}"
                      r"|(?:cat|sed|grep|head|tail|awk|rg)\s[^|;&\n]{0,60})")
 
@@ -359,6 +359,80 @@ def growth(path):
             "singles": sorted(singles, reverse=True)[:5]}
 
 
+MIX = [   # 문맥을 키운 것의 갈래(위에서부터 처음 맞는 것). 교체 때 이 구성을 남겨 판마다 견준다
+    ("명세", re.compile(r"^받은 글")),
+    ("메일", re.compile(r"orchestration (?:check|inbox)|mail\.py")),
+    ("보고서", re.compile(r"digest\.py|git (?:show|fetch)|worker-read|evidence|report\.md")),
+    ("문서", re.compile(r"look\.py|howto\.py|kitcfg\.py|skills get|^읽기: |셸: (?:cat|sed|grep|head|tail|awk|rg)\s|git grep")),
+    ("도구", re.compile(r"(?:advance|status|launch|gate|models|usage|validate_dag|task_status|worktree_sweep|quota_\w+|handoff|harness|render_spec)\.(?:py|sh)")),
+]
+
+
+def growth_mix(g):
+    """growth() 결과 → {갈래: 글자 수} (명세·메일·보고서·문서·도구·기타)."""
+    out = {}
+    for key, n, _ in (g or {}).get("groups") or []:
+        kind = next((name for name, rx in MIX if rx.search(key)), "기타")
+        out[kind] = out.get(kind, 0) + n
+    return out
+
+
+def mix_text(mix, skip=("명세",)):
+    """갈래별 몫 한 줄(받은 명세는 빼고 센다: 그것은 기본 문맥이다)."""
+    tot = sum(v for k_, v in mix.items() if k_ not in skip)
+    if not tot:
+        return ""
+    return " · ".join(f"{k_} {v / tot * 100:.0f}%" for k_, v in sorted(mix.items(), key=lambda x: -x[1]) if k_ not in skip and v / tot >= 0.03)
+
+
+def first_ctx(kind, path):
+    """세션 기록의 첫 호출 문맥(토큰)만 빨리 읽는다 → 값 | 0. summarize()는 기록을 끝까지 읽는다."""
+    if kind != "claude":
+        s_ = summarize(kind, path)
+        return (s_ or {}).get("base", 0)
+    try:
+        with open(path, encoding="utf-8", errors="ignore") as fh:
+            for n, line in enumerate(fh):
+                if n > 400:
+                    break
+                if '"usage"' not in line:
+                    continue
+                try:
+                    m = json.loads(line).get("message") or {}
+                except ValueError:
+                    continue
+                u = m.get("usage")
+                if u and m.get("role") == "assistant":
+                    c = (u.get("input_tokens") or 0) + (u.get("cache_read_input_tokens") or 0) + (u.get("cache_creation_input_tokens") or 0)
+                    if c:
+                        return c
+    except OSError:
+        pass
+    return 0
+
+
+def role_baselines(repo, cfg, since=0):
+    """역할별 첫 호출 문맥(일을 시작하기 전에 깔린 것: 하네스 + AGENTS.md + 명세) → {역할: [토큰…]}. 역할: 매니저·구현·검토."""
+    out = {}
+    for r in root_sessions(repo, cfg, since):
+        if r["role"] == "manager":
+            c = first_ctx(r["kind"], r["file"])
+            if c:
+                out.setdefault("매니저", []).append(c)
+    for tid, wt in worktrees(repo, cfg):
+        if tid == "매니저":
+            continue
+        for kind, f in session_files(wt, since):
+            if kind != "claude":
+                continue
+            head = session_head(f)     # 받은 명세의 첫머리로 가른다(워크트리·브랜치 이름은 Orca가 바꿀 수 있다)
+            role = "검토" if re.search(r"^# 검토 |\*\*검토 세션\*\*", head, re.M) else ("보완" if "## 재투입 (남은 지적 수정)" in head else "구현")
+            c = first_ctx(kind, f)
+            if c:
+                out.setdefault(role, []).append(c)
+    return out
+
+
 def show_growth(repo, cfg, task, since, top=15, role="manager", session=""):
     """매니저(기본)·마스터 세션, 한 작업의 가장 최근 세션, 또는 ID로 고른 세션에서 문맥을 키운 것. 호출마다 그때의 문맥을 다시 읽으므로,
     한 번 읽은 큰 결과는 세션이 끝날 때까지 호출 수만큼 값을 치른다."""
@@ -400,9 +474,12 @@ def show_growth(repo, cfg, task, since, top=15, role="manager", session=""):
     if rest:
         print(f"| (그 밖 {len(rest)}가지) | {sum(n for _, _, n in rest)} | {sum(v for _, v, _ in rest) / 1000:.1f}천 | {sum(v for _, v, _ in rest) / tot * 100:.0f}% |")
     print("\n한 번에 큰 것: " + " · ".join(f"{n / 1000:.1f}천 자({name[:40]})" for n, name in g["singles"]))
-    print("첫 호출의 문맥은 일을 시작하기 전에 깔린 것이다(에이전트 지시문·도구 정의·프로필의 플러그인·MCP 안내 + 받은 명세). "
-          "줄이려면 그 세션이 쓰는 프로필에서 안 쓰는 플러그인·MCP를 끈다.\n"
-          "큰 줄이 보고서·문서 통째 읽기면 digest.py로, kit.yaml 통째 읽기면 kitcfg.py --brief로, 도구 소스 읽기면 그 도구의 --help로 바꾼다.")
+    mt = mix_text(growth_mix(g))
+    if mt:
+        print(f"갈래별(받은 명세 제외): {mt}")
+    print("첫 호출의 문맥은 일을 시작하기 전에 깔린 것이다(에이전트 지시문·도구 정의·플러그인·스킬·MCP 안내 + 받은 명세). "
+          "줄이려면 harness.py(kit.yaml harness.mode: lean).\n"
+          "큰 줄이 보고서면 digest.py(카드·머리 칸·앵커), 메일이면 mail.py, 기록 문서면 look.py, 절차 문서면 howto.py, 설정이면 kitcfg.py --brief로 바꾼다.")
     return 0
 
 

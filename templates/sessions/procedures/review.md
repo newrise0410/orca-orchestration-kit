@@ -10,7 +10,8 @@
 - 다음 검토에는 지난 지적의 해소 판정 표를 요구한다. 검토 범위·항목은 명세(acceptance 또는 `specs/<ID>.review.extra.md`)에 처음부터 넣는다. `<ID>.review.extra.md`는 2회차 이후 명세에도 붙고(회차 전용은 `<ID>.review-r2.extra.md`), 2회차 명세에는 앞 회차 보고서 위치와 그 뒤의 보완 커밋 범위가 자동으로 들어간다.
 
 ## 2. 반영
-- **먼저 `advance.py`.** 검토 worker_done의 첫 줄(`판정: 차단 · H n · M n · 계열: …`)로 실적 기록과 보완 투입(같은 계열 연속이면 hold)을 도구가 한다. 아래는 도구가 `[판단]`으로 남긴 것(통과 → 병합 관문, 형식 없음, 범위 결정)과 손으로 할 때의 절차다.
+- **먼저 `advance.py`.** 검토 worker_done의 첫 줄(`verdict: block · H n · M n · family: …`. `agent_lang: ko`면 `판정: 차단 · H n · M n · 계열: …` — 도구는 둘 다 읽는다)로 실적 기록과 보완 투입(같은 계열 연속이면 hold)을 도구가 한다. 아래는 도구가 `[판단]`으로 남긴 것(통과 → 병합 관문, 형식 없음, 범위 결정)과 손으로 할 때의 절차다.
+- **보고서는 머리 칸으로 읽는다.** 검토·구현·보완 보고서 맨 위의 YAML 머리 칸(`verdict`·`findings`·`guarantees`·`remaining`)이 요약의 단일 원천이다. 도구가 그것으로 작업 카드(`orchestration/state/cards/<ID>.yaml`: 회차·열린 지적·결정·다음 행동)를 덮어쓴다. 매니저는 `digest.py <ID>`(카드) → 필요하면 `digest.py '<ID>#H1'`(그 지적의 절)까지만 읽는다. 머리 칸이 없거나 깨진 보고서는 `digest.py`가 그 사실을 한 줄로 알리고 예전 요약으로 보인다(형식은 `evidence_lint.py`가 검사한다).
 - **보고서는 경로만 가져온다:** `git checkout {{REF}}req/<검토ID> -- docs/06_evidence/<검토ID>/` → `[G]` 커밋. 가져온 폴더에 시험으로 수집될 이름(`test_*`·`*_test.*`·`*.spec.*`)의 파일이 없는지 본다(`ls`로 한 번): 반례 재현 코드는 실패가 정상이라, 수집되면 뒤 작업의 전체 시험이 떨어진다(현장: 다음 작업이 실패 7건으로 '부분' 보고). 검토 명세는 `repro_*`로 두게 한다 — 옛 이름이면 바꿔서 커밋한다.
 - 브랜치를 머지해야 하면 `merge-gate.md` 2의 범위 확인(허용 경로 `docs/06_evidence/<검토ID>/`)을 통과할 때만 한다.
 - **판정을 모델 실적에 남긴다:** `python3 orchestration/tools/models.py feedback <ID> pass|minor|major|fail --category <계열> --note '<한 줄>'` (H 없음·M만 = minor, H 있음 = major, 다시 짜야 함 = fail). 라우터가 그 작업을 맡았던 모델 점수에 반영한다. **차단(major·fail)이면 원인 계열을 꼭 적는다**(같은 구조적 원인이면 같은 이름. 예: 영역분리, CLI차단, 승인무결성) — 정지 점검이 이것으로 '범위 결정 필요'를 낸다.

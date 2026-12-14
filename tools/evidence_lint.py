@@ -82,6 +82,20 @@ def main(argv=None):
                     rel = f
                 print(f"{rel}:{n}: {k}")
                 hits += 1
+    # 보고서 머리 칸(요약의 단일 원천: digest.py·작업 카드가 이것만 읽는다). 끄기: kit.yaml report.header: off
+    if kitlib.header_on(cfg):
+        import report
+        name = Path(str(kitlib.cfg_get(cfg, "paths.evidence", "docs/06_evidence/{id}/report.md"))).name
+        for f in files:
+            if f.name != name or not f.is_file():
+                continue
+            try:
+                rel = f.resolve().relative_to(repo)
+            except ValueError:
+                rel = f
+            for b in report.check_header(f.read_text(encoding="utf-8", errors="replace")):
+                print(f"{rel}:1: 머리_칸 — {b}")
+                hits += 1
     print(f"evidence_lint: 파일 {len(files)} · 걸림 {hits}", file=sys.stderr)
     return 1 if hits else 0
 

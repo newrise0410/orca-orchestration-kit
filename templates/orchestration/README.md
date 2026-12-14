@@ -124,6 +124,8 @@ L1 작업은 소속 req/*를 모두 머지하고, 모듈 스모크를 통과하�
 - `tasks.yaml`: 진행 중·남은 작업(정본). 일부러 미루는 작업은 `hold: <사유>`.
 - `tasks.archive.yaml`: merged 작업 보관(`tools/archive_tasks.py`가 옮긴다). 도구가 함께 읽고, 사람·세션은 평소에 읽지 않는다.
 - `state/issues.md`: 매니저 작업 메모(정리본은 `docs/07_process/03_*`)
+- `state/cards/<ID>.yaml`: 작업 카드(지금 회차·열린 지적·범위 결정·다음 행동). `advance.py`가 회차마다 덮어쓴다(이력은 git). 매니저는 `digest.py <ID>`로 이것만 읽는다
+- `state/manager_ctx.tsv`: 매니저 교체 때마다 한 줄(기본 문맥·끝 문맥·호출 수·증가분 구성). 현황의 '매니저 문맥(최근 교체)' 줄이 읽는다
 - `state/decisions_pending.md`: 사용자 결정 대기 목록(`- [ ] <날짜> <결정할 것>`). 현황 맨 위와 정지 점검에 계속 보인다. 매니저가 적고 닫는다
 - `state/load_sensitive_tests.md`: 부하 탓 헛실패로 인정한 시험 목록(`procedures/merge-gate.md` 9)
 - `state/dispatch.tsv`: 투입 기록(제목, task, dispatch, 워크트리, 시각, 에이전트, 모델, effort, 라우팅 키, 난이도) — `launch.sh`가 쓴다. 모델 실적 학습의 입력이다

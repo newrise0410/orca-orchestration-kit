@@ -68,6 +68,55 @@ def draft(repo, cfg, notes, orca=True):
     return "\n".join(out), live
 
 
+CTX_REL = "orchestration/state/manager_ctx.tsv"
+
+
+def ctx_record(repo, cfg):
+    """넘기는 매니저 세션의 '기본 문맥 → 마지막 문맥 · 호출 수 · 증가분 구성'을 한 줄 남긴다(판마다 견주는 자료) → 화면에 보일 줄 | None.
+    칸: 시각, 세션, 기본(토큰), 마지막(토큰), 호출 수, 걸린 분, 갈래별 글자 수(JSON)."""
+    import json
+    import time
+    import usage
+    ms = usage.root_session(repo, cfg, "manager", since=time.time() - 6 * 3600)
+    if not ms or ms["kind"] != "claude":
+        return None
+    gr = usage.growth(ms["file"])
+    su = usage.summarize(ms["kind"], ms["file"]) or {}
+    if not gr or not gr["calls"]:
+        return None
+    mix = usage.growth_mix(gr)
+    mins = int(max(0, (su.get("end") or 0) - (su.get("first") or 0)) // 60) if su.get("end") and su.get("first") else 0
+    f = repo / CTX_REL
+    f.parent.mkdir(parents=True, exist_ok=True)
+    new = not f.is_file()
+    with open(f, "a", encoding="utf-8") as fh:
+        if new:
+            fh.write("# ts\tsession\tbase\tlast\tcalls\tminutes\tmix\n")
+        fh.write("\t".join([time.strftime("%Y-%m-%d %H:%M"), Path(ms["file"]).stem[:8], str(gr["first"]), str(gr["last"]), str(su.get("calls") or gr["calls"]),
+                            str(mins), json.dumps(mix, ensure_ascii=False)]) + "\n")
+    return (f"이 매니저의 문맥: 기본 {gr['first'] // 1000}k → {gr['last'] // 1000}k (+{max(0, gr['last'] - gr['first']) // 1000}k) · 호출 {su.get('calls') or gr['calls']}"
+            + (f" · {mins}분" if mins else "") + (f" · {usage.mix_text(mix)}" if usage.mix_text(mix) else "") + f" → {CTX_REL}")
+
+
+def ctx_rows(repo, n=5):
+    """최근 교체 기록 → [{ts, session, base, last, calls, minutes, mix}]."""
+    import json
+    out = []
+    try:
+        lines = (Path(repo) / CTX_REL).read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return out
+    for ln in lines:
+        c = ln.split("\t")
+        if ln.startswith("#") or len(c) < 7:
+            continue
+        try:
+            out.append({"ts": c[0], "session": c[1], "base": int(c[2]), "last": int(c[3]), "calls": int(c[4]), "minutes": int(c[5]), "mix": json.loads(c[6])})
+        except ValueError:
+            continue
+    return out[-n:]
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description="매니저 인계 메모(초안 자동 + --note로 채움 → 커밋 → 마스터 알림)")
     ap.add_argument("--note", action="append", default=[], help="도구가 모르는 것 한 줄(여러 번 줄 수 있다)")
@@ -101,6 +150,12 @@ def main(argv=None):
         print(f"커밋 실패: {' '.join((c.stderr or c.stdout).split())[:200]}", file=sys.stderr)
         return 1
     print("커밋: " + g("rev-parse", "--short", "HEAD").stdout.strip())
+    try:
+        line = ctx_record(repo, cfg)
+        if line:
+            print(line)
+    except Exception:  # noqa: BLE001 — 기록을 못 남겨도 인계는 계속한다
+        pass
     if a.send:
         mr = kitlib.cfg_get(cfg, "orca.master_run", "")
         if not mr:

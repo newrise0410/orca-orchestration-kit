@@ -394,7 +394,16 @@ def run_one(repo, cfg, tasks, tid, a):
         kitlib.log_event(repo, "gate", tid, result="pass", commit=commit, text=text)
         kitlib.log_event(repo, "status", tid, status="merged")
         rel = kitlib.release_merged_terminals(repo, cfg, tid)
-        print(f"관문 통과({tid}): {text}" + (f" · 끝난 워커 터미널 {rel}개 해제" if rel else ""))
+        swept = 0
+        if kitlib.cfg_get(cfg, "cleanup.gate_sweep", True) and not os.environ.get("KIT_NO_SWEEP"):
+            # 병합으로 안전이 확정된 순간이다: 이 작업의 구현·보완·검토 회차 워크트리를 그 자리에서 치운다(변경 없음·진행 중 디스패치 없음은 그대로 본다)
+            try:
+                import worktree_sweep
+                r_, err_ = worktree_sweep.sweep(repo, cfg, apply=True, only=tid, budget_s=15, merged_idle_min=2, quiet=True)
+                swept = sum(1 for _, ok_, _ in (r_[1] if r_ else []) if ok_)
+            except Exception:  # noqa: BLE001 — 정리가 깨져도 병합은 끝났다
+                swept = 0
+        print(f"관문 통과({tid}): {text}" + (f" · 끝난 워커 터미널 {rel}개 해제" if rel else "") + (f" · 워크트리 {swept}개 정리" if swept else ""))
         return 0
 
     def finish_already(commit):
@@ -461,6 +470,10 @@ def run_one(repo, cfg, tasks, tid, a):
             if not cmd or (check and name == "smoke"):   # 체계 스모크는 병합 관문에서만
                 continue
             rc, sec, log, out = stage(repo, wt, name, cmd, limit, logdir, slot)
+            if rc not in (0, 124, 126, 127) and name == "test" and tmp_vanished(log):
+                # 실패는 없고 오류뿐인데 사유가 '시험 임시 폴더가 사라짐'이다: 다른 세션이 공용 임시 폴더를 지운 것이지 구현 탓이 아니다 → 한 번 다시 돌린다
+                print(f"[참고] {tid}: 시험 임시 폴더가 도중에 사라졌다(실패 0·오류만, FileNotFoundError) → 한 번 다시 돌린다 · 앞 로그 {log}")
+                rc, sec, log, out = stage(repo, wt, name, cmd, limit, logdir, slot)
             res.append((name, rc, sec))
             if rc != 0:
                 tail = "\n".join(out.splitlines()[-12:])
@@ -523,6 +536,20 @@ def run_one(repo, cfg, tasks, tid, a):
             pushed = f" · {rem} 반영"
         git(wt, "checkout", "-q", "--detach", new)
     return finish(new, f"{src} → {dst} {new[:9]} · {summary}{pushed}" + (f" · 범위 밖 변경 {len(outside)}개(경고)" if outside else ""))
+
+
+def tmp_vanished(log):
+    """시험 로그가 '실패 0건 · 오류만 · 사유가 임시 폴더의 FileNotFoundError'인가(다른 세션이 공용 시험 임시 폴더를 지웠을 때의 모양)."""
+    try:
+        with open(log, encoding="utf-8", errors="replace") as fh:
+            text = fh.read()[-400000:]
+    except (OSError, TypeError):
+        return False
+    tail = text[-3000:]
+    if re.search(r"\b[1-9]\d* failed\b", tail) or re.search(r"^FAILED ", text, re.M) or not re.search(r"\b[1-9]\d* errors?\b", tail):
+        return False
+    hits = re.findall(r"FileNotFoundError[^\n]*", text)
+    return bool(hits) and any(re.search(r"pytest-of-|pytest-\d+|/tmp/|kit-pt-|tmp_path|basetemp", h) for h in hits)
 
 
 def main(argv=None):

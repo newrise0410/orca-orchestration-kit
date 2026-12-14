@@ -538,9 +538,16 @@ def collect(repo, cfg, a):
             ms = usage.root_session(repo, cfg, "manager", since=time.time() - 3600)   # 한 시간 안에 움직인 세션만(끝난 옛 세션은 알리지 않는다)
             ru = usage.summarize(ms["kind"], ms["file"]) if ms else None
             mwarn = float(kitlib.cfg_get(cfg, "status.manager_context_warn_k", 200) or 200) * 1000
+            # 교체 기준은 기본선 기준이다: 첫 호출 문맥(하네스 + 명세) + status.manager_context_grow_k(기본 130k). 절대 상한(manager_context_warn_k)도 그대로 본다.
+            # 기본 문맥을 줄였는데 고정 200k로만 보면 줄인 만큼 더 불어난 뒤에야 넘긴다(호출마다 다시 읽는 양은 그대로다)
+            gk = kitlib.cfg_get(cfg, "status.manager_context_grow_k", 130)
+            grow = float(130 if gk in (None, "") else gk) * 1000
             if ru:
-                out["root_context"] = {"last": ru["last"], "calls": ru["calls"], "total": ru["total"], "over": ru["last"] > mwarn, "warn": mwarn,
-                                       "session": Path(ms["file"]).stem[:8], "exact": bool(ms["current"]), "base": ru.get("base", 0)}
+                base = ru.get("base", 0) or 0
+                lim = min(mwarn, base + grow) if grow > 0 and base else mwarn
+                out["root_context"] = {"last": ru["last"], "calls": ru["calls"], "total": ru["total"], "over": ru["last"] > lim, "warn": lim,
+                                       "session": Path(ms["file"]).stem[:8], "exact": bool(ms["current"]), "base": base,
+                                       "by": "base" if lim < mwarn else "cap"}
         except Exception:  # noqa: BLE001
             pass
         try:
@@ -1009,9 +1016,11 @@ def root_context_lines(s):
         return []
     sid = rc_.get("session") or "?"
     how = "" if rc_.get("exact", True) else " · dispatch ID로는 못 찾아 매니저 명세로 시작한 가장 최근 세션을 쟀다"
-    return [f"매니저 문맥 큼(세션 {sid}{how}): 지금 {rc_['last'] // 1000}k · 호출 {rc_['calls']} (기준 {int(rc_['warn'] // 1000)}k) → "
-            "호출마다 이만큼 다시 읽는다. python3 orchestration/tools/handoff.py 로 인계 메모 초안을 만들어 채우고(MANAGER.md 7장) "
-            "마스터에 교체를 요청한다(마스터: kit.py bootstrap --step swap — 띄우기·기동 확인·해제를 한 번에)"]
+    base = rc_.get("base") or 0
+    crit = (f"기준 {int(rc_['warn'] // 1000)}k = 기본 {base // 1000}k + 증가 허용" if rc_.get("by") == "base" else f"기준 {int(rc_['warn'] // 1000)}k")
+    return [f"매니저 문맥 큼(세션 {sid}{how}): 지금 {rc_['last'] // 1000}k(기본 {base // 1000}k + 증가 {max(0, rc_['last'] - base) // 1000}k) · 호출 {rc_['calls']} ({crit}) → "
+            "호출마다 이만큼 다시 읽는다. 일의 경계에서 python3 orchestration/tools/handoff.py --note '<도구가 모르는 것>' --commit --send "
+            "(마스터: kit.py bootstrap --step swap — 띄우기·기동 확인·해제를 한 번에)"]
 
 
 def stall_lines(s, stale_min):
@@ -1204,6 +1213,8 @@ def print_report(s, a):
     rl = review_rounds_line(s.get("review_rounds"))
     if rl:
         print(f"## {rl}")
+    for ln in context_lines(s.get("context")):
+        print(f"## {ln}")
     for name, g in sorted((s.get("slots") or {}).items()):
         ws = g["waiters"]
         print(f"## 슬롯 '{name}': 사용 {len(g['holders'])}/{g['n']} · 대기 {len(ws)}"
@@ -1211,6 +1222,52 @@ def print_report(s, a):
     print("## 정지 점검")
     for ln in stall_lines(s, a.stale_min):
         print(f"- {ln}")
+
+
+def context_info(repo, cfg, hours=6):
+    """{baselines: {역할: {n, median, max}}, swaps: [최근 교체 기록], harness: 'lean'|'full'|''} — 세션이 일을 시작하기 전에 깔린 문맥과 그 추이."""
+    import statistics
+    out = {"baselines": {}, "swaps": [], "harness": ""}
+    try:
+        import usage
+        for role, vals in usage.role_baselines(repo, cfg, since=time.time() - hours * 3600).items():
+            out["baselines"][role] = {"n": len(vals), "median": int(statistics.median(vals)), "max": max(vals)}
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        import handoff
+        out["swaps"] = handoff.ctx_rows(repo, 3)
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        import harness
+        rec = harness.record_path(kitlib.main_repo_root(repo) or repo)
+        st = harness._json(rec) if rec else {}
+        out["harness"] = str(st.get("mode") or "")
+        out["harness_want"] = str(kitlib.cfg_get(cfg, "harness.mode", "lean") or "lean").lower()
+    except Exception:  # noqa: BLE001
+        pass
+    return out
+
+
+def context_lines(ci):
+    """현황에 찍는 문맥 줄들."""
+    ci = ci or {}
+    out = []
+    bl = ci.get("baselines") or {}
+    hz = ci.get("harness") or "미적용"
+    want = ci.get("harness_want") or ""
+    if bl or want:
+        parts = [f"{r} {v['median'] // 1000}k({v['n']})" for r, v in sorted(bl.items(), key=lambda x: -x[1]["median"])]
+        out.append("기본 문맥(첫 호출 중앙값, 최근 6시간): " + (" · ".join(parts) or "세션 기록 없음") + f" · 하네스 {hz}"
+                   + (f" → python3 orchestration/tools/harness.py --apply (설정은 {want})" if want and want != ci.get("harness") else ""))
+    sw = ci.get("swaps") or []
+    if sw:
+        import usage
+        out.append("매니저 문맥(최근 교체): " + " | ".join(
+            f"{r['ts'][5:]} 기본 {r['base'] // 1000}k → {r['last'] // 1000}k · {r['calls']}호출" + (f" {r['minutes']}분" if r.get("minutes") else "")
+            + (f" · {usage.mix_text(r.get('mix') or {})}" if r.get("mix") else "") for r in sw))
+    return out
 
 
 def main(argv=None):
@@ -1227,6 +1284,8 @@ def main(argv=None):
     repo = kitlib.repo_root(a.repo)
     cfg = kitlib.load_config(repo, a.config)
     s = collect(repo, cfg, a)
+    if not a.stall:      # 기본 문맥(역할별 첫 호출)·매니저 교체 기록·하네스 상태: 정지 점검만 볼 때는 읽지 않는다
+        s["context"] = context_info(repo, cfg)
     if a.json:
         s["stall"] = stall_lines(s, a.stale_min)
         s.pop("_cfg", None)

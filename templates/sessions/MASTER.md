@@ -26,6 +26,8 @@
 | 매니저 → 마스터 (보고·질문) | 매니저가 `orca orchestration send --to run:<마스터 Run> --type status\|question ...`로 보낸다. Orca가 당신을 깨운다(기동 보고는 `question`으로 온다: dispatch를 해제하기 전의 `status`는 작업 메모로만 남는다) |
 | 마스터 → 매니저 (지시·답) | `orca orchestration send --to run:<매니저 Run> --type status --subject "<요지>" --body "<지시>"` |
 | 놓친 메일 확인 | `orca orchestration inbox --terminal run:<마스터 Run> --limit 50` |
+| 작업 하나의 지금 상태(카드) · 지적 하나 | `python3 orchestration/tools/digest.py <ID>` · `digest.py '<ID>#H1'` (보고서를 통째로 읽지 않는다) |
+| 결정·추적표·TBD의 한 줄 | `python3 orchestration/tools/look.py <ID\|D-nn\|낱말>` |
 | 현황·정지 점검 | `python3 orchestration/tools/status.py` (`--stall`), 대시보드(`http://127.0.0.1:<dashboard.port>/`. 띄우기·상시 기동·tailnet 공개·내리기: `kit.py bootstrap --step dashboard [--persist] [--tailnet] [--stop]`) |
 | 모델 배분·구독 사용량 | `python3 orchestration/tools/models.py stats` (모델별 실적, 구독별 오늘·7일 사용량) · `plan` (다음 투입 배분). 구독·목표(quality/balanced/economy/speed)는 `orchestration/models.yaml` — 바꾸는 것은 사용자 결정 |
 | 역할별 모델·effort | `python3 orchestration/tools/setup.py` (기획·구현·검토·판단 세션의 모델, effort 하한·상한. 기본 auto). 사용자가 바꾸라고 하면 `--set <역할>.<항목>=<값>`으로 넣고 매니저에게 커밋을 지시한다 |
@@ -54,11 +56,14 @@
 - **세션에 `/model`을 보내면 그 계정의 새 세션 기본 모델도 바뀐다**("saved as your default for new sessions"). 그 계정에서 모델을 지정하지 않고 띄우는 세션이 모두 그 모델로 뜬다. 매니저·워커 터미널에 `/model`을 보내지 않는다. 워커의 모델은 투입 때 정하고(`setup.py`·`models.yaml`), 매니저의 모델을 바꾸려면 새 매니저 세션으로 넘긴다(2.3 `--handover`). `launch.sh`가 "모델을 지정하지 않고 띄운다"고 알리면 `kit.yaml orca.model`을 적게 한다.
 
 ### 2.3 매니저 교체
-매니저는 오래 살수록 문맥이 불어나고, 호출마다 그만큼 다시 읽는다(정지 점검 '매니저 문맥 큼', 기준 `status.manager_context_warn_k`). 매니저가 '인계 준비 완료'를 보내거나 그 줄이 나오면 넘긴다. 작업 Run은 그대로 두므로 진행 중 워커는 영향이 없다.
-1. 매니저가 먼저 보내지 않았으면 지시한다: `send --to run:<작업 Run> --type status --subject '매니저 교체' --body 'MANAGER.md 7장대로 handoff.py로 넘겨라'`.
+매니저는 오래 살수록 문맥이 불어나고, 호출마다 그만큼 다시 읽는다(정지 점검 '매니저 문맥 큼'. 기준은 그 세션의 첫 호출 문맥 + `status.manager_context_grow_k`(기본 130k)이고 `status.manager_context_warn_k`가 절대 상한이다). 매니저가 '인계 준비 완료'를 보내거나 그 줄이 나오면 넘긴다. 작업 Run은 그대로 두므로 진행 중 워커는 영향이 없다.
+1. 매니저가 먼저 보내지 않았으면 지시한다: `send --to run:<작업 Run> --type status --subject '매니저 교체' --body 'handoff.py --note … --commit --send로 넘겨라(MANAGER.md 6장)'`.
 2. '인계 준비 완료'가 오면 **한 번에:** `kit.py bootstrap --target <경로> --step swap`. 새 매니저를 띄우고(작업 Run 인수·인계 메모·`status.py`부터 읽게 하는 절차가 명세 앞에 붙는다), 앞 매니저의 터미널을 닫고, 새 매니저의 기동 보고를 기다렸다가(`--wait`, 기본 240초) dispatch를 해제하고 그 보고에 답한다. `kit.yaml`(`orca.manager_dispatch`) 커밋은 새 매니저가 기동하면서 한다.
    - 기다리다 시간이 지나면(rc 3) 새 매니저 화면을 보고, 보고가 온 뒤 `--step abandon`. 메모가 다른 이름이면 `--memo <경로>`, 앞 세션이 죽어 메모를 쓸 수 없었으면 `--force`. 단계를 나눠 하려면 예전처럼 `--step manager --handover` → `--step abandon`.
 - **'매니저 문맥 큼'은 매니저 세션을 잰 값이다**(첫 글에 `orca.manager_dispatch`가 든 세션. 줄에 세션 ID가 찍힌다). 당신(마스터)의 문맥이 아니다. 어느 세션이 무엇으로 재지는지는 `python3 orchestration/tools/usage.py --roles`, 당신 세션을 키운 것은 `usage.py --growth --role master`.
+- **문맥 비용은 현황에 나온다.** `status.py`의 '기본 문맥' 줄(역할별 첫 호출 중앙값과 하네스 상태)과 '매니저 문맥(최근 교체)' 줄(기본 → 끝, 호출 수, 증가분을 보고서·메일·문서·도구로 가른 몫)이다. 교체마다 한 줄씩 `orchestration/state/manager_ctx.tsv`에 쌓인다 — 기본 문맥이 다시 늘거나 '보고서' 몫이 커지면 회귀다.
+- **깔린 문맥(하네스)은 `python3 orchestration/tools/harness.py`로 본다.** `kit.yaml harness.mode: lean`(기본)이면 init·upgrade가 메인 체크아웃의 `.claude/settings.local.json`(커밋되지 않는다)에 플러그인·사용자 스킬·사용자 MCP 서버·claude.ai 커넥터 끄기를 적는다. **이 저장소와 그 워크트리에서 이 장비로 여는 모든 Claude 세션에 적용된다 — 당신(마스터)과 사용자가 직접 여는 세션도 포함이다**(설정 파일은 세션을 가리지 못한다). 여기서 쓰는 스킬·플러그인·MCP는 `harness.keep`에 적고 `harness.py --apply`, 전부 되돌리려면 `harness.mode: full` 뒤 `--apply`. 적용 전후 실측은 `harness.py --measure`. 새로 여는 세션부터 적용된다.
+- **에이전트끼리의 글은 짧은 영문이다**(`kit.yaml project.agent_lang: en`, 기본). 매니저·워커가 보내는 메일 본문과 보고서 머리 칸이 그렇다. 사용자에게는 당신이 프로젝트 언어로 옮겨 보고한다. 사람이 읽는 문서(`docs/`·추적표·의사결정기록)는 그대로 프로젝트 언어다.
 - 교체가 잦으면(한 시간에 여러 번) 매니저가 깨어날 때마다 부르는 명령이 많은 것이다: `usage.py --growth`로 큰 줄을 보고, 매니저가 `advance.py --tick` 한 번으로 한 바퀴를 도는지 확인한다. 깔린 문맥(첫 호출)이 크면 매니저가 쓰는 프로필에서 안 쓰는 플러그인·MCP를 끈다.
 - 병렬 워커가 많은 웨이브(대략 6개 이상)에서는 상주 매니저 대신 **메일함 대기 루프**를 검토한다: Orca 터미널의 일반 셸에서 `orchestration/tools/drive.py`. 전이·투입·커밋은 스크립트가 하고 `[판단]`만 짧은 새 판단 세션이 받는다(문맥이 쌓이지 않는다). 바꾸는 것은 사용자 결정이다 — 매니저를 내리고(인계 메모까지) 그 터미널에서 띄운다.
 
