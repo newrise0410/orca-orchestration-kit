@@ -109,8 +109,9 @@ def commit(repo, path, msg, dry):
     if dry:
         return ""
     rel = str(Path(path).resolve().relative_to(Path(repo).resolve()))
-    subprocess.run(["git", "-C", str(repo), "add", "--", rel], capture_output=True, text=True)
-    p = subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", msg, "--", rel], capture_output=True, text=True)
+    with kitlib.main_git(repo):
+        subprocess.run(["git", "-C", str(repo), "add", "--", rel], capture_output=True, text=True)
+        p = subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", msg, "--", rel], capture_output=True, text=True)
     return " · 커밋" if p.returncode == 0 else f" · 커밋 실패({(p.stderr or p.stdout).strip()[:80]})"
 
 
@@ -201,16 +202,22 @@ def rtm(repo, cfg, req, mark, stage="", limit="", dry=False, do_commit=False, ke
                         extra = f" · {head[nk]} 칸에 한계"
                     else:
                         extra = " · 한계는 개정이력 줄에 적었다(표에 비고 열이 없다)"
-                if cs == cells(lines[j]):
-                    return 0, f"{req}: {stage} {mark} 그대로"
+                same = cs == cells(lines[j])
+                to_hist = bool(limit) and (nk is None or nk >= len(cs))   # 비고 열이 없다: 한계는 개정이력 줄에만 남는다
+                if same and to_hist and any(esc(limit, 120) in ln and f"{req} {stage} {mark}" in ln for ln in lines):
+                    return 0, f"{req}: {stage} {mark} 그대로 · 같은 한계가 이미 개정이력에 있다"
+                if same and not to_hist:
+                    return 0, f"{req}: {stage} {mark} 그대로" + (" · 한계 문구도 그대로다" if limit else "")
+                # 표시는 그대로여도 한계가 바뀌었으면 적는다(후속 작업 병합은 대개 ◐ 그대로에 한계만 바뀐다 — 조용히 넘기면 손으로 고치게 된다)
                 lines[j] = row(cs)
-                ver = bump_history(lines, f"{req} {stage} {mark}" + (f" — {esc(limit, 120)}" if limit and (nk is None or nk >= len(cs)) else ""), "매니저")
+                ver = bump_history(lines, f"{req} {stage} {mark}" + (f" — {esc(limit, 120)}" if to_hist else ""), "매니저")
                 if dry:
                     return 0, f"(dry-run) {p.name}: {row(cs)}"
                 p.write_text("\n".join(lines), encoding="utf-8")
                 kitlib.log_event(repo, "rec:rtm", req, stage=stage, mark=mark)
                 done = commit(repo, p, f"[{tag or req}] 추적표 {req} {stage} {mark}", dry) if do_commit else ""
-                return 0, f"{req}: {stage} {was or '(빈칸)'} → {mark}{extra} · {p.name}{' ' + ver if ver else ''}{done}"
+                return 0, (f"{req}: {stage} {mark} 그대로 · 한계만 바꿨다{extra}" if same or was == mark
+                           else f"{req}: {stage} {was or '(빈칸)'} → {mark}{extra}") + f" · {p.name}{' ' + ver if ver else ''}{done}"
     return 1, f"{req}: 추적표에 그 식별자의 행이 없다 — 바꾸지 않았다(look.py {req})"
 
 

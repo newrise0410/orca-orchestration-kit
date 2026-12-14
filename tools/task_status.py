@@ -214,11 +214,11 @@ def unset_field(text, tid, key):
     return checked(_unset_field(text, tid, key), text)
 
 
-LIST_KEYS = ("deps", "guarantees", "out_of_scope", "counterexamples", "reqs")
+LIST_KEYS = ("deps", "guarantees", "out_of_scope", "counterexamples", "reqs", "write_scope")
 
 
 def edit_lists(repo, cfg, tid, adds, rms):
-    """작업의 목록 칸(deps·guarantees·out_of_scope·counterexamples·reqs)에 항목을 더하거나 뺀다 — 쓰기 전에 확인한다.
+    """작업의 목록 칸(deps·guarantees·out_of_scope·counterexamples·reqs·write_scope)에 항목을 더하거나 뺀다 — 쓰기 전에 확인한다.
     현장: tasks.yaml을 손으로 고치다 선행 작업 ID가 guarantees에 들어갔고, 나중의 정정 메일로야 드러났다. 편집문도 문맥에 남는다.
     확인: 칸 이름 · deps는 있는 작업 ID(자기 자신·순환 금지) · 문구 칸에 작업 ID만 덩그러니 넣지 않는다 · 뺄 항목은 하나만 맞아야 한다."""
     import store
@@ -280,7 +280,7 @@ def main(argv=None):
     g.add_argument("--hold", help="보류 사유 설정")
     g.add_argument("--unhold", action="store_true", help="보류(hold) 해제")
     ap.add_argument("--add", nargs=2, action="append", metavar=("KEY", "VALUE"), default=[],
-                    help="목록 칸에 항목 하나 더하기: deps <작업 ID> · guarantees|out_of_scope|counterexamples|reqs '<문구>' (여러 번 줄 수 있다)")
+                    help="목록 칸에 항목 하나 더하기: deps <작업 ID> · guarantees|out_of_scope|counterexamples|reqs '<문구>' · write_scope <경로> (여러 번 줄 수 있다)")
     ap.add_argument("--rm", nargs=2, action="append", metavar=("KEY", "VALUE"), default=[],
                     help="목록 칸에서 항목 하나 빼기(문구 전체 또는 앞부분 — 하나만 맞아야 한다)")
     ap.add_argument("--tasks"), ap.add_argument("--repo"), ap.add_argument("--config")

@@ -287,7 +287,9 @@ def decide(repo, cfg, a):
     같은 계열 2회 차단의 범위 결정이 매번 마스터 왕복이 됐는데 답은 늘 매니저 권고(기본 거부로 바꾸기) 그대로였다(현장: 6건 가운데 6건).
     보장을 조이는 결정은 요구를 줄이지 않으므로 매니저가 내리고 알리기만 한다. 줄이는 결정(기능 제거·보장 축소·요구 문구 변경)은 이 길로 가지 않는다."""
     tid, note_ = a.decide, " ".join(str(a.note or "").split())
-    if str(kitlib.cfg_get(cfg, "review.scope_decide", "manager") or "manager").lower() == "master":
+    narrow = bool(getattr(a, "narrow", False))
+    label = "보장 축소(마스터 승인)" if narrow else "범위 결정(매니저)"
+    if not narrow and str(kitlib.cfg_get(cfg, "review.scope_decide", "manager") or "manager").lower() == "master":
         print("kit.yaml review.scope_decide: master — 이 프로젝트는 범위 결정을 모두 마스터에 올린다(procedures/review.md 3)", file=sys.stderr)
         return 2
     if not note_:
@@ -313,13 +315,24 @@ def decide(repo, cfg, a):
         findings = trim_report(txt, f"git show req/{rid}:{ev_}") if txt else f"(검토 보고서를 찾지 못했다 — `git show req/{rid}:{ev_}`로 직접 읽는다)"
     sfx = next_suffix(rows, tid, "retry", repo, "retry")
     df = routing.state_dir(repo) / "advance" / f"{tid}.decision-{sfx}.md"
-    body = (f"# 범위 결정 (매니저, {time.strftime('%Y-%m-%d %H:%M')})\n\n{note_}\n\n"
-            "이 결정은 보장을 **조이는** 쪽이다: 받아들일 것을 정하고 나머지는 기본으로 거부한다. 인터페이스·요구 문구·보장 항목은 그대로다. "
-            "아래 지적은 이 결정대로 해소한다 — 반례를 하나씩 막는 식으로 고치지 않는다. 결정으로 더는 해당하지 않게 된 지적은 보고에 그렇게 적는다.\n\n"
-            f"## 앞 검토({rid})의 지적\n{findings.rstrip()}\n")
+    if narrow:
+        gs = "\n".join(f"- G{i}: {g}" for i, g in enumerate(kitlib.as_list(t.get("guarantees")), 1)) or "- (tasks.yaml에 보장 항목이 없다)"
+        body = (f"# 보장 축소 (마스터 승인, {time.strftime('%Y-%m-%d %H:%M')})\n\n{note_}\n\n"
+                "검토 회차가 상한에 닿아 마스터가 **보장을 좁히기로** 했다. 지금 보장은 아래와 같다(앞 회차의 문구가 아니라 이것을 따른다):\n"
+                f"{gs}\n\n아래 지적 가운데 좁힌 보장 안에 드는 것만 고친다. 보장 밖이 된 지적은 고치지 않고 보고에 '보장 밖(축소)'이라고 적는다.\n\n"
+                f"## 앞 검토({rid})의 지적\n{findings.rstrip()}\n")
+    else:
+        body = (f"# 범위 결정 (매니저, {time.strftime('%Y-%m-%d %H:%M')})\n\n{note_}\n\n"
+                "이 결정은 보장을 **조이는** 쪽이다: 받아들일 것을 정하고 나머지는 기본으로 거부한다. 인터페이스·요구 문구·보장 항목은 그대로다. "
+                "아래 지적은 이 결정대로 해소한다 — 반례를 하나씩 막는 식으로 고치지 않는다. 결정으로 더는 해당하지 않게 된 지적은 보고에 그렇게 적는다.\n\n"
+                f"## 앞 검토({rid})의 지적\n{findings.rstrip()}\n")
     held = str(t.get("hold") or "").strip()
+    if held.startswith(CAP_HOLD) and not narrow:
+        print(f"{tid}: 검토 회차 상한에 걸린 작업이다(hold: {held}) — 보완을 또 내는 결정은 마스터의 답을 받은 뒤에 한다: "
+              f"advance.py --accept {tid} --limits '<한계>'(한계를 적고 병합) 또는 advance.py --decide {tid} --narrow --note '<결정>'(보장 축소)", file=sys.stderr)
+        return 2
     if a.dry_run:
-        print(f"[자동] {tid}: 범위 결정(매니저) → " + (f"보류 해제({held[:60]}) · " if held else "") + f"보완 투입 --suffix {sfx} · 마스터에 status(dry-run)")
+        print(f"[자동] {tid}: {label} → " + (f"보류 해제({held[:60]}) · " if held else "") + f"보완 투입 --suffix {sfx} · 마스터에 status(dry-run)")
         return 0
     df.parent.mkdir(parents=True, exist_ok=True)
     df.write_text(body, encoding="utf-8")
@@ -344,10 +357,10 @@ def decide(repo, cfg, a):
                     store.update_task(repo, cfg, tid, {"hold": held})
             print(f"[판단] {tid}: 범위 결정은 적었지만 보완 투입 실패(보류는 그대로) → failedStage 확인 뒤 tools/launch.sh {' '.join(args)}: {launch_why(repo, tid, o)}")
             return 1
-    kitlib.log_event(repo, "advance:결정", tid, text=note_, suffix=sfx, by="manager")
+    kitlib.log_event(repo, "advance:결정", tid, text=note_, suffix=sfx, by="master" if narrow else "manager", narrow=narrow or None)
     try:
-        report.card_decision(repo, tid, note_)
-        report.card_event(repo, tid, "자동", "범위 결정(매니저) → " + ("투입 대기" if waited else "보완 투입 --suffix " + sfx))
+        report.card_decision(repo, tid, note_, who="master" if narrow else "manager")
+        report.card_event(repo, tid, "자동", f"{label} → " + ("투입 대기" if waited else "보완 투입 --suffix " + sfx))
         report.card_sync(repo, tid, kitlib.all_tasks(repo, cfg)[1].get(tid) or {})
     except Exception:  # noqa: BLE001
         pass
@@ -356,19 +369,158 @@ def decide(repo, cfg, a):
     if mr:
         en = kitlib.agent_lang(cfg) == "en"
         d = orca(["orchestration", "send", "--to", f"run:{mr}", "--type", "status",
-                  "--subject", f"scope decided (manager): {tid}" if en else f"범위 결정(매니저): {tid}",
-                  "--body", (f"{note_}\n(tightening only: interface, requirement text and guarantees unchanged. retry {sfx} {'queued' if waited else 'launched'}. reply only to revert)"
+                  "--subject", (f"guarantee narrowed (as approved): {tid}" if narrow else f"scope decided (manager): {tid}") if en else f"{label}: {tid}",
+                  "--body", (f"{note_}\n(guarantee narrowed as you approved; one more round. retry {sfx} {'queued' if waited else 'launched'})" if en
+                             else f"{note_}\n(승인한 대로 보장을 좁혔다. 한 회차 더: 보완 --suffix {sfx} {'대기' if waited else '투입'})") if narrow else
+                            (f"{note_}\n(tightening only: interface, requirement text and guarantees unchanged. retry {sfx} {'queued' if waited else 'launched'}. reply only to revert)"
                              if en else f"{note_}\n(조이는 결정: 인터페이스·요구 문구·보장 그대로. 보완 --suffix {sfx} {'대기' if waited else '투입'}. 되돌리려면 답한다)")])
         sent = " · 마스터에 status" if d.get("ok") else f" · 마스터 전송 실패({(d.get('error') or {}).get('message', '?')[:80]})"
-    print(f"[자동] {tid}: 범위 결정(매니저) → " + ("보류 해제 · " if held else "") + f"보완 {'투입 대기(구독 상한)' if waited else '투입'} --suffix {sfx}{sent}")
+    print(f"[자동] {tid}: {label} → " + ("보류 해제 · " if held else "") + f"보완 {'투입 대기(구독 상한)' if waited else '투입'} --suffix {sfx}{sent}")
     try:
         import rec
-        rrc, rline = rec.decide(repo, cfg, note_, task=tid, area="요구", by="매니저", why="같은 계열 차단 반복 → 받을 것을 정하고 나머지는 기본 거부(조이는 결정)", do_commit=True, card=False)
+        rrc, rline = rec.decide(repo, cfg, note_, task=tid, area="요구", by="마스터" if narrow else "매니저",
+                                why="검토 회차 상한 → 보장을 실제 호출자가 닿는 범위로 좁힌다(마스터 승인)" if narrow
+                                else "같은 계열 차단 반복 → 받을 것을 정하고 나머지는 기본 거부(조이는 결정)", do_commit=True, card=False)
     except Exception as e:   # noqa: BLE001 — 기록 실패가 결정을 막지 않는다
         rrc, rline = 1, str(e)[:120]
     print(f"[자동] {tid}: 의사결정기록 {rline}" if rrc == 0 else f"[참고] {tid}: 의사결정기록에 행을 쓰지 못했다({rline}) → rec.py decide '<결정>' --task {tid}")
-    print(f"[참고] {tid}: 보장 문구가 금지 목록 꼴이면 허용 목록 꼴로 바꾼다 — task_status.py {tid} --rm guarantees '<옛 문구>' --add guarantees '<새 문구>'")
+    if not narrow:
+        print(f"[참고] {tid}: 보장 문구가 금지 목록 꼴이면 허용 목록 꼴로 바꾼다 — task_status.py {tid} --rm guarantees '<옛 문구>' --add guarantees '<새 문구>'")
+    with kitlib.locked(repo, "advance"):
+        st = read_state(repo)
+        if tid in (st.get("caps") or {}):      # 회차 상한 기록: 결정이 났으니 내린다(다음 검토가 또 막으면 다시 걸린다)
+            st["caps"] = {k: v for k, v in st["caps"].items() if k != tid}
+            store.kv_set(repo, "advance", st, indent=1)
     return 0
+
+
+FOLLOW_RX = r"\d[a-z]$"      # 후속 작업: ID가 숫자 + 소문자 한 글자로 끝난다(R-API-001b)
+CAP_HOLD = "회차 상한"
+
+
+def round_cap(cfg, t, tid):
+    """이 작업의 검토 회차 상한(0 = 없음). 작업의 max_rounds → kit.yaml flow.max_rounds(숫자 하나, 또는 {default, followup, followup_rx}).
+    기본은 5회, 후속 작업(ID 끝이 숫자 + 소문자: R-1b)은 3회 — 작은 후속 작업이 5 ~ 6회차까지 가면 원래 작업보다 비싸다(현장)."""
+    v = (t or {}).get("max_rounds")
+    if v in (None, ""):
+        mr = kitlib.cfg_get(cfg, "flow.max_rounds", None)
+        rx = (mr.get("followup_rx") if isinstance(mr, dict) else "") or FOLLOW_RX
+        try:
+            small = bool(re.search(str(rx), str(tid)))
+        except re.error:
+            small = bool(re.search(FOLLOW_RX, str(tid)))
+        if isinstance(mr, dict):
+            v = mr.get("followup") if small and mr.get("followup") not in (None, "") else mr.get("default")
+        else:
+            v = mr
+        if v in (None, ""):
+            v = 3 if small else 5
+    try:
+        return max(0, int(v))
+    except (TypeError, ValueError):
+        return 0
+
+
+def cap_question(repo, cfg, tid, info, answer="", rel=""):
+    """회차 상한에 걸린 작업을 마스터에 묻는다(선택지 둘: 한계를 적고 병합 | 보장 축소) → 출력에 붙일 말."""
+    mr = kitlib.cfg_get(cfg, "orca.master_run", "")
+    if not mr:
+        return "마스터 Run이 없다(kit.yaml orca.master_run) → 사용자에게 직접 묻는다: 한계를 적고 병합할지, 보장을 좁힐지"
+    try:
+        card = report.read_card(repo, tid) or {}
+    except Exception:  # noqa: BLE001
+        card = {}
+    fs = [f"{f.get('id')}: {str(f.get('one') or '')[:140]}" for f in (card.get("open") or []) if isinstance(f, dict)][:6]
+    title = str((kitlib.all_tasks(repo, cfg)[1].get(tid) or {}).get("title") or "")[:80]
+    en = kitlib.agent_lang(cfg) == "en"
+    if en:
+        body = (f"{tid} {title}: review blocked {info.get('n')} times (cap {info.get('cap')}). No more retries; the task is on hold.\n"
+                + (("Open findings:\n" + "\n".join("- " + x for x in fs) + "\n") if fs else "")
+                + (f"Investigation: {answer}" + (f" (evidence {rel})" if rel else "") + "\n" if answer else "Investigation: no answer yet.\n")
+                + "Choose one:\n"
+                f"A) Merge with listed limits: the open findings stay as known limits (tracker shows partial). Manager runs: advance.py --accept {tid} --limits '<limits>'\n"
+                f"B) Narrow the guarantee to what real callers reach, then one more round. Manager runs: task_status.py {tid} --rm/--add guarantees ... then "
+                f"advance.py --decide {tid} --narrow --note '<decision>'")
+        subj = f"round cap: {tid} review {info.get('n')}/{info.get('cap')} — merge with limits or narrow the guarantee?"
+    else:
+        body = (f"{tid} {title}: 검토가 {info.get('n')}회 차단했다(상한 {info.get('cap')}). 보완을 더 내지 않고 hold로 묶었다.\n"
+                + (("남은 지적:\n" + "\n".join("- " + x for x in fs) + "\n") if fs else "")
+                + (f"조사 답: {answer}" + (f" (근거 {rel})" if rel else "") + "\n" if answer else "조사 답: 아직 없다.\n")
+                + "하나를 고른다:\n"
+                f"가) 한계를 적고 병합: 남은 지적을 알려진 한계로 남긴다(추적표는 ◐). 매니저가 돌린다: advance.py --accept {tid} --limits '<한계>'\n"
+                f"나) 보장 축소: 보장 문구를 실제 호출자가 닿는 범위로 좁히고 한 회차 더. 매니저가 돌린다: task_status.py {tid} --rm/--add guarantees … 뒤 "
+                f"advance.py --decide {tid} --narrow --note '<결정>'")
+        subj = f"회차 상한: {tid} 검토 {info.get('n')}/{info.get('cap')} — 한계를 적고 병합 | 보장 축소"
+    d = orca(["orchestration", "send", "--to", f"run:{mr}", "--type", "question", "--subject", subj[:120], "--body", body[:1800]])
+    if d.get("ok"):
+        kitlib.log_event(repo, "advance:상한", tid, stage="question", n=info.get("n"), cap=info.get("cap"))
+        return "마스터에 질문을 올렸다(한계를 적고 병합 | 보장 축소). 답이 오면 그대로 한다: --accept 또는 --decide --narrow"
+    return f"마스터 질문 전송 실패({(d.get('error') or {}).get('message', '?')[:80]}) → 직접 올린다: 한계를 적고 병합할지, 보장을 좁힐지"
+
+
+def accept(repo, cfg, a):
+    """회차 상한에 걸린 작업을 '한계를 적고 병합'으로 닫는다(마스터가 그렇게 답했을 때만): 보류 해제 → 한계를 카드·의사결정기록에 → 병합 관문.
+    카드에 한계가 남으므로 관문이 추적표의 그 요구를 ◐(한계 한 줄)로 적는다."""
+    tid, lim = a.accept, " ".join(str(a.limits or "").split())
+    if not lim:
+        print("--limits '<남기는 한계 한 줄>'이 필요하다(무엇이 아직 막히지 않았는가. 추적표·의사결정기록에 남는다)", file=sys.stderr)
+        return 2
+    _, tasks = kitlib.all_tasks(repo, cfg)
+    t = tasks.get(tid)
+    if not t or str(t.get("status", "")).lower() == "merged":
+        print(f"{tid}: 없는 작업이거나 이미 merged다", file=sys.stderr)
+        return 2
+    if not kitlib.is_gate_target(t, cfg):
+        print(f"{tid}: 병합 관문 대상이 아니다(branch {t.get('branch') or '?'} → base {t.get('base') or '?'})", file=sys.stderr)
+        return 2
+    held = str(t.get("hold") or "").strip()
+    if held and not held.startswith(CAP_HOLD) and not a.force:
+        print(f"{tid}: 다른 사유로 보류 중이다(hold: {held[:80]}) — 그 보류를 먼저 푼다. 그래도 닫으려면 --force", file=sys.stderr)
+        return 2
+    import jobs as jobs_mod
+    bg = jobs_mod.enabled(cfg) and jobs_mod.jobs_dir(repo) is not None
+    if a.dry_run:
+        print(f"[자동] {tid}: 한계를 적고 병합 → " + ("보류 해제 · " if held else "") + f"한계 기록 · 병합 관문{'(배경)' if bg else ''}(dry-run)")
+        return 0
+    with kitlib.locked(repo, "advance"):
+        with kitlib.locked(repo):
+            store.update_task(repo, cfg, tid, {"hold": None})
+            if str(t.get("status", "")).lower() not in ("review", "running"):
+                store.set_status(repo, cfg, tid, "review")
+        try:
+            c = report.read_card(repo, tid) or {"id": tid}
+            c["remaining"] = ([str(x) for x in (c.get("remaining") or [])] + [lim[:200]])[-8:]
+            report.write_card(repo, tid, c)
+            report.card_decision(repo, tid, f"한계를 적고 병합: {lim}", who="master")
+            report.card_sync(repo, tid, kitlib.all_tasks(repo, cfg)[1].get(tid) or {})
+        except Exception:  # noqa: BLE001 — 카드를 못 써도 결정은 기록·병합한다
+            pass
+        kitlib.log_event(repo, "advance:상한", tid, stage="accept", text=lim, by="master")
+        try:
+            import rec
+            rrc, rline = rec.decide(repo, cfg, f"{tid}: 검토 회차 상한 → 남은 지적을 한계로 적고 병합한다. 한계: {lim}", task=tid, area="요구", by="마스터",
+                                    why="같은 작업의 보완이 상한까지 이어졌다 — 회차를 더 쓰는 것보다 한계를 드러내고 닫는 쪽을 골랐다", do_commit=True, card=False)
+        except Exception as e:   # noqa: BLE001
+            rrc, rline = 1, str(e)[:120]
+        print(f"[자동] {tid}: 의사결정기록 {rline}" if rrc == 0 else f"[참고] {tid}: 의사결정기록에 행을 쓰지 못했다({rline}) → rec.py decide '<결정>' --task {tid}")
+        st = read_state(repo)
+        if tid in (st.get("caps") or {}):
+            st["caps"] = {k: v for k, v in st["caps"].items() if k != tid}
+            store.kv_set(repo, "advance", st, indent=1)
+        lead = "한계를 적고 병합(마스터 결정)"
+        if bg:
+            jobs_mod.enqueue(repo, "gate", tid, lead=lead, ev={})
+            jobs_mod.ensure_runner(repo)
+            print(f"[자동] {tid}: {lead} → 보류 해제 · 한계 기록 · 병합 관문을 배경에 맡겼다(끝나면 다음 바퀴가 결과를 받는다)")
+            return 0
+        rc, o = run_tool([sys.executable, str(T / "gate.py"), tid], False)
+    last = o.splitlines()[-1] if o else "?"
+    if rc == 0:
+        print(f"[자동] {tid}: {lead} → 병합 관문 통과 · status merged: {last.split(': ', 1)[-1]}")
+        return 0
+    first = next((ln for ln in o.splitlines() if ln.startswith("관문 ")), last)
+    print(f"[판단] {tid}: {lead} → 병합 관문에서 멈춤(rc {rc}) → 원인을 보고 tools/gate.py {tid}: {first}")
+    return 1
 
 
 def tick_sweep(repo, cfg, dry):
@@ -415,24 +567,31 @@ def tick_commit(repo, heads, dry):
         return []
     if dry:
         return ["[자동] 상태 커밋(dry-run)"]
-    g("add", "--", *paths)
-    g("reset", "-q", "--", *TICK_SKIP)
-    if g("diff", "--cached", "--quiet", "--", *paths).returncode == 0:
-        return []
-    head = "; ".join(heads[:3]) or "상태 갱신"
-    trailer = os.environ.get("KIT_TRAILER", "").strip()
-    p = g("commit", "-q", "-m", f"[L0] advance: {head}"[:200] + (f"\n\n{trailer}" if trailer else ""), "--", *paths, *[f":(exclude){x}" for x in TICK_SKIP])
+    with kitlib.main_git(repo):      # 배경 병합 관문의 커밋과 겹치지 않게
+        g("add", "--", *paths)
+        g("reset", "-q", "--", *TICK_SKIP)
+        if g("diff", "--cached", "--quiet", "--", *paths).returncode == 0:
+            return []
+        head = "; ".join(heads[:3]) or "상태 갱신"
+        trailer = os.environ.get("KIT_TRAILER", "").strip()
+        p = g("commit", "-q", "-m", f"[L0] advance: {head}"[:200] + (f"\n\n{trailer}" if trailer else ""), "--", *paths, *[f":(exclude){x}" for x in TICK_SKIP])
     if p.returncode != 0:
         return [f"[판단] 상태 커밋 실패 → 직접 본다: {' '.join((p.stderr or p.stdout).split())[:200]}"]
     return ["[자동] 상태 커밋 " + g("rev-parse", "--short", "HEAD").stdout.strip()]
 
 
-def tick_stall(repo, cfg):
-    """정지 점검 줄('정상'이면 빈 목록)."""
+def tick_stall(repo, cfg, dry=False):
+    """(자동 처리 줄, 정지 점검 줄('정상'이면 빈 목록))."""
     import status
     ns = argparse.Namespace(no_orca=False, no_read=False, limit=10, stale_min=60, warnings=False)
     s_ = status.collect(repo, cfg, ns)
-    return [ln for ln in status.stall_lines(s_, 60) if ln != "정상"]
+    auto = []
+    try:   # 일시 용량 오류로 멈춘 워커는 같은 세션에서 한 번 재개시킨다(넘기지 않는다)
+        import quota_switch
+        auto = quota_switch.transient(repo, cfg, s_, dry)
+    except Exception as e:  # noqa: BLE001
+        auto = [f"[참고] 일시 오류 재개를 돌리지 못했다({str(e)[:100]}) → python3 orchestration/tools/quota_switch.py"]
+    return auto, [ln for ln in status.stall_lines(s_, 60) if ln != "정상"]
 
 
 def main(argv=None):
@@ -442,6 +601,10 @@ def main(argv=None):
     ap.add_argument("--message", help="이 메일 하나만")
     ap.add_argument("--decide", metavar="ID", help="매니저가 내린 범위 결정(조이는 쪽)을 반영: 보류 해제 → 결정문을 앞에 붙인 보완 투입 → 마스터에 status (--note 필요)")
     ap.add_argument("--note", help="--decide: 결정 한 줄(무엇을 받고 무엇을 거부하는가)")
+    ap.add_argument("--accept", metavar="ID", help="회차 상한에 걸린 작업을 '한계를 적고 병합'으로 닫는다(마스터가 그렇게 답했을 때): 보류 해제 → 한계를 카드·의사결정기록에 → 병합 관문 (--limits 필요)")
+    ap.add_argument("--limits", help="--accept: 남기는 한계 한 줄(무엇이 아직 막히지 않았는가)")
+    ap.add_argument("--narrow", action="store_true", help="--decide: 마스터가 승인한 보장 축소(보장 문구를 task_status.py로 먼저 바꾼 뒤). 회차 상한 뒤 한 회차를 더 낸다")
+    ap.add_argument("--force", action="store_true", help="--accept: 다른 사유의 보류도 풀고 닫는다")
     ap.add_argument("--investigate", nargs=2, metavar=("ID", "QUESTION"),
                     help="조사 워커에게 질문 하나를 맡긴다(매니저는 코드를 직접 읽지 않는다). 답 한 줄이 다음 --tick 출력과 카드에 온다")
     ap.add_argument("--files", default="", help="--investigate: 볼 파일(쉼표로)")
@@ -449,12 +612,15 @@ def main(argv=None):
     ap.add_argument("--since", type=float, default=0, help="이 시각(epoch 초) 전에 온 메일은 건너뛴다(처리했다고 적지 않는다)")
     ap.add_argument("--repo"), ap.add_argument("--config")
     a = ap.parse_args(argv)
+    a.t0 = time.time()
     kitlib.set_dry(a.dry_run)
     repo = kitlib.repo_root(a.repo)
     os.chdir(repo)
     cfg = kitlib.load_config(repo, a.config)
     if a.decide:
         return decide(repo, cfg, a)
+    if a.accept:
+        return accept(repo, cfg, a)
     if a.investigate:
         import ask
         rc_, lines_ = ask.launch(repo, cfg, a.investigate[0], a.investigate[1], [x for x in a.files.split(",") if x.strip()], a.minutes, dry=a.dry_run)
@@ -489,7 +655,9 @@ def main(argv=None):
     for ln in extra:
         print(ln)
     try:
-        stall = tick_stall(repo, cfg)
+        auto, stall = tick_stall(repo, cfg, a.dry_run)
+        for ln in auto:
+            print(ln)
     except Exception as e:  # noqa: BLE001 — 점검이 깨져도 전이 결과는 이미 나왔다
         stall = [f"정지 점검을 돌리지 못했다({str(e)[:120]}) → python3 orchestration/tools/status.py --stall"]
     print("정지 점검: " + ("정상" if not stall else f"{len(stall)}줄"))
@@ -602,6 +770,14 @@ def _run_advance(repo, cfg, wr, flow, max_age, lim, a, heads=None):
 
     pending_gates = []
     waiting = [w for w in (st.get("waiting") or []) if isinstance(w, dict) and w.get("tid") and w.get("args")]
+    # 관문·사전 시험은 배경 줄(jobs.py)에 맡긴다: 이 실행은 기다리지 않고, 결과는 다음 실행이 받아 잇는다(flow.gate_background, 기본 켬)
+    try:
+        import jobs as jobs_mod
+        bg = jobs_mod.enabled(cfg) and jobs_mod.jobs_dir(repo) is not None
+    except Exception:  # noqa: BLE001 — 줄을 못 쓰면 예전처럼 이 실행 안에서 돌린다
+        jobs_mod, bg = None, False
+    deferred, job_keys = set(), set()
+    caps = dict(st.get("caps") or {})
 
     def wait_for_seat(tid, kind, args, after, o, **ev):
         """투입이 '쓸 구독이 모두 동시 상한·한도'로 미뤄졌으면 대기 목록에 두고 True — 다음 실행이 다시 낸다.
@@ -643,14 +819,44 @@ def _run_advance(repo, cfg, wr, flow, max_age, lim, a, heads=None):
         if still:
             out.append(f"[참고] 자리 대기 {len(still)}건({', '.join(still[:6])}{' …' if len(still) > 6 else ''}): 구독이 모두 동시 상한·한도 — 다음 실행에 다시 낸다")
 
-    def run_gate(tid, lead, **ev):
-        rc, o = run_tool([sys.executable, str(T / "gate.py"), tid], a.dry_run)
+    def gate_result(tid, lead, rc, o, **ev):
         last = o.splitlines()[-1] if o else "?"
         first = next((ln for ln in o.splitlines() if ln.startswith("관문 ")), last)
         if rc == 0:
             note("자동", tid, f"{lead} → 병합 관문 통과 · status merged: {last.split(': ', 1)[-1]}" if not a.dry_run else f"{lead} → 병합 관문(gate.py)", **ev)
         else:
             note("판단", tid, f"{lead} → 병합 관문에서 멈춤(통합 브랜치는 그대로, rc {rc}) → 원인을 보고 보완·재실행(tools/gate.py {tid}): {first}", **ev)
+
+    def run_gate(tid, lead, **ev):
+        if bg and not a.dry_run:
+            _, new = jobs_mod.enqueue(repo, "gate", tid, lead=lead, ev=ev)
+            if new:
+                note("자동", tid, f"{lead} → 병합 관문을 배경에 맡겼다(끝나면 다음 바퀴가 결과를 받는다. 손으로 다시 돌리지 않는다)", **ev)
+            return
+        kitlib.run_phase(repo, f"관문 {tid}")
+        try:
+            rc, o = run_tool([sys.executable, str(T / "gate.py"), tid], a.dry_run)
+        finally:
+            kitlib.run_phase(repo, "")
+        gate_result(tid, lead, rc, o, **ev)
+
+    def pretest_run(tid, mid, did):
+        """사전 시험의 (rc, 출력) | None(배경에서 도는 중·방금 맡겼다: 이 메일은 처리한 것으로 적지 않고 다음 실행이 다시 본다)."""
+        if not bg:
+            kitlib.run_phase(repo, f"사전 시험 {tid}")
+            try:
+                return run_tool([sys.executable, str(T / "gate.py"), "--check", tid], False)
+            finally:
+                kitlib.run_phase(repo, "")
+        key = jobs_mod.key_of("check", tid, did)
+        job_keys.add(key)
+        j = jobs_mod.take(repo, key)
+        if j:
+            return int(j.get("rc") or 0), j.get("out") or ""
+        _, new = jobs_mod.enqueue(repo, "check", tid, did=did, mid=mid)
+        if new:
+            note("자동", tid, "구현 통과 → 사전 시험을 배경에 맡겼다(끝나면 다음 바퀴가 결과를 받아 검토를 낸다)", message=mid, did=did)
+        return None
 
     def gate(tid, lead, **ev):
         """flow.auto_gate면 병합 관문(gate.py) 대상에 넣는다(여러 개면 루프 끝에 비겹침 순으로 실행).
@@ -664,6 +870,60 @@ def _run_advance(repo, cfg, wr, flow, max_age, lim, a, heads=None):
             return False
         pending_gates.append((tid, lead, ev))
         return True
+
+    def round_capped(tid, p, mid, did, n_rv, cap_n):
+        """검토 회차 상한: 보완을 더 내지 않는다. hold로 묶고 조사 워커에게 묻고(같은 계열인가·실제 호출자에서 닿는가), 답이 오면 마스터에 선택지를 올린다."""
+        reason = f"{CAP_HOLD}: 검토 {n_rv}회(상한 {cap_n})"
+        if a.dry_run:
+            note("판단", tid, f"{reason} → 보완을 내지 않고 hold · 조사 워커 · 마스터 질문(한계를 적고 병합 | 보장 축소)(dry-run)", message=mid, did=did)
+            return
+        with kitlib.locked(repo):
+            store.update_task(repo, cfg, tid, {"hold": reason})
+        info = {"n": n_rv, "cap": cap_n, "ts": now, "q": 0, "asked": 0}
+        cats = ", ".join(p["categories"]) or "?"
+        try:
+            fs = [f"{f.get('id')} {str(f.get('one') or '')[:70]}" for f in ((report.read_card(repo, tid) or {}).get("open") or []) if isinstance(f, dict)][:4]
+        except Exception:  # noqa: BLE001
+            fs = []
+        if kitlib.agent_lang(cfg) == "en":
+            q = (f"Review blocked {n_rv} times (families: {cats})." + (" Open findings: " + "; ".join(fs) + "." if fs else "")
+                 + " (1) Are these the same family as earlier rounds or new cases? (2) Can real callers reach the flagged inputs/paths? "
+                 "Start the answer with 'same family|new cases' and 'reachable|not reachable', then the call path.")
+        else:
+            q = (f"검토가 {n_rv}회 차단했다(계열 {cats})." + (" 남은 지적: " + "; ".join(fs) + "." if fs else "")
+                 + " (1) 이 지적은 앞 회차와 같은 계열의 또 다른 경우인가, 새 결함인가 (2) 지적된 입력·경로가 실제 호출자에서 닿는가. "
+                 "답 첫머리에 '같은 계열|새 경우' · '닿음|안 닿음'을 적고 호출 경로를 근거로 든다.")
+        tail = ""
+        try:
+            import ask
+            rc_, lines_ = ask.launch(repo, cfg, tid, q[:ask.MAX_Q])
+            if rc_ == 0:
+                mine = [x for x in ask.runs_of(ask.state(repo)) if x.get("tid") == tid]
+                info["q"] = max([int(x.get("n") or 0) for x in mine] or [0])
+                tail = f"조사 워커(q{info['q']})에게 물었다: 같은 계열인가 · 실제 호출자에서 닿는가. 답이 오면 마스터에 선택지를 올린다(자동)"
+            else:
+                tail = f"조사 워커를 내지 못했다({' '.join(lines_)[:120]}) · "
+        except Exception as e:  # noqa: BLE001
+            tail = f"조사 워커를 내지 못했다({str(e)[:100]}) · "
+        if not info["q"]:
+            tail += cap_question(repo, cfg, tid, info)
+            info["asked"] = now
+        caps[tid] = info
+        note("판단", tid, f"{reason} → 보완을 더 내지 않고 hold로 묶었다. {tail}", message=mid, did=did, cap=cap_n)
+
+    def cap_followup():
+        """회차 상한 기록 정리: 끝났거나 보류가 풀린 것은 내린다. 조사 답이 끝내 오지 않으면(상한의 세 배·30분) 답 없이 마스터에 올린다."""
+        cur = kitlib.all_tasks(repo, cfg)[1]
+        for tid_, info in list(caps.items()):
+            ct = cur.get(tid_) or {}
+            if not ct or str(ct.get("status", "")).lower() == "merged" or not str(ct.get("hold") or "").startswith(CAP_HOLD):
+                caps.pop(tid_, None)
+                continue
+            am = kitlib.cfg_get(cfg, "flow.ask.minutes", 10)
+            late = max(30.0, float(10 if am in (None, "") else am) * 3) * 60
+            if not info.get("asked") and now - float(info.get("ts") or now) > late and not a.dry_run:
+                info["asked"] = now
+                note("판단", tid_, f"{CAP_HOLD}: 조사 답이 오지 않았다 → " + cap_question(repo, cfg, tid_, info))
 
     def held_reason(tid):
         """지금 tasks.yaml에 적힌 보류 사유(없으면 빈 문자열). 이 실행을 시작한 뒤에 걸린 보류도 본다."""
@@ -683,7 +943,11 @@ def _run_advance(repo, cfg, wr, flow, max_age, lim, a, heads=None):
         if a.dry_run:
             note("자동", tid, "구현 통과 → 검토 전에 사전 시험(gate.py --check)", message=mid, did=did)
             return False
-        rc, o = run_tool([sys.executable, str(T / "gate.py"), "--check", tid], False)
+        got = pretest_run(tid, mid, did)
+        if got is None:
+            deferred.add(mid)
+            return True
+        rc, o = got
         if rc == 0:
             return False
         first = next((ln for ln in o.splitlines() if ln.startswith("사전 시험 ")), o.splitlines()[-1] if o else "?")
@@ -745,12 +1009,30 @@ def _run_advance(repo, cfg, wr, flow, max_age, lim, a, heads=None):
                  f"{launch_why(repo, tid, o2)}", message=mid, did=did)
         return True
 
+    if jobs_mod is not None:      # 배경에서 끝난 병합 관문의 결과(통과 → merged 알림, 멈춤 → [판단])
+        try:
+            for j in jobs_mod.take_done(repo, "gate", pop=not a.dry_run):
+                meta = j.get("meta") or {}
+                if a.dry_run:
+                    out.append(f"[자동] {j['tid']}: 배경 병합 관문 결과가 와 있다(rc {j.get('rc')}, dry-run: 받지 않음)")
+                else:
+                    gate_result(j["tid"], str(meta.get("lead") or "배경 병합 관문"), int(j.get("rc") or 0), j.get("out") or "", **(meta.get("ev") or {}))
+        except Exception as e:  # noqa: BLE001
+            out.append(f"[참고] 배경 작업 줄을 읽지 못했다({str(e)[:120]}) → python3 orchestration/tools/jobs.py")
     if waiting and not a.message:
         flush_waiting()
+    if caps:
+        cap_followup()
+    cap_s = flow("tick.max_minutes", 5)
+    cap_s = float(5 if cap_s in (None, "") else cap_s) * 60
+    cut = 0
     # 보낸 순서대로: --full 목록에는 createdAt이 없어(created_at·sequence) 전에는 메일 ID 순(무작위)으로 처리됐다
     for m in sorted(msgs, key=lambda x: (kitlib.msg_epoch(x), x.get("sequence") or 0, str(x.get("id")))):
         mid = m.get("id")
         if mid in done and not a.message:
+            continue
+        if cut or (cap_s and not a.message and time.time() - getattr(a, "t0", now) > cap_s):
+            cut += 1      # 한 실행이 너무 길어졌다: 남은 보고는 처리했다고 적지 않고 다음 실행에 넘긴다(투입·커밋·정지 점검이 뒤에 밀리지 않게)
             continue
         pl = kitlib.msg_payload(m)
         did = pl.get("dispatchId")
@@ -776,8 +1058,14 @@ def _run_advance(repo, cfg, wr, flow, max_age, lim, a, heads=None):
             got = ask_mod.answer(repo, did, m.get("body"), failed=str(pl.get("outcome") or "").lower() == "failed")
             if got:
                 rec_, ans_, rel_ = got
-                out.append(f"[판단] {rec_['tid']}: 조사 답(q{rec_['n']}): {ans_}" + (f" · 근거 {rel_}" if rel_ else "")
-                           + " → 이 답으로 정한다(--decide · 보완 · 마스터 질문). 코드를 직접 확인하지 않는다")
+                ci = caps.get(rec_["tid"]) or {}
+                if ci and int(ci.get("q") or 0) == int(rec_["n"]) and not ci.get("asked"):
+                    ci["asked"] = now
+                    out.append(f"[판단] {rec_['tid']}: {CAP_HOLD} 조사 답(q{rec_['n']}): {ans_}" + (f" · 근거 {rel_}" if rel_ else "")
+                               + " → " + cap_question(repo, cfg, rec_["tid"], ci, ans_, rel_))
+                else:
+                    out.append(f"[판단] {rec_['tid']}: 조사 답(q{rec_['n']}): {ans_}" + (f" · 근거 {rel_}" if rel_ else "")
+                               + " → 이 답으로 정한다(--decide · 보완 · 마스터 질문). 코드를 직접 확인하지 않는다")
                 carded.add(rec_["tid"])
             mark()
             continue
@@ -824,7 +1112,11 @@ def _run_advance(repo, cfg, wr, flow, max_age, lim, a, heads=None):
                 pend = [{"ts": time.strftime("%Y-%m-%d %H:%M:%S"), "kit_id": tid, "score": 0.3, "note": "", "category": ",".join(cats), "did": did}] \
                     if a.dry_run else []
                 flag = next((f for f in status.scope_flags(repo, cfg, kitlib.all_tasks(repo, cfg)[1], extra=pend) if f[0] == tid), None)
-                if flag and flag[1] == "범위 결정 필요":
+                n_rv = sum(1 for x in rows if x["kit_id"] == tid and x["mode"] == "review" and x["did"] not in dead)
+                cap_n = round_cap(cfg, t, tid)
+                if cap_n and n_rv >= cap_n:
+                    round_capped(tid, p, mid, did, n_rv, cap_n)
+                elif flag and flag[1] == "범위 결정 필요":
                     reason = f"범위 결정 필요: 계열 {flag[3]} {flag[2]}회 연속(advance)"
                     if not a.dry_run:
                         with kitlib.locked(repo):
@@ -924,7 +1216,10 @@ def _run_advance(repo, cfg, wr, flow, max_age, lim, a, heads=None):
             if p["result"] == "실패" or str(p["outcome"] or "").lower() == "failed":
                 run_tool([sys.executable, str(T / "models.py"), "feedback", tid, "fail", "--dispatch", did, "--note", f"advance: {r['title']} 실패/거절"], a.dry_run)
             note("판단", tid, f"구현 결과 {p['result'] or '형식 없음'}(outcome {p['outcome'] or '?'}) → 원인을 보고 보완·재투입·질문", message=mid, did=did)
-        mark()
+        if mid not in deferred:
+            mark()
+    if cut:
+        out.append(f"[참고] 이번 실행이 {cap_s / 60:g}분을 넘겨 남은 보고 {cut}건은 다음 실행이 처리한다(flow.tick.max_minutes)")
     if pending_gates:
         if len(pending_gates) > 1:
             import gate as gate_mod
@@ -944,10 +1239,23 @@ def _run_advance(repo, cfg, wr, flow, max_age, lim, a, heads=None):
                 report.card_sync(repo, tid_, cur_.get(tid_) or {}, {"impl": n_(("new", "handoff")), "retry": n_(("retry",)), "review": n_(("review",))})
         except Exception:  # noqa: BLE001
             pass
+    if jobs_mod is not None:
+        try:
+            if not a.dry_run:
+                if bg and not a.message and not cut and not a.since:
+                    jobs_mod.prune(repo, job_keys)
+                jobs_mod.ensure_runner(repo)
+            jb = jobs_mod.brief(jobs_mod.snapshot(repo))
+            if jb:
+                out.append(f"[참고] 배경 작업: {jb} — 끝나면 메일이 온다. 그때 --tick이 결과를 받는다(기다리며 손으로 돌리지 않는다)")
+        except Exception as e:  # noqa: BLE001
+            out.append(f"[참고] 배경 작업 줄을 다루지 못했다({str(e)[:120]}) → python3 orchestration/tools/jobs.py")
     if not a.dry_run:
+        done -= deferred
         st["processed"] = sorted(done)[-1000:]
         st["last_run"] = now
         st["waiting"] = waiting
+        st["caps"] = caps
         store.kv_set(repo, "advance", st, indent=1)
     if heads is not None:
         heads += [ln.split("] ", 1)[1][:70] for ln in out if ln.startswith("[자동]")]

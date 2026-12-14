@@ -701,6 +701,9 @@ def tick(repo, cfg, dry=False, log=print, replay=False):
             seen.add(mid)
             continue
         subj = str(m.get("subject") or "")
+        if mtype == "status" and subj.startswith(("배경 작업 끝", "background job done")):
+            seen.add(mid)   # jobs.py가 매니저를 깨우려고 보낸 메일: 결과는 위의 advance가 이미 받는다(안건이 아니다)
+            continue
         if 0 < _msg_epoch(m) < since:
             if st.get("since_all"):   # 첫 실행 시작점 전의 메일: 종류·처리 표시와 상관없이 지난 일(seen에 넣지 않는다 — --replay로 되살린다)
                 continue
@@ -833,13 +836,14 @@ def tick(repo, cfg, dry=False, log=print, replay=False):
     # 6) 상태 커밋(판단 세션이 도는 동안은 그 세션이 같이 커밋한다. drive 런타임 상태 파일은 절대 담지 않는다)
     if not dry and not st["active"] and dc("commit", True):
         _untrack_runtime(repo, log)
-        run(["git", "add", "--", "orchestration"], repo)
-        run(["git", "reset", "-q", "--", *RUNTIME_STATE], repo)
-        if run(["git", "diff", "--cached", "--quiet", "--", "orchestration"], repo)[0] != 0:
-            head = "; ".join(ln.split("] ", 1)[1][:70] for ln in autos[:3]) or "상태 갱신"
-            trailer = os.environ.get("KIT_TRAILER", "").strip()
-            run(["git", "commit", "-q", "-m", f"[L0] drive: {head}" + (f"\n\n{trailer}" if trailer else ""),
-                 "--", "orchestration", *[f":(exclude){x}" for x in RUNTIME_STATE]], repo)
+        with kitlib.main_git(repo):      # 배경 병합 관문의 커밋과 겹치지 않게
+            run(["git", "add", "--", "orchestration"], repo)
+            run(["git", "reset", "-q", "--", *RUNTIME_STATE], repo)
+            if run(["git", "diff", "--cached", "--quiet", "--", "orchestration"], repo)[0] != 0:
+                head = "; ".join(ln.split("] ", 1)[1][:70] for ln in autos[:3]) or "상태 갱신"
+                trailer = os.environ.get("KIT_TRAILER", "").strip()
+                run(["git", "commit", "-q", "-m", f"[L0] drive: {head}" + (f"\n\n{trailer}" if trailer else ""),
+                     "--", "orchestration", *[f":(exclude){x}" for x in RUNTIME_STATE]], repo)
     # 7) 끝났나
     _, tasks = kitlib.all_tasks(repo, cfg)
     live = [t for t in tasks.values() if not kitlib.is_gate(t, cfg) and str(t.get("layer")) != "L1"]

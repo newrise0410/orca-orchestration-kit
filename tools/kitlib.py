@@ -123,6 +123,12 @@ class locked:
         return False
 
 
+def main_git(repo):
+    """메인 체크아웃의 인덱스를 건드리는 짧은 구간(add·commit·빨리 감기)의 잠금. 배경에서 도는 병합 관문(추적표 커밋·통합 브랜치 반영)과
+    매니저의 한 바퀴(상태 커밋)가 같은 순간에 git을 부르면 한쪽이 index.lock에 걸려 실패한다 — 차례로 하게 한다. 다른 잠금을 쥔 채로 길게 쥐지 않는다."""
+    return locked(repo, "gitmain")
+
+
 TRUST_REASON = "작업 폴더 신뢰 확인 창"   # 이 사유로 건 쿨다운은 신뢰가 등록되면 launch.py가 푼다
 
 
@@ -170,24 +176,36 @@ def upgrade_pending(repo, d=None):
     return info
 
 
-def run_holders(repo, d=None):
-    """지금 도는 키트 도구(공유 잠금을 쥔 것) → [(이름, pid, 시작 시각)]."""
+def run_holders(repo, d=None, phase=False):
+    """지금 도는 키트 도구(공유 잠금을 쥔 것) → [(이름, pid, 시작 시각)]. phase=True면 [(이름, pid, 시작 시각, 지금 하는 일)]."""
     d = d or lock_dir(repo)
     out = []
     for f in sorted(d.glob("run.[0-9]*")) if d and d.is_dir() else []:
         try:
-            name, ts = (f.read_text(encoding="utf-8").strip().split("\t") + ["0"])[:2]
+            parts = f.read_text(encoding="utf-8").strip().split("\t")
+            name, ts, ph = parts[0], (parts[1] if len(parts) > 1 else "0"), (parts[2] if len(parts) > 2 else "")
             pid = int(f.name.split(".", 1)[1])
         except (OSError, ValueError):
             continue
         if _alive(pid):
-            out.append((name, pid, float(ts or 0)))
+            out.append((name, pid, float(ts or 0), ph) if phase else (name, pid, float(ts or 0)))
         else:
             try:
                 f.unlink()
             except OSError:
                 pass
     return out
+
+
+def run_phase(repo, text=""):
+    """이 도구가 지금 하는 긴 일(예: '관문 R-1')을 자기 표식에 적는다 — 정지 점검이 '바퀴가 N분째 돈다(관문 X 중)'로 보인다. 빈 값이면 지운다."""
+    d = lock_dir(repo)
+    f = d / f"run.{os.getpid()}" if d else None
+    try:
+        name, ts = (f.read_text(encoding="utf-8").strip().split("\t") + ["0"])[:2]
+        f.write_text(f"{name}\t{ts}" + (f"\t{' '.join(str(text).split())[:80]}" if text else ""), encoding="utf-8")
+    except (OSError, AttributeError, ValueError):
+        pass     # 표식이 없다(부모 도구 아래에서 돈다·잠금 없이 돈다): 적지 않는다
 
 
 class run_guard:

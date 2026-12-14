@@ -537,7 +537,8 @@ def run_one(repo, cfg, tasks, tid, a):
             if clash:
                 return stop(4, f"{dst}가 체크아웃된 {w}에 관문이 바꾼 파일의 커밋 안 된 변경이 있다: {', '.join(clash[:5])} "
                                f"(관문 커밋 {new[:9]}은 반영하지 않았다)")
-            m2 = git(w, "merge", "-q", "--ff-only", new, check=False)
+            with kitlib.main_git(repo):      # 체크아웃된 통합 브랜치(매니저 체크아웃일 수 있다)에 반영: 한 바퀴의 상태 커밋과 겹치지 않게
+                m2 = git(w, "merge", "-q", "--ff-only", new, check=False)
             if m2.returncode != 0:
                 return stop(4, f"{dst}({w})에 빨리 감기로 반영하지 못했다: {(m2.stderr or m2.stdout).strip()[:200]} (관문 커밋 {new[:9]})")
         else:

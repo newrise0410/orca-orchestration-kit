@@ -150,6 +150,69 @@ def resume(repo, waits, dids, live, dry):
             print(f"[재개 실패] {who}: {err} — 다음에 다시 시도한다", file=sys.stderr)
 
 
+TRANSIENT_REL = "transient"
+
+
+def transient(repo, cfg, s, dry=False, now=None):
+    """일시 용량 오류(공급자가 잠깐 받지 못함: resource-exhausted · overloaded)로 멈춘 워커를 같은 세션에서 **한 번** 재개시킨다 → 출력 줄들.
+    쿨다운은 걸지 않는다(한도가 아니다). 재개 뒤에 다시 멈추면 status가 '용량 오류 반복'으로 올리고 그때 구독을 쉬게 하며 넘긴다.
+    처리한 것은 s['error_stops']에서 뺀다(정지 점검에 '오류 중단'으로 남지 않게 — 현장: 재개된 뒤에도 같은 줄이 계속 나왔다)."""
+    v = kitlib.cfg_get(cfg, "flow.transient.auto_resume", True)
+    if str(True if v in (None, "") else v).lower() in ("false", "0", "no", "off"):
+        return []
+    now = now or time.time()
+    back = kitlib.cfg_get(cfg, "flow.transient.backoff_s", 60)
+    back = float(60 if back in (None, "") else back)
+    stops = [x for x in s.get("error_stops") or [] if x.get("kind") == "transient"]
+    if not stops:
+        return []
+    import store
+    rec = dict(store.kv_get(repo, TRANSIENT_REL, {}) or {})
+    workers = {w["dispatch"]: w for w in (s.get("orca") or {}).get("workers") or []}
+    en = kitlib.agent_lang(cfg) == "en"
+    out, gone, dirty = [], [], False
+    for x in stops:
+        did = x["dispatch"]
+        who = f"{x.get('kit_id') or x.get('title') or '?'} ({did})"
+        w = workers.get(did)
+        at = float(x.get("at") or 0)
+        if w is None:
+            continue
+        if at and w.get("last_commit") and float(w["last_commit"]) > at:   # 이미 스스로(또는 누가 손으로) 이어서 하고 있다
+            rec[did] = {"ts": now, "tid": x.get("kit_id"), "agent": x.get("agent"), "by": "self"}
+            gone.append(did)
+            dirty = True
+            continue
+        if at and now - at < back:
+            out.append(f"[참고] {who}: 일시 용량 오류(\"{x.get('evidence', '')[:80]}\") → {int(back - (now - at))}초 뒤 다음 바퀴가 같은 워커를 재개시킨다")
+            gone.append(did)
+            continue
+        if dry:
+            out.append(f"[자동] {who}: 일시 용량 오류 → 같은 워커에 이어서 하라고 보낸다(dry-run)")
+            continue
+        body = ("The provider returned a temporary capacity error; it is not a usage limit. Continue from where you stopped: check git status and git log, "
+                "do not start over. When done, send worker_done as the original spec says." if en else
+                "공급자 쪽 일시 용량 오류로 멈췄다(사용량 한도가 아니다). 멈춘 곳에서 하던 일을 이어서 하라. 처음부터 다시 하지 말고 git status·git log로 "
+                "어디까지 했는지 확인한 뒤 계속한다. 끝나면 원 명세대로 worker_done을 보낸다.")
+        ok, err = orca("orchestration", "send", "--to", f"dispatch:{did}", "--type", "status",
+                       "--subject", "transient error: continue" if en else "일시 오류: 이어서 진행", "--body", body)
+        if ok:
+            rec[did] = {"ts": now, "tid": x.get("kit_id"), "agent": x.get("agent"), "evidence": str(x.get("evidence") or "")[:120]}
+            dirty = True
+            gone.append(did)
+            kitlib.log_event(repo, "transient", x.get("kit_id") or "", did=did, agent=x.get("agent"), text=str(x.get("evidence") or "")[:160])
+            out.append(f"[자동] {who}: 일시 용량 오류(\"{x.get('evidence', '')[:80]}\") → 같은 워커에 이어서 하라고 보냈다(쿨다운 없음. 다시 멈추면 구독을 쉬게 하고 넘긴다)")
+        else:
+            out.append(f"[참고] {who}: 일시 용량 오류인데 재개 메시지를 보내지 못했다({str(err)[:100]}) — 다음 바퀴에 다시 보낸다")
+            gone.append(did)
+    if dirty and not dry:
+        rec = {k: v for k, v in rec.items() if now - float((v or {}).get("ts") or 0) < 86400}
+        store.kv_set(repo, TRANSIENT_REL, rec, indent=1)
+    if gone:
+        s["error_stops"] = [x for x in s.get("error_stops") or [] if x["dispatch"] not in gone]
+    return out
+
+
 def screen_minutes(text, default=120):
     """한도 문구의 'resets in 2h22m' · 'in 103 hours' 같은 꼴에서 남은 분을 읽는다. 못 읽으면 default. 최대 7일."""
     m = re.search(r"resets? in\s+(?:(\d+)\s*d(?:ays?)?\s*)?(?:(\d+)\s*h(?:ours?|rs?)?\s*)?(?:(\d+)\s*m(?:in(?:utes?)?)?)?", text or "", re.I)
@@ -164,8 +227,9 @@ def decide(repo, cfg, tasks, catalog, pol, q, quota, live):
     qc = routing.quota_cfg(pol)
     tid = q["kit_id"]
     filt = q.get("kind") == "filter"
-    screen = q.get("kind") == "quota_screen"   # 화면 문구로만 잡힌 한도(사용량 조회에 안 나온다): 풀리는 시각을 모르니 '곧 풀림' 대기는 없다
-    win = (f"필터 중단(\"{q.get('evidence', '')[:70]}\")" if filt else f"한도 문구(\"{q.get('evidence', '')[:70]}\")" if screen
+    screen = q.get("kind") in ("quota_screen", "capacity")   # 화면 문구로만 잡힌 한도·되풀이된 용량 오류(사용량 조회에 안 나온다): 풀리는 시각을 모르니 '곧 풀림' 대기는 없다
+    win = (f"필터 중단(\"{q.get('evidence', '')[:70]}\")" if filt else f"용량 오류 반복(\"{q.get('evidence', '')[:70]}\")" if q.get("kind") == "capacity"
+           else f"한도 문구(\"{q.get('evidence', '')[:70]}\")" if screen
            else ", ".join(f"{lab} {u:.0f}%" for lab, u, _ in q["windows"]))
     if not tid or tid not in tasks:
         return "대기", f"키트 작업이 아니다({q.get('title')}) — 손으로 처리", None, False
@@ -231,6 +295,9 @@ def main(argv=None):
         return 1
     stalls = status.quota_stalls(repo, catalog, pol, o.get("workers") or [], quota=quota)
     rcat = routing.resolve_catalog(catalog, routing.discover(repo, catalog))
+    for ln in transient(repo, cfg, s, a.dry_run or a.due):   # 일시 용량 오류: 넘기지 않고 같은 워커를 한 번 재개
+        if not a.due:
+            print(ln)
     for w in s.get("turn_stops") or []:   # 필터 중단: 한도 정지와 같은 꼴로
         key = w.get("key") or (routing.key_of_row({"agent": w.get("agent", ""), "model": w.get("model_id", "")}, rcat["models"]) or "")
         stalls.append({"dispatch": w["dispatch"], "kit_id": w.get("kit_id"), "title": w.get("title"), "mode": w.get("mode") or "new",
@@ -278,8 +345,10 @@ def main(argv=None):
         suffix = (f"{rv.group(1)}-h{n}" if rv else f"h{n}") if review else f"h{n}"
         base = str(t.get("base") or "")
         filt = q.get("kind") == "filter"
-        screen = q.get("kind") == "quota_screen"
-        reason = (f"안전 필터: {q.get('evidence', '')[:120]}" if filt else f"한도 문구: {q.get('evidence', '')[:120]}" if screen
+        capx = q.get("kind") == "capacity"
+        screen = q.get("kind") == "quota_screen" or capx
+        reason = (f"안전 필터: {q.get('evidence', '')[:120]}" if filt else f"용량 오류 반복: {q.get('evidence', '')[:120]}" if capx
+                  else f"한도 문구: {q.get('evidence', '')[:120]}" if screen
                   else ", ".join(f"{lab} {u:.0f}%" for lab, u, _ in q["windows"]))
         steps = [f"worker-stop --dispatch {q['dispatch']}", f"보존: wip/{tid}-quota-<시각> (작업 트리 스냅샷)",
                  f"worker-release --dispatch {q['dispatch']}",
@@ -306,8 +375,9 @@ def main(argv=None):
             continue
         if screen and q.get("agent"):
             # 사용량 조회에 안 나오는 한도라 라우팅이 모른다 → 쿨다운으로 알려 새 투입도 이 구독을 피하게 한다
-            mins = screen_minutes(q.get("evidence", ""))
-            routing.write_cooldown(repo, q["agent"], mins, f"한도 문구: {q.get('evidence', '')[:80]}")
+            cm = kitlib.cfg_get(cfg, "flow.transient.cooldown_min", 20)
+            mins = int(float(20 if cm in (None, "") else cm)) if capx else screen_minutes(q.get("evidence", ""))
+            routing.write_cooldown(repo, q["agent"], mins, f"{'용량 오류 반복' if capx else '한도 문구'}: {q.get('evidence', '')[:80]}")
             print(f"  쿨다운: {q['agent']} {mins}분(화면 문구 기준, 풀렸으면 models.py cooldown {q['agent']} 0)")
         print(f"  보존: {snap['branch']} ({snap['commit']}, 기준 이후 커밋 {snap['commits'] or '?'}개, 커밋하지 않은 파일 {len(snap['dirty_files'])}개)")
         ok, err = orca("orchestration", "worker-release", "--dispatch", q["dispatch"])
