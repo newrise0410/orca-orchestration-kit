@@ -1,3 +1,17 @@
+---
+kit_report: 1
+id: {작업ID}
+kind: impl                 # impl | retry | review | integration
+verdict: pass              # 구현: pass | partial | fail · 검토: pass | block
+commit: <sha>
+findings: []               # 검토: {id: H1, sev: H, family: <원인 계열>, at: "경로:줄", one: "<한 줄>"}
+guarantees:
+  - {id: G1, met: yes, by: <시험 이름>}      # met: yes | partial | no | na
+remaining: []
+evidence: {test_log: <경로>}
+---
+<!-- 위 머리 칸이 이 보고서의 요약이다(도구·매니저는 이것만 읽는다). 아래 본문에서 항목의 자세한 내용은 같은 ID로 시작하는 제목(### H1 …, ### G2 …) 아래에 둔다. -->
+
 # 증적 보고서: {작업ID} {제목}
 
 | 항목 | 내용 |

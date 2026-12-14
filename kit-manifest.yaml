@@ -6,7 +6,7 @@
 #   module: core(항상) / run(실행 격리) / ros2(ROS 2 프로필)  (검토 단계 review는 kit.py가 kit.yaml·docs/README.md에 렌더링)
 #   render: true면 {{...}}를 채운다. keep: 설치 때 남겨 둘 자리표시자(부트스트랩에서 채움)
 #   mode:  실행 권한 등 (기본 644)
-version: 0.27.0
+version: 0.28.0
 
 files:
   # ── 공통 규칙
@@ -20,6 +20,9 @@ files:
   - {src: templates/sessions/integration-spec.md, dst: orchestration/templates/integration-spec.md, kind: managed, module: core, render: true}
   - {src: templates/sessions/review-spec.md, dst: orchestration/templates/review-spec.md, kind: managed, module: core, render: true}
   - {src: templates/sessions/judge-spec.md, dst: orchestration/templates/judge-spec.md, kind: managed, module: core, render: true}
+  - {src: templates/sessions/procedures/manager-start.md, dst: orchestration/sessions/procedures/manager-start.md, kind: managed, module: core, render: true}
+  - {src: templates/sessions/procedures/manager-ops.md, dst: orchestration/sessions/procedures/manager-ops.md, kind: managed, module: core, render: true}
+  - {src: templates/sessions/procedures/stall.md, dst: orchestration/sessions/procedures/stall.md, kind: managed, module: core, render: true}
   - {src: templates/sessions/procedures/merge-gate.md, dst: orchestration/sessions/procedures/merge-gate.md, kind: managed, module: core, render: true}
   - {src: templates/sessions/procedures/review.md, dst: orchestration/sessions/procedures/review.md, kind: managed, module: core, render: true}
   - {src: templates/sessions/procedures/grade.md, dst: orchestration/sessions/procedures/grade.md, kind: managed, module: core, render: true}
@@ -79,6 +82,11 @@ files:
   # ── 대시보드
   - {src: tools/digest.py, dst: orchestration/tools/digest.py, kind: managed, module: core, mode: "755"}
   - {src: tools/handoff.py, dst: orchestration/tools/handoff.py, kind: managed, module: core, mode: "755"}
+  - {src: tools/report.py, dst: orchestration/tools/report.py, kind: managed, module: core, mode: "755"}
+  - {src: tools/mail.py, dst: orchestration/tools/mail.py, kind: managed, module: core, mode: "755"}
+  - {src: tools/look.py, dst: orchestration/tools/look.py, kind: managed, module: core, mode: "755"}
+  - {src: tools/howto.py, dst: orchestration/tools/howto.py, kind: managed, module: core, mode: "755"}
+  - {src: tools/harness.py, dst: orchestration/tools/harness.py, kind: managed, module: core, mode: "755"}
   - {src: tools/kitfeedback.py, dst: orchestration/tools/kitfeedback.py, kind: managed, module: core, mode: "755"}
   - {src: tools/dashboard/build.py, dst: orchestration/tools/dashboard/build.py, kind: managed, module: core, mode: "755"}
   - {src: tools/dashboard/serve.sh, dst: orchestration/tools/dashboard/serve.sh, kind: managed, module: core, mode: "755"}

@@ -385,6 +385,19 @@ def load_config(repo, path=None):
     return yaml.safe_load(p.read_text(encoding="utf-8")) or {}
 
 
+def header_on(cfg):
+    """보고서 머리 칸을 요구하나(kit.yaml report.header: require | off). YAML은 따옴표 없는 off를 false로 읽는다 — 둘 다 끔이다."""
+    v = cfg_get(cfg, "report.header", "require")
+    return not (v is False or str(v).strip().lower() in ("off", "false", "no", "none", "0"))
+
+
+def agent_lang(cfg):
+    """에이전트끼리 주고받는 글(보고 머리 칸·worker_done 본문·도구가 보내는 메일)의 언어: 'en'(기본) | 'ko' 등 프로젝트 언어.
+    사람이 읽는 문서(docs/·추적표·의사결정기록·사용자 보고)는 이 값과 관계없이 프로젝트 언어다. 한국어는 같은 내용에 토큰이 더 든다."""
+    v = str(cfg_get(cfg, "project.agent_lang", "en") or "en").strip().lower()
+    return "en" if v in ("en", "english", "영문", "영어") else v
+
+
 def cfg_get(cfg, dotted, default=None):
     cur = cfg
     for k in dotted.split("."):

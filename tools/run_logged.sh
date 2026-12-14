@@ -25,6 +25,13 @@ if gd=$(git rev-parse --git-common-dir 2>/dev/null); then
   rd="$(cd "$gd" && pwd)/orca-kit/runs"; mkdir -p "$rd"; mark="$rd/$$.run"
   printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$(date +%s)" "$$" "$limit" "$(git rev-parse --show-toplevel 2>/dev/null || pwd)" "$log" "$*" > "$mark"
 fi
+# 시험 임시 폴더를 워크트리마다 따로 둔다. pytest는 기본으로 <임시>/pytest-of-<사용자>를 모든 세션이 함께 써서, 한 세션이 끝내며 지운 폴더가
+# 다른 세션(매니저 도구의 사전 시험 등)이 쓰던 것일 수 있다(현장: 오류 190건·실패 0건이 구현 실패로 기록되고 보완까지 나갔다). 이미 정해져 있으면 둔다
+if [ -z "${PYTEST_DEBUG_TEMPROOT:-}" ]; then
+  top=$(git rev-parse --show-toplevel 2>/dev/null || pwd)
+  ptr="${TMPDIR:-/tmp}/kit-pt-$(id -u)/$(printf '%s' "$top" | cksum | cut -d' ' -f1)"
+  if mkdir -p "$ptr" 2>/dev/null; then chmod 700 "${TMPDIR:-/tmp}/kit-pt-$(id -u)" 2>/dev/null; export PYTEST_DEBUG_TEMPROOT="$ptr"; fi
+fi
 start=$(date +%s)
 loadnow() {   # 1분 load average. Linux는 /proc/loadavg, 없으면 sysctl(macOS). 못 읽으면 빈 값
   local l=""

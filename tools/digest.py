@@ -1,11 +1,17 @@
 #!/usr/bin/env python3
 """보고서를 통째로 읽지 않고 필요한 것만 본다(매니저 문맥 절감).
 
-  python3 orchestration/tools/digest.py <ID>                       # 요약: 결과·커밋, 충족이 아닌 대조 줄, 남은 이슈·결정 절, 나머지는 절 이름과 줄 수
+  python3 orchestration/tools/digest.py <ID>                       # 작업 카드(지금 회차·열린 지적·결정·다음 행동). 카드가 없으면 보고서 머리 칸
+  python3 orchestration/tools/digest.py <ID> --head                # 그 보고서의 머리 칸(판정·지적 한 줄씩·충족이 아닌 보장·남은 일). 검토는 <ID>-RV[-rN]
+  python3 orchestration/tools/digest.py '<ID>#H2'                  # 지적 하나·보장 하나의 본문 절만(앵커: H1·M2·G3 …)
   python3 orchestration/tools/digest.py <ID> --section '남은 이슈'  # 그 절만(이름 부분 일치, 여러 번 줄 수 있다)
   python3 orchestration/tools/digest.py <ID> --forward --section '사용자 결정' --type question --subject 'F-00b 결정 제안'
                                                                    # 그 절을 화면에 찍지 않고 마스터 Run으로 그대로 보낸다
 옵션: --ref <git 참조>(기본: 작업 트리 → req/<ID> → 작업의 브랜치 → 메인, 원격 것 포함) --path <보고서 경로> --max-lines 80
+      --full(상한 없이) · 상한: 기본 출력 kit.yaml digest.max_chars(1500자), 절·앵커는 그 3배
+
+층: L0 현황 한 줄 → L1 카드·머리 칸(평소에는 여기까지) → L2 앵커 절 → L3 원시 로그. 머리 칸이 없는 옛 보고서는 그 사실을 한 줄로 알리고
+충족이 아닌 줄만 뽑는 예전 요약으로 대신한다. 전문은 읽지 않는다(--full은 절·앵커를 지정했을 때만 쓴다).
 
 매니저는 worker_done마다 보고서 전문을 읽어 왔다(한 건에 4~14천 자). 그 글은 세션이 끝날 때까지 호출마다 다시 읽힌다
 (현장: 작업 4건에 매니저 문맥이 6만 → 22만 토큰). 판정과 전이는 advance.py가 보고 본문 첫 줄로 하므로, 매니저가 볼 것은
@@ -21,6 +27,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import kitlib  # noqa: E402
 import advance  # noqa: E402
+import report  # noqa: E402
 
 SHOW = re.compile(r"남은 이슈|사용자 결정|결정 제안|원 요구 대비|판정|지적|마스터 보고|한계|차단|부분 완료|남은 항목|인터페이스 변경")
 HEAD_KEEP = re.compile(r"결과|판정|커밋|요구사항")
@@ -144,47 +151,105 @@ def digest(text, max_lines=80, per_section=25):
     return out, skipped
 
 
+def cap(lines, limit, hint):
+    """줄들을 글자 상한에 맞춘다 → (줄들, 잘렸나). limit 0이면 그대로."""
+    if not limit:
+        return lines, False
+    out, n = [], 0
+    for ln in lines:
+        if n + len(ln) + 1 > limit:
+            rest = sum(len(x) + 1 for x in lines) - n
+            return out + [f"… (+{rest} chars cut: {hint})"], True
+        out.append(ln)
+        n += len(ln) + 1
+    return out, False
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description="보고서 요약·절 보기·마스터로 넘기기")
-    ap.add_argument("id")
+    ap.add_argument("id", help="작업 ID, 검토 ID(<ID>-RV[-rN]), 또는 '<ID>#<앵커>'")
     ap.add_argument("--section", action="append", default=[], help="이 이름을 품은 절만(여러 번)")
+    ap.add_argument("--head", action="store_true", help="카드 대신 그 보고서의 머리 칸")
+    ap.add_argument("--full", action="store_true", help="글자 상한을 두지 않는다")
     ap.add_argument("--forward", action="store_true", help="고른 절(없으면 요약)을 화면에 찍지 않고 마스터 Run으로 보낸다")
     ap.add_argument("--type", default="status", choices=["status", "question"], help="--forward의 메일 종류(사용자 결정이 걸리면 question)")
     ap.add_argument("--subject")
     ap.add_argument("--ref"), ap.add_argument("--path")
     ap.add_argument("--max-lines", dest="max_lines", type=int, default=80)
+    ap.add_argument("--max-chars", dest="max_chars", type=int, default=None)
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--repo"), ap.add_argument("--config")
     a = ap.parse_args(argv)
     repo = kitlib.repo_root(a.repo)
     cfg = kitlib.load_config(repo, a.config)
     _, tasks = kitlib.all_tasks(repo, cfg)
-    text, where, ev = find_report(repo, cfg, a.id, tasks, a.ref or "", a.path or "")
+    en = kitlib.agent_lang(cfg) == "en"
+    tid, _, aid = a.id.partition("#")
+    try:
+        limit = int(a.max_chars if a.max_chars is not None else kitlib.cfg_get(cfg, "digest.max_chars", 1500) or 0)
+    except (TypeError, ValueError):
+        limit = 1500
+    limit = 0 if a.full or a.forward else max(0, limit)
+    card = report.read_card(repo, tid) if tid in tasks or (report.cards_dir(repo) / f"{tid}.yaml").is_file() else {}
+    # 1) 카드: 작업 ID만 줬을 때의 기본(회차별 보고서를 따라 읽지 않는다)
+    if card and not (aid or a.section or a.head or a.forward or a.ref or a.path):
+        lines, _ = cap(report.card_lines(card, tasks.get(tid)), limit, "--full")
+        rr = card.get("review_report") or (card.get("last") or {}).get("id") or tid
+        print("\n".join(lines))
+        print(f"(card {tid}; one finding: digest.py '{rr}#<id>' · report header: digest.py {rr} --head)" if en
+              else f"(카드 {tid}. 지적 하나: digest.py '{rr}#<ID>' · 보고서 머리 칸: digest.py {rr} --head)")
+        return 0
+    text, where, ev = find_report(repo, cfg, tid, tasks, a.ref or "", a.path or "")
+    if text is None and aid and card.get("review_report"):
+        text, where, ev = find_report(repo, cfg, str(card["review_report"]), tasks, "", "")
     if text is None:
         print(f"보고서를 찾지 못했다: {ev} (찾아본 곳: {where}) → --ref <브랜치> 또는 --path <경로>", file=sys.stderr)
         return 1
     total = len(text.split("\n"))
-    if a.section:
+    foot = f"({a.id}: {where}:{ev}, {total} lines)" if en else f"(보고서 {a.id}: {where}:{ev}, 전문 {total}줄)"
+    tail = ""
+    if aid:
+        sec = report.anchor(text, aid)
+        if sec is None and card.get("review_report") and str(card["review_report"]) != tid:   # 작업 ID로 물었으면 마지막 검토 보고서에서
+            t2, w2, e2 = find_report(repo, cfg, str(card["review_report"]), tasks, "", "")
+            sec = report.anchor(t2, aid) if t2 else None
+            if sec is not None:
+                foot = f"({card['review_report']}#{aid}: {w2}:{e2})"
+        if sec is None:
+            print(f"no anchor '{aid}' in {tid} — available: {' · '.join(report.anchors(text)) or '(none)'}", file=sys.stderr)
+            return 1
+        lines, _ = cap(sec.split("\n"), limit * 3, "--full")
+    elif a.section:
         secs = pick_sections(text, a.section)
         if not secs:
             names = [s.split("\n", 1)[0][3:].strip() for s in advance._sections(text) if s.startswith("## ")]
             print(f"그 이름의 절이 없다: {', '.join(a.section)} — 있는 절: {' · '.join(names) or '(없음)'}", file=sys.stderr)
             return 1
-        lines = "\n\n".join(secs).split("\n")
+        lines, _ = cap("\n\n".join(secs).split("\n"), limit * 3, "--full, or one item: '<ID>#<anchor>'")
     else:
-        lines, skipped = digest(text, a.max_lines)
-        if skipped:
-            lines += ["", "생략한 절: " + " · ".join(skipped)]
-    foot = f"(보고서 {a.id}: {where}:{ev}, 전문 {total}줄)"
+        h, why = report.parse_header(text)
+        if h is not None:
+            lines, _ = cap(report.head_lines(h, tid), limit, "--full")
+            ids = report.anchors(text)
+            tail = (" — detail: digest.py '" + tid + "#<id>'" + (f" ({' '.join(ids[:12])})" if ids else "")) if en \
+                else (" — 자세히: digest.py '" + tid + "#<ID>'" + (f" ({' '.join(ids[:12])})" if ids else ""))
+        else:
+            lines, skipped = digest(text, a.max_lines)
+            if skipped:
+                lines += ["", "생략한 절: " + " · ".join(skipped)]
+            lines, _ = cap(lines, limit, "--section '<name>' or --full")
+            lines = [("no header block" if why == "none" else f"header {why}") + " — fallback: non-passing rows only"] + lines
+            tail = " — 전문을 읽지 않는다. 더 볼 절은 --section, 마스터에게 넘길 절은 --forward"
     if not a.forward:
         print("\n".join(lines).strip())
-        print(f"\n{foot}" + ("" if a.section else " — 전문을 읽지 않는다. 더 볼 절은 --section, 마스터에게 넘길 절은 --forward"))
+        print(f"\n{foot}{tail}")
         return 0
     mr = kitlib.cfg_get(cfg, "orca.master_run", "")
     if not mr:
         print("kit.yaml orca.master_run이 없다", file=sys.stderr)
         return 1
-    subject = a.subject or f"{a.id} 보고서: {', '.join(a.section) if a.section else '요약'}"
+    what = ("#" + aid) if aid else (", ".join(a.section) if a.section else ("summary" if en else "요약"))
+    subject = a.subject or (f"{tid} report: {what}" if en else f"{tid} 보고서: {what}")
     body = "\n".join(lines).strip() + f"\n\n{foot}\n"
     if a.dry_run:
         print(f"(dry-run) run:{mr}로 보낼 것: {a.type} · '{subject}' · {len(lines)}줄 {len(body)}자")

@@ -114,6 +114,20 @@ def test_slots(ans):
                "시험 하나가 쓰는 메모리를 재 보고 조정한다. 줄이 길면 status.py가 '슬롯 줄'로 알린다")
 
 
+def harness_apply(target):
+    """에이전트 세션의 깔린 문맥 줄이기(tools/harness.py --apply): kit.yaml harness.mode(기본 lean)대로 메인 체크아웃의
+    .claude/settings.local.json에 반영한다(커밋되지 않는다). 실패해도 설치는 계속한다."""
+    tool = Path(target) / "orchestration" / "tools" / "harness.py"
+    if not tool.is_file() or os.environ.get("KIT_NO_HARNESS"):
+        return
+    try:
+        p = subprocess.run([sys.executable, str(tool), "--apply", "--repo", str(target)], capture_output=True, text=True, timeout=60)
+        for ln in (p.stdout or p.stderr).strip().splitlines()[:4]:
+            print(f"  {ln.strip()}")
+    except (OSError, subprocess.SubprocessError) as e:
+        print(f"  하네스 설정을 적용하지 못했다({type(e).__name__}) → python3 orchestration/tools/harness.py --apply")
+
+
 def machine_check():
     """설치·적용 때 한 번 보는 장비 자원 → 안내 줄들. 병렬 에이전트 세션이 나눠 쓰는 사용자 단위 한도만 본다(올리는 것은 사용자가 한다)."""
     sys.path.insert(0, str(KIT_ROOT / "tools"))
@@ -469,6 +483,8 @@ def cmd_init(a):
         print(f"  경고: 채우지 못한 자리표시자 {w}")
     for ln in machine_check():
         print(f"  장비 점검: {ln}")
+    if not a.dry_run:
+        harness_apply(target)
     print("\n다음 단계")
     print(f"  1) tasks.yaml W0 초안 검토: python3 {target}/orchestration/tools/validate_dag.py --repo {target}")
     print(f"  2) 커밋: git -C {target} add -A && git -C {target} commit -m '[L0] orchestration kit v{v['KIT_VERSION']} init'")
@@ -529,17 +545,17 @@ def handoff_memo(target, given=""):
 
 
 def handover_block(mr, wr, memo_path):
-    """새 매니저 명세 맨 앞에 붙는 인수 절차. 본문(MANAGER.md)의 0장보다 먼저다."""
+    """새 매니저 명세 맨 앞에 붙는 인수 절차. 처음 기동 절차(procedures/manager-start.md)를 대신한다."""
     memo = (f"`{memo_path}`를 읽는다(앞 매니저가 남긴 것: 진행 중인 판단, 마스터에게 약속한 것, 다음 순서)."
             if memo_path else "인계 메모는 없다(앞 세션이 쓰지 못하고 끝났다). `orchestration/state/issues.md` 끝 30줄과 최근 커밋으로 파악한다.")
-    return f"""# 인수 기동 (매니저 교체) — 아래 본문 0장보다 먼저다
+    return f"""# 인수 기동 (매니저 교체) — 처음 기동 절차 대신 이것을 한다
 
-당신은 앞 매니저 세션의 일을 이어받는 **새 매니저**다. 앞 세션은 닫혔다. 본문 0장은 아래처럼 바꿔 한다.
+당신은 앞 매니저 세션의 일을 이어받는 **새 매니저**다. 앞 세션은 닫혔다. `procedures/manager-start.md`는 읽지 않는다(Run·`int/common`은 이미 있다).
 1. **작업 Run은 새로 만들지 않는다.** `orca orchestration run-use --id {wr}`. 거부되면 만들지 말고 마스터에 `--type question`으로 알린다(Run이 바뀌면 진행 중 워커의 보고가 갈 곳을 잃는다).
 2. {memo}
 3. `python3 orchestration/tools/status.py` 한 번으로 진행 중 워커·투입 가능·미처리 메일·사용자 결정 대기를 본다. `tasks.yaml`·`kit.yaml`을 통째로 읽지 않는다.
-4. 앞 세션이 받고 처리하지 못한 메일: `orca orchestration inbox --terminal run:{wr} --limit 20`. worker_done이 남아 있으면 `python3 orchestration/tools/advance.py`.
-5. 본문 0장의 3(Run 만들기)·6(int/common)은 건너뛴다. 0-5는 커밋만 한다: `orchestration/kit.yaml`에 미커밋 변경(교체로 바뀐 `orca.manager_dispatch`)이 있으면 `git add -- orchestration/kit.yaml`로 `[L0]` 커밋한다(마스터가 따로 지시하지 않는다). 예약 점검은 `python3 orchestration/tools/quota_watch.py status`로 확인만 한다.
+4. 앞 세션이 받고 처리하지 못한 것: `python3 orchestration/tools/advance.py --tick` 한 번(남은 worker_done의 전이와 새 메일 요약까지 한다). 메일함을 통째로 읽지 않는다.
+5. `orchestration/kit.yaml`에 미커밋 변경(교체로 바뀐 `orca.manager_dispatch`)이 있으면 `git add -- orchestration/kit.yaml`로 `[L0]` 커밋한다(마스터가 따로 지시하지 않는다). 예약 점검은 `python3 orchestration/tools/quota_watch.py status`로 확인만 한다.
 6. **기동 보고:** `orca orchestration send --to run:{mr} --type question --subject '매니저 기동(교체)' --body '작업 Run {wr} 인수. 진행 중 <N> · 다음 할 일 <한 줄>'`. 마스터가 받고 당신의 dispatch를 해제한다.
 
 ---
@@ -611,7 +627,7 @@ def swap_finish(target, mr, wr, did, wait_s, dry):
             run_orca(["orchestration", "reply", "--id", str(hit["id"]), "--body", "인수 확인. dispatch를 해제했다 — 이제 상시 세션이다", "--json"], False)
         except SystemExit as e:
             print(f"  (보고 메일에 답하지 못했다: {str(e)[:120]} — 해제는 끝났다)")
-    print(f"  → 교체 끝({int(time.time() - t0)}초). 작업 Run {wr}은 그대로다. kit.yaml(orca.manager_dispatch) 커밋은 새 매니저가 기동 때 한다(MANAGER.md 0-5).")
+    print(f"  → 교체 끝({int(time.time() - t0)}초). 작업 Run {wr}은 그대로다. kit.yaml(orca.manager_dispatch) 커밋은 새 매니저가 기동 때 한다(인수 기동 5).")
     return 0
 
 
@@ -1160,6 +1176,7 @@ def cmd_upgrade(a):
     inst["kit_commit"] = kit_commit()
     ip.write_text(json.dumps(inst, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     touched.append(".orca-kit/installed.json")
+    harness_apply(target)
     print(f"적용 완료. .kit-new가 있으면 합친 뒤 지우고, 매니저에게 커밋을 지시한다: '[L0] orchestration kit v{v['KIT_VERSION']} upgrade'")
     print("매니저 커밋은 키트가 바꾼 경로만 담는다(그사이 매니저 기록 변경이 섞이지 않게, 키트 변경이 기록 커밋에 섞이지 않게):")
     print("  git add -- " + " ".join(shlex.quote(x) for x in sorted(set(touched))))

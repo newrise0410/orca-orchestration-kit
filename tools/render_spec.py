@@ -126,6 +126,7 @@ def render(t, tasks, cfg, runtime, tpl_dir, warn, template=None):
         "main_branch": kitlib.cfg_get(cfg, "project.main_branch", "main"),
         "project": kitlib.cfg_get(cfg, "project.name", ""),
         "target": t.get("target", "-"),
+        "first_line": first_line(cfg, review=(template == "review-spec.md")),
         # 프로젝트 빌드·시험 골격이 생기기 전의 작업(기획·계약·공통 라이브러리): 전체 빌드·시험 로그를 요구하면 워커가 투입 직후 ask로 멈춘다(현장)
         "build_note": ("\n   **이 작업은 프로젝트의 빌드·시험 골격이 생기기 전 단계다(`build: none`).** 전체 빌드·시험이 아직 돌 수 없으면 그 로그는 "
                        "요구하지 않는다: 자기 산출물을 검증하는 명령(스키마 검사·자기 폴더의 시험)의 로그를 남기고 보고서에 '전체 빌드·시험: 해당 없음"
@@ -261,9 +262,55 @@ def promise_section(t, review=False):
                 "검토자는 이 목록에 없는 반례를 찾는다: 여기서 걸러 낼수록 검토 회차가 준다(회차 하나는 워커 둘과 수십 분이다).\n")
     return ("## 보장하는 것 / 범위 밖 (닫힌 목록)\n"
             + body
-            + ("\n### 보장하는 것\n" + "\n".join(f"- {x}" for x in g) + "\n" if g else "")
+            + ("\n### 보장하는 것\n" + "\n".join(f"- G{n}: {x}" for n, x in enumerate(g, 1)) + "\n" if g else "")
             + ("\n### 반례·경계 시험 (반드시 시험으로 입증)\n" + "\n".join(f"- {x}" for x in ce) + "\n" if ce else "")
             + ("\n### 범위 밖\n" + "\n".join(f"- {x}" for x in o) + "\n" if o else ""))
+
+
+FIRST_LINE = {
+    ("en", "impl"): "`result: pass`, `result: partial` or `result: fail`",
+    ("en", "review"): "`verdict: block · H <n> · M <n> · family: <name>[, <name>]` or `verdict: pass · H 0 · M <n>`",
+    ("ko", "impl"): "`결과: 통과`, `결과: 부분`, `결과: 실패` 중 하나",
+    ("ko", "review"): "`판정: 차단 · H <수> · M <수> · 계열: <이름>[, <이름>]` 또는 `판정: 통과 · H 0 · M <수>`",
+}
+
+
+def first_line(cfg, review=False):
+    return FIRST_LINE[("en" if kitlib.agent_lang(cfg) == "en" else "ko", "review" if review else "impl")]
+
+
+def report_section(t, cfg, kind, evidence):
+    """보고 형식: 보고서 맨 위의 머리 칸(단일 요약) · 앵커 절 · worker_done 본문. 에이전트끼리 읽는 글이라 project.agent_lang(기본 en)으로 쓴다."""
+    if not kitlib.header_on(cfg):
+        return ""
+    en = kitlib.agent_lang(cfg) == "en"
+    review = kind == "review"
+    rid = str(t["id"])
+    verdicts = "pass | block" if review else "pass | partial | fail"
+    sample = (f"  ```yaml\n  ---\n  kit_report: 1\n  id: {rid}\n  kind: {kind}\n  verdict: pass            # {verdicts}\n"
+              + ("  target: <sha you reviewed>\n" if review else "  commit: <sha this report describes>\n")
+              + ("  findings:                # every finding, H/M/L\n    - {id: H1, sev: H, family: <root cause>, at: \"path:line\", one: \"<what breaks, under 200 chars>\"}\n"
+                 if review else "  findings: []\n")
+              + "  guarantees:              # one per item of the guarantee list, in order: G1, G2 ...   met: yes | partial | no | na\n"
+              "    - {id: G1, met: yes, by: <test name or file:line>}\n"
+              + ("  prior: []                # round 2+: {id: H1, state: fixed | partial | open}\n" if review or kind == "retry" else "")
+              + "  remaining: []            # left for someone else, one line each\n  evidence: {test_log: <path>}\n  ---\n  ```\n")
+    fl = first_line(cfg, review)
+    if en:
+        return ("## Report format (read by agents, keep it terse)\n"
+                f"- Put this YAML header at the very top of `{evidence}`. It is the only summary — do not write a second one. English, one line per item:\n"
+                + sample +
+                f"- Detail goes in the body under a heading that starts with the same id (`### H1 ...`, `### G2 ...`). The manager opens one item at a time "
+                f"(`digest.py '{rid}#H1'`), never the whole report. The body may be in the project language.\n"
+                "- `python3 orchestration/tools/evidence_lint.py` checks the header too; it must report 0.\n"
+                f"- `worker_done` body: first line {fl}, then at most 8 short English lines (counts, paths, what the manager must do). No prose recap.\n")
+    return ("## 보고 형식 (에이전트가 읽는다. 짧게)\n"
+            f"- `{evidence}` 맨 위에 아래 YAML 머리 칸을 둔다. 요약은 이것 하나다(따로 한 번 더 쓰지 않는다). 키는 그대로, 항목마다 한 줄:\n"
+            + sample +
+            f"- 자세한 것은 본문에서 같은 ID로 시작하는 제목 아래에 쓴다(`### H1 ...`, `### G2 ...`). 매니저는 보고서를 통째로 읽지 않고 "
+            f"항목 하나씩 연다(`digest.py '{rid}#H1'`).\n"
+            "- `python3 orchestration/tools/evidence_lint.py`가 머리 칸도 검사한다. 0건이어야 한다.\n"
+            f"- `worker_done` 본문: 첫 줄 {fl}, 그 아래 8줄 안쪽(수·경로·매니저가 할 일). 줄글 요약을 다시 쓰지 않는다.\n")
 
 
 def checklist_items(repo, cfg):
@@ -373,7 +420,11 @@ def main(argv=None):
             elif a.handoff:
                 text = insert_before_end(text, handoff_section(t, Path(a.handoff).read_text(encoding="utf-8"), cfg))
                 stem = f"{i}.handoff-{a.suffix}"
-        for block in (promise_section(t, review=a.review), checklist_section(checklist_items(repo, cfg), review=a.review)):
+        kind = "review" if a.review else ("retry" if a.retry else ("integration" if str(t.get("layer")) == "L1" else "impl"))
+        ev_id = str(review_task(t, cfg, a.suffix, repo)["id"]) if a.review else str(t["id"])
+        ev_path = str(kitlib.cfg_get(cfg, "paths.evidence", "docs/06_evidence/{id}/report.md")).replace("{id}", ev_id)
+        for block in (promise_section(t, review=a.review), checklist_section(checklist_items(repo, cfg), review=a.review),
+                      report_section({"id": ev_id}, cfg, kind, ev_path)):
             if block:
                 text = insert_before_end(text, block)
         # 인계 사항: 원 작업의 <ID>.extra.md(검토 명세 제외) + 이 명세 전용 <stem>.extra.md.

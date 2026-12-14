@@ -260,6 +260,14 @@ def remove(repo, cfg, info, log):
     hook = os.environ.get("KIT_CLEANUP_HOOK") or kitlib.cfg_get(cfg, "run.cleanup_hook", "")
     if hook and os.access(hook if os.path.isabs(hook) else repo / hook, os.X_OK):
         subprocess.run([str(hook if os.path.isabs(hook) else repo / hook), info["name"]], capture_output=True)
+    try:   # run_logged.sh가 이 워크트리에 준 시험 임시 폴더(<임시>/kit-pt-<uid>/<경로의 cksum>)
+        ck = subprocess.run(["cksum"], input=info["path"].encode(), capture_output=True, timeout=10).stdout.split()
+        pt = Path(os.environ.get("TMPDIR") or "/tmp") / f"kit-pt-{os.getuid()}" / (ck[0].decode() if ck else "-")
+        if ck and pt.is_dir() and pt.parent.name.startswith("kit-pt-"):
+            import shutil
+            shutil.rmtree(pt, ignore_errors=True)
+    except (OSError, subprocess.SubprocessError, AttributeError):
+        pass
     if info.get("kit_id"):
         _, wips = git(repo, "for-each-ref", "--format=%(refname:short)", f"refs/heads/wip/{info['kit_id']}-quota-*")
         for b in wips.split():
@@ -306,9 +314,10 @@ def release_terminals(repo, cfg, tasks=None, workers=None, only=None, dry=False)
     return out
 
 
-def sweep(repo, cfg, apply=False, orphans=False, idle_min=60, quiet=False, limit=0, budget_s=0):
+def sweep(repo, cfg, apply=False, orphans=False, idle_min=60, quiet=False, limit=0, budget_s=0, only=None, merged_idle_min=None):
     """limit: 한 번에 지울 최대 수(0 = 전부), budget_s: 지우는 데 쓸 최대 초(0 = 제한 없음). 넘는 것은 남겨 두고 다음 호출이 잇는다
-    (워크트리 하나를 지우는 데 터미널 해제 + Orca 호출로 2~3초가 든다 — 48개가 한 번에 몰려 도구 호출 제한 120초를 넘긴 사례)."""
+    (워크트리 하나를 지우는 데 터미널 해제 + Orca 호출로 2~3초가 든다 — 48개가 한 번에 몰려 도구 호출 제한 120초를 넘긴 사례).
+    only: 이 작업의 워크트리만 지운다(병합 관문이 방금 merged로 닫은 작업 — 구현·보완·검토 회차 것을 그 자리에서). merged_idle_min: 그때 쓸 쉼 기준."""
     _, tasks = kitlib.all_tasks(repo, cfg)
     wts, err = orca_worktrees(repo, cfg)
     if err:
@@ -317,7 +326,7 @@ def sweep(repo, cfg, apply=False, orphans=False, idle_min=60, quiet=False, limit
     workers, werr = status.all_workers(run) if run else ([], None)
     if werr:
         return None, f"워커 목록을 읽지 못해 정리하지 않는다: {werr}"
-    res = classify(repo, cfg, tasks, workers, wts, idle_min)
+    res = classify(repo, cfg, tasks, workers, wts, idle_min, merged_idle_min=merged_idle_min)
     done = []
     if apply:
         try:
@@ -332,6 +341,8 @@ def sweep(repo, cfg, apply=False, orphans=False, idle_min=60, quiet=False, limit
         t0 = time.time()
         with open(logp, "a", encoding="utf-8") as log:
             for verdict, why, info in res:
+                if only and info.get("kit_id") != only:
+                    continue
                 if verdict == SAFE or (orphans and info.get("orphan_ok")):
                     if (limit and len(done) >= limit) or (budget_s and time.time() - t0 >= budget_s):
                         break
@@ -346,6 +357,14 @@ def sweep(repo, cfg, apply=False, orphans=False, idle_min=60, quiet=False, limit
     except OSError:
         pass
     return (res, done), None
+
+
+def backlog(repo):
+    """지난 정리가 남긴 '지워도 되는 워크트리' 수(모르면 0)."""
+    try:
+        return int(json.loads((routing.state_dir(repo) / "sweep.json").read_text(encoding="utf-8")).get("left") or 0)
+    except (OSError, ValueError, TypeError):
+        return 0
 
 
 def sweep_due(repo, cfg, minutes=60, backlog=False):

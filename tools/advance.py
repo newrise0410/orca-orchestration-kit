@@ -35,15 +35,18 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import kitlib  # noqa: E402
+import report  # noqa: E402
 import routing  # noqa: E402
 import store  # noqa: E402
 import task_status  # noqa: E402
 
 T = Path(__file__).resolve().parent
-RES_RX = re.compile(r"결과\s*[:：]\s*(통과|부분|실패)")
-VER_RX = re.compile(r"판정\s*[:：]\s*(통과|차단)")
+# 형식 줄은 한국어·영문 둘 다 받는다(kit.yaml project.agent_lang). 안쪽 값은 한국어로 맞춘다(통과·부분·실패·차단)
+RES_RX = re.compile(r"(?:결과|result)\s*[:：]\s*(통과|부분|실패|pass(?:ed)?|partial|fail(?:ed)?)", re.I)
+VER_RX = re.compile(r"(?:판정|verdict)\s*[:：]\s*(통과|차단|pass(?:ed)?|block(?:ed)?)", re.I)
+_KO = {"pass": "통과", "passed": "통과", "partial": "부분", "fail": "실패", "failed": "실패", "block": "차단", "blocked": "차단"}
 # 계열 이름 안의 가운뎃점은 이름의 일부다('버전·시각 형식 검사'). 칸 구분은 앞뒤에 빈칸이 있는 ' · '뿐이다(전에는 '버전'으로 잘렸다)
-CAT_RX = re.compile(r"계열\s*[:：]\s*((?:(?!\s+·\s)[^\n;|])+)")
+CAT_RX = re.compile(r"(?:계열|famil(?:y|ies))\s*[:：]\s*((?:(?!\s+·\s)[^\n;|])+)", re.I)
 H_RX = re.compile(r"(?<![A-Za-z])H\s*[:：]?\s*(\d+)")
 M_RX = re.compile(r"(?<![A-Za-z])M\s*[:：]?\s*(\d+)")
 
@@ -69,9 +72,10 @@ def parse(m):
     head = "\n".join(body.splitlines()[:6])   # 형식 줄은 첫머리에 둔다(본문 속 인용에 걸리지 않게)
     res = kit.get("result") or (RES_RX.search(head).group(1) if RES_RX.search(head) else None)
     ver = kit.get("verdict") or (VER_RX.search(head).group(1) if VER_RX.search(head) else None)
+    res, ver = (_KO.get(str(v).lower(), v) if v else v for v in (res, ver))
     cats = kit.get("categories") or kit.get("category") or (CAT_RX.search(head).group(1) if CAT_RX.search(head) else "")
     if isinstance(cats, str):
-        cats = [c.strip() for c in re.split(r"[,/]", cats) if c.strip() and c.strip() not in ("-", "없음")]
+        cats = [c.strip() for c in re.split(r"[,/]", cats) if c.strip() and c.strip().lower() not in ("-", "없음", "none", "n/a")]
     num = lambda rx: int(rx.search(head).group(1)) if rx.search(head) else None  # noqa: E731
     return {"result": res, "verdict": ver, "categories": cats, "h": num(H_RX), "m": num(M_RX),
             "outcome": pl.get("outcome") or kit.get("outcome"), "report": pl.get("reportPath") or pl.get("report_path") or kit.get("report")}
@@ -96,15 +100,16 @@ def next_suffix(rows, tid, mode, repo, kind, dead=()):
     return f"r{k}"
 
 
-def report_text(repo, cfg, rid, rep_path, workspace):
-    """검토 보고서 내용: 검토 워커의 워크트리 → 보고서 브랜치(git show) 순. 없으면 None."""
+def report_text(repo, cfg, rid, rep_path, workspace, branch=""):
+    """보고서 내용: 그 워커의 워크트리 → 보고서 브랜치(git show: req/<rid>, 주면 branch도) 순. 없으면 None."""
     ev = rep_path or str(kitlib.cfg_get(cfg, "paths.evidence", "docs/06_evidence/{id}/report.md")).replace("{id}", rid)
     for base in [workspace] if workspace else []:
         f = Path(base) / ev
         if f.is_file():
             return f.read_text(encoding="utf-8", errors="replace")
     rem = kitlib.git_remote(cfg)
-    for ref in [f"req/{rid}"] + ([f"{rem}/req/{rid}"] if rem else []):
+    names = [f"req/{rid}"] + ([branch] if branch and branch != f"req/{rid}" else [])
+    for ref in [x for n_ in names for x in [n_] + ([f"{rem}/{n_}"] if rem else [])]:
         p = subprocess.run(["git", "-C", str(repo), "show", f"{ref}:{ev}"], capture_output=True, text=True)
         if p.returncode == 0 and p.stdout.strip():
             return p.stdout
@@ -340,11 +345,20 @@ def decide(repo, cfg, a):
             print(f"[판단] {tid}: 범위 결정은 적었지만 보완 투입 실패(보류는 그대로) → failedStage 확인 뒤 tools/launch.sh {' '.join(args)}: {launch_why(repo, tid, o)}")
             return 1
     kitlib.log_event(repo, "advance:결정", tid, text=note_, suffix=sfx, by="manager")
+    try:
+        report.card_decision(repo, tid, note_)
+        report.card_event(repo, tid, "자동", "범위 결정(매니저) → " + ("투입 대기" if waited else "보완 투입 --suffix " + sfx))
+        report.card_sync(repo, tid, kitlib.all_tasks(repo, cfg)[1].get(tid) or {})
+    except Exception:  # noqa: BLE001
+        pass
     mr = kitlib.cfg_get(cfg, "orca.master_run", "")
     sent = ""
     if mr:
-        d = orca(["orchestration", "send", "--to", f"run:{mr}", "--type", "status", "--subject", f"범위 결정(매니저): {tid}",
-                  "--body", f"{note_}\n(조이는 결정: 인터페이스·요구 문구·보장 그대로. 보완 --suffix {sfx} {'대기' if waited else '투입'}. 되돌리려면 답한다)"])
+        en = kitlib.agent_lang(cfg) == "en"
+        d = orca(["orchestration", "send", "--to", f"run:{mr}", "--type", "status",
+                  "--subject", f"scope decided (manager): {tid}" if en else f"범위 결정(매니저): {tid}",
+                  "--body", (f"{note_}\n(tightening only: interface, requirement text and guarantees unchanged. retry {sfx} {'queued' if waited else 'launched'}. reply only to revert)"
+                             if en else f"{note_}\n(조이는 결정: 인터페이스·요구 문구·보장 그대로. 보완 --suffix {sfx} {'대기' if waited else '투입'}. 되돌리려면 답한다)")])
         sent = " · 마스터에 status" if d.get("ok") else f" · 마스터 전송 실패({(d.get('error') or {}).get('message', '?')[:80]})"
     print(f"[자동] {tid}: 범위 결정(매니저) → " + ("보류 해제 · " if held else "") + f"보완 {'투입 대기(구독 상한)' if waited else '투입'} --suffix {sfx}{sent}")
     print(f"[참고] {tid}: 의사결정기록에 행을 남긴다(결정자: 매니저). 보장 문구가 금지 목록 꼴이면 tasks.yaml guarantees를 허용 목록 꼴로 고친다")
@@ -365,7 +379,10 @@ def tick_sweep(repo, cfg, dry):
     import worktree_sweep
     if not worktree_sweep.sweep_due(repo, cfg, minutes=5, backlog=True):
         return []
-    r, err = worktree_sweep.sweep(repo, cfg, apply=True, limit=n, budget_s=20)
+    # 밀린 것이 한 바퀴 상한보다 많으면 수로 자르지 않고 시간으로만 자른다(20초에 지울 수 있는 만큼). 보완·검토 회차마다 워크트리가 생겨
+    # 25분에 30개가 끝나는데 바퀴당 4개로는 못 따라갔다(현장: 점검 때 25개가 쌓여 손으로 지웠다)
+    left0 = worktree_sweep.backlog(repo)
+    r, err = worktree_sweep.sweep(repo, cfg, apply=True, limit=0 if left0 > n else n, budget_s=20)
     if err or not r:
         return []
     res, done = r
@@ -463,6 +480,16 @@ def main(argv=None):
     print("정지 점검: " + ("정상" if not stall else f"{len(stall)}줄"))
     for ln in stall:
         print(f"- {ln}")
+    if flow("tick.mail", True):    # 새 메일을 한 건에 한 줄로(worker_done은 위에서 처리했다). orca orchestration check를 따로 부르지 않는다
+        try:
+            import mail
+            ml, nd = mail.summary(repo, cfg, wr, peek=a.dry_run, skip_done=True)
+            if ml:
+                print(f"메일 {len(ml)}건(본문 전체: mail.py <msg_id>):")
+                for ln in ml:
+                    print(f"- {ln}")
+        except Exception as e:  # noqa: BLE001
+            print(f"메일 요약을 내지 못했다({str(e)[:100]}) → python3 orchestration/tools/mail.py")
     return 0
 
 
@@ -508,10 +535,50 @@ def _run_advance(repo, cfg, wr, flow, max_age, lim, a, heads=None):
     out, now = [], time.time()
     tpath = kitlib.tasks_path(repo, cfg)
 
+    carded = set()
+
     def note(tag, tid, text, **ev):
         out.append(f"[{tag}] {tid}: {text}")
         if not a.dry_run and tag != "건너뜀":
             kitlib.log_event(repo, "advance:" + tag, tid, text=text, **ev)
+            if tid in tasks:      # 작업 상태 카드(orchestration/state/cards/<ID>.yaml): 매니저는 회차별 보고서를 따라 읽지 않고 이것만 본다
+                try:
+                    report.card_event(repo, tid, tag, text)
+                    carded.add(tid)
+                except Exception:  # noqa: BLE001 — 카드를 못 써도 전이는 계속한다
+                    pass
+
+    def card_of(tid, mode, r, p, did):
+        """이 보고의 머리 칸을 읽어 카드에 반영하고, 본문 첫 줄에 형식이 없으면 머리 칸의 판정으로 채운다 → 머리 칸 | None."""
+        rid = r["title"].split()[0] if mode == "review" else tid
+        try:
+            txt = report_text(repo, cfg, rid, p["report"], ws.get(did), branch="" if mode == "review" else str((tasks.get(tid) or {}).get("branch") or ""))
+            h, why = report.parse_header(txt) if txt else (None, "unread")
+        except Exception:  # noqa: BLE001
+            h, why = None, "unread"
+        if h:
+            v = report.KO.get(h["verdict"])
+            if mode == "review":
+                if not p["verdict"] and v in ("통과", "차단"):
+                    p["verdict"] = v
+                fs = [f for f in h["findings"] if isinstance(f, dict)]
+                if p["h"] is None:
+                    p["h"] = sum(1 for f in fs if str(f.get("sev") or "").upper() == "H")
+                if p["m"] is None:
+                    p["m"] = sum(1 for f in fs if str(f.get("sev") or "").upper() == "M")
+                if not p["categories"]:
+                    p["categories"] = list(dict.fromkeys(str(f["family"]).strip() for f in fs if str(f.get("sev") or "").upper() == "H" and f.get("family")))
+            elif not p["result"] and v in ("통과", "부분", "실패"):
+                p["result"] = v
+        if not a.dry_run:
+            try:
+                ev_ = p["report"] or str(kitlib.cfg_get(cfg, "paths.evidence", "docs/06_evidence/{id}/report.md")).replace("{id}", rid)
+                report.card_report(repo, tid, {"new": "impl", "handoff": "impl"}.get(mode, mode), rid, p, h, why,
+                                   ref=f"req/{rid}" if mode == "review" else str((tasks.get(tid) or {}).get("branch") or ""), path=ev_)
+                carded.add(tid)
+            except Exception:  # noqa: BLE001
+                pass
+        return h
 
     pending_gates = []
     waiting = [w for w in (st.get("waiting") or []) if isinstance(w, dict) and w.get("tid") and w.get("args")]
@@ -694,6 +761,7 @@ def _run_advance(repo, cfg, wr, flow, max_age, lim, a, heads=None):
             mark()
             continue
         p = parse(m)
+        card_of(tid, mode, r, p, did)
         stat = str(t.get("status", "")).lower()
         if mode == "review":
             if stat != "review":
@@ -830,6 +898,14 @@ def _run_advance(repo, cfg, wr, flow, max_age, lim, a, heads=None):
     if aged:   # 조용히 버리지 않는다(한 번만 나온다: 처리한 것으로 적어 둔다)
         out.append(f"[참고] {max_age / 3600:.0f}시간 넘은 메일 {len(aged)}건은 건너뛰었다({'처음 실행' if not last_run else '지난 실행 전에 온 것'}"
                    f": {', '.join(map(str, aged[:5]))}{' …' if len(aged) > 5 else ''}) — 처리하려면 advance.py --message <메일 ID>")
+    if carded and not a.dry_run:   # 카드의 status·hold·회차 수를 전이가 끝난 지금 값으로 맞춘다
+        try:
+            cur_, rows_ = kitlib.all_tasks(repo, cfg)[1], routing.read_dispatch(repo, set(tasks))
+            for tid_ in sorted(carded):
+                n_ = lambda md: sum(1 for x in rows_ if x["kit_id"] == tid_ and x["mode"] in md and x["did"] not in dead)  # noqa: E731
+                report.card_sync(repo, tid_, cur_.get(tid_) or {}, {"impl": n_(("new", "handoff")), "retry": n_(("retry",)), "review": n_(("review",))})
+        except Exception:  # noqa: BLE001
+            pass
     if not a.dry_run:
         st["processed"] = sorted(done)[-1000:]
         st["last_run"] = now
