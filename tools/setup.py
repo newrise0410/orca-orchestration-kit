@@ -4,7 +4,9 @@
   orchestration/tools/setup.py                       # 지금 설정을 보인다
   orchestration/tools/setup.py --set work.model=claude-opus --set review.min_effort=high
   orchestration/tools/setup.py --set work.model=auto # 그 값만 기본으로
-  orchestration/tools/setup.py --reset               # 전부 기본으로 (--reset review: 그 역할만)
+  orchestration/tools/setup.py --reset               # 전부 기본으로 (--reset review: 그 역할만. 동시 상한은 건드리지 않는다)
+  orchestration/tools/setup.py --set concurrency=unlimited      # 구독별 동시 워커 상한을 모두 푼다(기본) · concurrency=4: 쓰는 구독마다 4
+  orchestration/tools/setup.py --set concurrency.claude=4       # 그 구독만 묶는다 · concurrency.claude=unlimited: 그 구독만 푼다
   orchestration/tools/setup.py -i                    # 하나씩 묻는다(Enter는 그대로)
   orchestration/tools/setup.py --json | --dry-run
 
@@ -15,6 +17,8 @@
          → models.yaml routing.pin.<역할>(model) · routing.min_effort.<역할> · routing.max_first_effort.<역할>(max_effort: 첫 시도 상한)
   judge  판단 세션(drive.py) → kit.yaml drive.judge.{agent, model, effort}. 라우팅을 거치지 않아 effort는 범위가 아니라 그 값 그대로다
   objective  quality | balanced | economy | speed → models.yaml routing.objective
+  concurrency  구독별 동시 워커 상한 → models.yaml routing.max_concurrent. 기본은 무제한(적지 않은 구독은 묶지 않는다). 한도가 차면 routing.quota가
+               다른 구독으로 넘기거나 보류한다 — 동시 수를 묶는 것은 그 시점을 늦출 뿐이다. 전체 동시 수는 kit.yaml flow.tick.max_running
 
 model은 카탈로그 키(models.py discover)다. 고정한 모델을 쓸 수 없으면(미설치·한도·쿨다운) 그 투입만 자동으로 고른다.
 우선순위는 그대로다: launch --agent/--model > 작업 항목 agent·model·route > kit.yaml review.* > 여기 설정 > 자동.
@@ -41,10 +45,23 @@ ROUTE_KEY = {"model": "pin", "min_effort": "min_effort", "max_effort": "max_firs
 KIT_DEFAULT = {("work", "min_effort"): "medium", ("work", "max_effort"): "high"}   # auto일 때 적는 키트 기본값(벤치 근거: models.yaml 주석)
 OBJECTIVES = ("quality", "balanced", "economy", "speed")
 AUTO = ("auto", "", "default", "기본", "자동")
+CONC = ["routing", "max_concurrent"]
+
+
+def conc_value(name, val):
+    """동시 상한 값 → None(무제한: 그 키를 지운다) | 0 이상의 정수. 틀리면 SystemExit."""
+    v = str(val).strip().lower()
+    if v in AUTO or v in routing.UNLIMITED:
+        return None
+    if not re.fullmatch(r"\d+", v):
+        raise SystemExit(f"{name}은 0 이상의 정수 | unlimited 중 하나다: {val}")
+    return int(v)
 
 
 # ───────────────────────── YAML 한 값만 고치기(주석·순서 보존)
 def _scalar(v):
+    if isinstance(v, int) and not isinstance(v, bool):
+        return str(v)
     s = "" if v is None else str(v)
     if re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]*", s) and yaml.compose(s).tag == "tag:yaml.org,2002:str":
         return s
@@ -215,6 +232,7 @@ def current(repo, cfg, pol):
     jd = _get(cfg, ["drive", "judge"]) or {}
     out["judge"] = {"model": (f"{jd.get('agent') or ''} {jd.get('model') or ''}".strip() or None), "effort": jd.get("effort") or None}
     out["objective"] = _get(pol, ["routing", "objective"]) or "balanced"
+    out["concurrency"] = routing.concurrent_caps(pol)   # 상한을 적은 구독만. 빈 맵이면 모두 무제한
     return out
 
 
@@ -237,6 +255,8 @@ def show(repo, cfg, pol, cur):
     j = cur["judge"]
     print(f"  {'판단 judge':<12}{j['model'] or 'auto':<24}effort: {j['effort'] or 'auto'}")
     print(f"  목표 objective: {cur['objective']}")
+    cc = cur.get("concurrency") or {}
+    print("  구독별 동시 상한 concurrency: " + (" · ".join(f"{k} {v}" for k, v in cc.items()) + " · 그 밖 무제한" if cc else "무제한"))
     notes = []
     if not pol.get("_present"):
         notes.append("orchestration/models.yaml이 없다: 자동 라우팅을 쓰지 않으므로 기획·구현·검토 설정은 적용되지 않는다")
@@ -248,7 +268,8 @@ def show(repo, cfg, pol, cur):
                      + " ".join(str(rv.get(k)) for k in ("agent", "model", "effort") if rv.get(k)) + ")")
     for n in notes:
         print(f"  참고: {n}")
-    print("바꾸기: setup.py --set <역할>.<항목>=<값|auto> …   예) --set work.model=claude-opus --set review.min_effort=high   · 모델 키: models.py discover")
+    print("바꾸기: setup.py --set <역할>.<항목>=<값|auto> …   예) --set work.model=claude-opus --set review.min_effort=high   · 모델 키: models.py discover"
+          "\n        동시 상한: --set concurrency=unlimited | --set concurrency.<구독>=<수|unlimited>")
 
 
 # ───────────────────────── 쓰기
@@ -257,10 +278,11 @@ def plan_changes(repo, cfg, pol, catalog, sets, dry=False):
     mch, kch, said, warn = [], [], [], []
     judge = dict(_get(cfg, ["drive", "judge"]) or {})
     resolved = None
+    conc = None   # 이 명령 안에서 바뀌어 가는 routing.max_concurrent(같은 구독을 두 번 적어도 마지막이 이긴다)
     for name, raw in sets:
         val = str(raw).strip()
         auto = val.lower() in AUTO
-        if (name == "objective" or name.partition(".")[0] in ("plan", "work", "review")) and not pol.get("_present"):
+        if (name == "objective" or name.partition(".")[0] in ("plan", "work", "review", "concurrency")) and not pol.get("_present"):
             raise SystemExit("orchestration/models.yaml이 없다(자동 라우팅을 쓰지 않는 프로젝트). 기획·구현·검토 설정은 라우팅이 있어야 한다")
         if name == "objective":
             if auto:
@@ -271,8 +293,32 @@ def plan_changes(repo, cfg, pol, catalog, sets, dry=False):
             said.append(f"목표 = {val}")
             continue
         role, _, field = name.partition(".")
+        if role == "concurrency":
+            n = conc_value(name, val)
+            have = _get(pol, CONC)
+            if have is not None and not isinstance(have, dict):
+                raise SystemExit("routing.max_concurrent가 맵이 아니다. models.yaml에서 그 줄을 `max_concurrent: {}`로 고친 뒤 다시 돌린다")
+            conc = dict(have or {}) if conc is None else conc
+            if field:
+                known = list(catalog.get("agents") or {})
+                if known and field not in known:
+                    raise SystemExit(f"{name}: 모르는 구독 {field}. 쓸 수 있는 것: {', '.join(known)}")
+                targets = [field]
+            elif n is None:
+                targets = list(conc)                      # 적혀 있는 상한을 모두 지운다
+            else:                                         # 쓰는 구독마다 같은 수
+                targets = list(dict.fromkeys(list(routing.rcfg(pol, "agents") or catalog.get("agents") or {}) + list(conc)))
+            for ag in targets:
+                if n is None and ag not in conc:
+                    continue
+                mch.append((CONC + [ag], n))
+                conc.pop(ag, None) if n is None else conc.__setitem__(ag, n)
+            said.append(f"동시 상한 {field or '전체'} = {'무제한' if n is None else n}")
+            if n == 0:
+                warn.append(f"{field or '모든 구독'}: 0은 그 구독에 내지 않는다는 뜻이다(무제한은 unlimited)")
+            continue
         if role not in FIELDS or field not in FIELDS[role]:
-            raise SystemExit(f"모르는 설정: {name}. 쓸 수 있는 것: objective, "
+            raise SystemExit(f"모르는 설정: {name}. 쓸 수 있는 것: objective, concurrency[.<구독>], "
                              + ", ".join(f"{r}.{f}" for r in FIELDS for f in FIELDS[r]))
         if field != "model" and not auto and val not in routing.EFFORTS:
             raise SystemExit(f"{name}은 {' | '.join(routing.EFFORTS)} | auto 중 하나다: {val}")
