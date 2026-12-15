@@ -182,6 +182,11 @@ if command -v docker >/dev/null 2>&1; then echo "docker_runtimes=$(docker info -
 """
 
 
+def probe_bytes():
+    """원격 sh에 보낼 탐침 스크립트(바이트, 줄 끝 LF). text 모드로 보내면 Windows에서 줄 끝이 CRLF가 돼 원격 sh가 문법 오류를 낸다."""
+    return REMOTE_PROBE.replace("\r\n", "\n").encode("utf-8")
+
+
 def ssh_probe(name, declared, users=()):
     """ssh로 그 컴퓨터에 들어가 읽기만 한다 → (결과 dict | None, 시도 기록[]). 접속 계정 후보를 차례로 써 본다.
     암호를 묻지 않는다(BatchMode): 키·tailnet 정책으로 들어갈 수 있는 계정만 통과한다."""
@@ -196,7 +201,8 @@ def ssh_probe(name, declared, users=()):
         dest = f"{u}@{target}" if u and "@" not in target else target
         try:
             r = subprocess.run(ssh + ["-o", "BatchMode=yes", "-o", "ConnectTimeout=8", dest, "sh", "-s"],
-                               input=REMOTE_PROBE, capture_output=True, text=True, timeout=45)
+                               input=probe_bytes(), capture_output=True, timeout=45)
+            r.stdout, r.stderr = (x.decode("utf-8", "replace").replace("\r\n", "\n") for x in (r.stdout or b"", r.stderr or b""))
         except (OSError, subprocess.TimeoutExpired) as e:
             tries.append((u, f"실행 실패: {str(e)[:80]}"))
             continue

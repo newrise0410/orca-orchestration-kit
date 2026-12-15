@@ -4382,7 +4382,7 @@ cat > "$W/kf2-workers.json" <<'JSON'
 JSON
 : > "$W/kf2.log"
 o=$($K2 FAKE2_LOG="$W/kf2.log" FAKE2_INBOX="$W/kf2-inbox.json" FAKE2_WORKERS="$W/kf2-workers.json" $KIT bootstrap --target "$G" --step swap --wait 5 2>&1); rc=$?
-check "bootstrap --step swap: 새 매니저 띄우기 → 앞 터미널 닫기 → 기동 보고 확인 → dispatch 해제·답장을 한 번에(마스터 왕복 1회)" bash -c 'test "$1" = 0 && grep -q "교체 끝" <<<"$0" && grep -q "^orchestration worker-start --spec-file" "$2" && grep -q "^terminal close --terminal term_oldmgr" "$2" && grep -q "^orchestration worker-abandon --dispatch ctx_ab00001" "$2" && grep -q "^orchestration reply --id msg_up1" "$2" && grep -q "manager_dispatch: \"ctx_ab00001\"" orchestration/kit.yaml' "$o" "$rc" "$W/kf2.log"
+check "bootstrap --step swap: 새 매니저 띄우기 → 앞 터미널 닫기 → 기동 보고 확인 → dispatch 해제·답장을 한 번에(마스터 왕복 1회)" bash -c 'test "$1" = 0 && grep -q "교체 끝" <<<"$0" && grep -q "^orchestration worker-start --spec-file .* --run run_m2 --json" "$2" && grep -q "^terminal close --terminal term_oldmgr" "$2" && grep -q "^orchestration worker-abandon --dispatch ctx_ab00001" "$2" && grep -q "^orchestration reply --id msg_up1" "$2" && grep -q "manager_dispatch: \"ctx_ab00001\"" orchestration/kit.yaml' "$o" "$rc" "$W/kf2.log"
 check "swap이 띄운 명세: 인계 메모를 읽게 하고, 바뀐 kit.yaml은 새 매니저가 스스로 커밋한다" bash -c 'f="$(git rev-parse --git-common-dir)/orca-kit/MANAGER.launch.md" && grep -q "orchestration/state/handoff/manager.md" "$f" && grep -q "git add -- orchestration/kit.yaml" "$f"'
 echo '{}' > "$W/kf2-inbox.json"; : > "$W/kf2.log"
 o=$($K2 FAKE2_LOG="$W/kf2.log" FAKE2_INBOX="$W/kf2-inbox.json" FAKE2_WORKERS="$W/kf2-workers.json" $KIT bootstrap --target "$G" --step swap --wait 1 2>&1); rc=$?
@@ -5397,6 +5397,12 @@ PY
 : > "$W/kf3-launch.log"; : > "$W/kf3.log"
 o=$($K6 python3 $T/advance.py --dry-run 2>&1)
 check "advance --dry-run: 배경 줄에 넣지 않는다(할 일만 보인다)" bash -c 'grep -q "^\[자동\] X-B1: 구현 통과 → 검토 전에 사전 시험(gate.py --check)" <<<"$0" && python3 orchestration/tools/jobs.py | grep -q "^배경 작업 없음"' "$o"
+# v0.32.2(다른 현장 KF-07): 보류된 작업은 검토를 통과해도 병합 관문에 세우지 않는다
+cp orchestration/tasks.yaml "$W/kf9-tasks.pre-hold"
+python3 $T/task_status.py X-B3 --hold 'merge after X-G1' >/dev/null 2>&1
+o=$($K6 python3 $T/advance.py --dry-run 2>&1)
+python3 $T/task_status.py X-B3 --unhold >/dev/null 2>&1
+check "advance: 보류(hold)된 작업은 검토 통과여도 병합 관문에 세우지 않고 [판단]으로 알린다 — 다른 작업은 그대로" bash -c 'grep -q "^\[판단\] X-B3: 검토 통과(실적 pass) → 보류 중(hold: merge after X-G1)이라 병합 관문을 내지 않았다. 보류를 풀고 python3 orchestration/tools/jobs.py --requeue X-B3 gate" <<<"$0" && ! grep -q "X-B3: .*병합 관문(gate.py\|X-B3: .*관문을 배경" <<<"$0" && grep -q "^\[자동\] X-B1: 구현 통과" <<<"$0" && ! grep -q "hold" <(grep -A14 "id: X-B3" orchestration/tasks.yaml)' "$o"
 t0=$(date +%s); o=$($K6 python3 $T/advance.py 2>&1); rc=$?; t1=$(date +%s)
 check "advance: 사전 시험·병합 관문을 배경 줄에 맡기고 기다리지 않는다 — 검토는 아직 내지 않고, 그 보고는 처리했다고 적지 않는다(다음 실행이 다시 본다)" bash -c 'test "$1" = 0 && grep -q "^\[자동\] X-B1: 구현 통과 → 사전 시험을 배경에 맡겼다" <<<"$0" && grep -q "^\[자동\] X-B2: 구현 통과 → 사전 시험을 배경에 맡겼다" <<<"$0" && grep -q "^\[자동\] X-B3: 검토 통과(실적 pass) → 병합 관문을 배경에 맡겼다" <<<"$0" && grep -q "^\[참고\] 배경 작업: " <<<"$0" && ! grep -q -- "--review" "$2" && python3 -c "
 import json; p = json.load(open(\"orchestration/state/advance.json\"))[\"processed\"]
@@ -6409,6 +6415,93 @@ assert json.load(open(\"orchestration/state/launch_wait.json\"))[\"items\"] == [
 assert not json.load(open(\"orchestration/state/advance.json\")).get(\"waiting\")" && grep -A14 "id: Z-W1" orchestration/tasks.yaml | grep -q "status: running"' "$o" "$rc" "$W/kf3-launch.log" "$sw"
 unset KF8_LOG
 cp "$W/kf8-kit.yaml" orchestration/kit.yaml; cp "$W/kf8-tasks.yaml" orchestration/tasks.yaml; git add -A orchestration docs >/dev/null 2>&1; git commit -qm "kf8 restore" >/dev/null 2>&1
+
+echo "[kf9] v0.32.2 다른 현장(Windows) 피드백: 자식 출력의 글자 꼴 · .sh 실행 · 파일 잠금 없는 장비 · 지킴이 훅 중복 · 원격 탐침 줄 끝 · 매니저 메일 방치 · 교체의 Run"
+check "kitlib: 글자 꼴을 정하지 않은 text 호출은 UTF-8로 읽고 못 읽는 바이트에 죽지 않는다 · Windows에서는 .sh 앞에 Git Bash(System32의 WSL bash는 피한다)" python3 - <<'PY'
+import subprocess, sys; sys.path.insert(0, "orchestration/tools")
+import kitlib
+code = "import sys;sys.stdout.buffer.write(bytes([0xec,0x9e,0x90,0x20,0xff,0x20,0x6f,0x6b]))"
+assert subprocess.run([sys.executable, "-c", code], capture_output=True, text=True).stdout == "자 \ufffd ok"
+assert subprocess.check_output([sys.executable, "-c", code], universal_newlines=True) == "자 \ufffd ok"
+assert subprocess.check_output([sys.executable, "-c", "print(1)"], text=True, encoding="ascii") == "1\n"      # 정한 글자 꼴은 그대로
+assert subprocess.run([sys.executable, "-c", code], capture_output=True).stdout[:3] == b"\xec\x9e\x90"          # 바이트 호출은 그대로
+A = kitlib.sh_argv
+assert A(["C:\\r\\orchestration\\tools\\launch.sh", "--review", "X"], nt=True, bash="B") == ["B", "C:/r/orchestration/tools/launch.sh", "--review", "X"]
+assert A(["x/launch.sh", "X"], nt=False) == ["x/launch.sh", "X"] and A(["python3", "a.sh"], nt=True, bash="B") == ["python3", "a.sh"] and A("a.sh b", nt=True) == "a.sh b"
+git = lambda n: {"git": "C:/PF/Git/cmd/git.exe", "bash": "C:/Windows/System32/bash.exe"}.get(n)
+assert kitlib.bash_exe(nt=True, env={}, which=git, isfile=lambda p: p.replace("\\", "/") == "C:/PF/Git/bin/bash.exe").replace("\\", "/") == "C:/PF/Git/bin/bash.exe"
+assert kitlib.bash_exe(nt=True, env={}, which=lambda n: "C:/Windows/System32/bash.exe" if n == "bash" else None, isfile=lambda p: False) == "bash"
+assert kitlib.bash_exe(nt=True, env={"KIT_BASH": "D:/b.exe"}) == "D:/b.exe" and kitlib.bash_exe(nt=False, env={}) == "bash"
+PY
+check "advance.run_tool · gate.stage: 도구를 띄우지 못해도(OSError) 예외로 끊기지 않는다 — 투입은 실패 한 줄, 관문은 구현 실패(1)가 아닌 중단" python3 - <<'PY'
+import sys; sys.path.insert(0, "orchestration/tools")
+from pathlib import Path
+import advance, gate, tempfile
+rc, o = advance.run_tool(["/nonexistent/launch.sh", "X"], False)
+assert rc == 127 and o.startswith("도구를 띄우지 못했다(launch.sh)"), (rc, o)
+d = Path(tempfile.mkdtemp()); real = gate.T; gate.T = Path("/nonexistent")
+try:
+    rc, _sec, _log, out = gate.stage(".", d, "test", "true", 5, d, False)
+finally:
+    gate.T = real
+assert rc == 127 and out.startswith(gate.NO_RUNNER), (rc, out)
+src = Path("orchestration/tools/gate.py").read_text(encoding="utf-8")
+assert "if rc == 127 and out.startswith(NO_RUNNER)" in src and src.index("out.startswith(NO_RUNNER)") < src.index('return stop(1, f"{name} 실패(rc {rc}')
+PY
+check "jobs: 파일 잠금(fcntl)이 없는 장비에서는 배경 줄을 쓰지 않는다 — 꺼진 것으로 보고 한 줄로 알리며, 실행기를 띄웠다고 하지 않는다" python3 - <<'PY'
+import contextlib, io, os, sys; sys.path.insert(0, "orchestration/tools")
+import kitlib, jobs
+os.environ.pop("KIT_GATE_SYNC", None)   # 이 시험 묶음은 배경 줄을 꺼 두고 돈다
+cfg = kitlib.load_config(kitlib.repo_root(None))
+assert jobs.unsupported_note(cfg) == "" and kitlib.have_flock()
+sys.modules["fcntl"] = None      # import fcntl → ImportError (Windows와 같다)
+try:
+    assert not kitlib.have_flock() and jobs.enabled({"flow": {"gate_background": True}}) is False
+    assert "파일 잠금(fcntl)이 없다" in jobs.unsupported_note({"flow": {"gate_background": True}}) and jobs.unsupported_note({"flow": {"gate_background": False}}) == ""
+    assert jobs.ensure_runner(kitlib.repo_root(None)) is False
+    err = io.StringIO()
+    with contextlib.redirect_stderr(err):
+        assert jobs.run(kitlib.repo_root(None), cfg) == 1
+    assert "배경 실행기를 띄울 수 없다" in err.getvalue(), err.getvalue()
+finally:
+    del sys.modules["fcntl"]
+assert "unsupported_note(cfg)" in open("orchestration/tools/advance.py", encoding="utf-8").read()
+PY
+check "harness: 지킴이 훅은 경로를 '/'로 적고, 역슬래시로 적힌 옛 항목도 자기 것으로 알아봐 다시 깔아도 하나다 · hosts: 탐침 스크립트는 LF 바이트로 보낸다" python3 - "$K" <<'PY'
+import sys; sys.path.insert(0, "orchestration/tools"); sys.path.append(sys.argv[1] + "/tools")   # hosts.py는 키트에서 바로 돈다(프로젝트에 깔리지 않는다)
+import harness, hosts
+old = {"hooks": {"PreToolUse": [{"matcher": "x", "hooks": [{"type": "command", "command": 'python3 "C:\\\\Users\\\\u\\\\p\\\\orchestration\\\\tools\\\\guard.py" --mode hint'}]},
+                                {"matcher": "x", "hooks": [{"type": "command", "command": 'python3 "C:\\Users\\u\\p\\orchestration\\tools\\guard.py" --mode hint'}]},
+                                {"matcher": "o", "hooks": [{"type": "command", "command": "other"}]}]}}
+e = harness._guard_entry("/r", "hint")
+new = harness._merge_guard(old, e)
+cmds = [h["command"] for x in new["hooks"]["PreToolUse"] for h in x["hooks"]]
+assert cmds == ["other", 'python3 "/r/orchestration/tools/guard.py" --mode hint'], cmds
+assert harness._merge_guard(new, e) == new and "\\" not in e["hooks"][0]["command"]
+b = hosts.probe_bytes()
+assert isinstance(b, bytes) and b"\r" not in b and b.count(b"\n") > 5
+assert "input=probe_bytes()" in open(sys.argv[1] + "/tools/hosts.py", encoding="utf-8").read()
+PY
+check "정지 점검: 작업 Run 메일함에 오래 남은 미처리 메일(매니저 방치)과 메일함 조회 실패를 줄로 올린다 — 마스터 메일함 줄은 그대로 · mail_stale_hours 0이면 끈다" python3 - <<'PY'
+import sys, time; sys.path.insert(0, "orchestration/tools")
+import status
+iso = lambda ago: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - ago))
+m = lambda ago: {"id": "m", "type": "worker_done", "created_at": iso(ago), "handled": False}
+class D(dict):
+    def __missing__(self, k):
+        return []
+S = lambda mail, h=2: D({"orca": D({"mail": mail, "workers": [], "settled": {}, "error": None}), "_cfg": {"status": {"mail_stale_hours": h}}, "tasks": {}})
+def L(mail, h=2):
+    return [x for x in status.stall_lines(S(mail, h), 60) if "메일" in x]
+w = {"매니저(작업 Run)": {"run": "run_w", "error": None, "unhandled": [m(8 * 3600), m(3 * 3600), m(600)]}}
+ln = L(w)
+assert len(ln) == 1 and ln[0].startswith("매니저 메일 미처리 2건(가장 오래된 것 8시간째)") and "advance.py --tick" in ln[0], ln
+assert L(w, 0) == [] and L({"매니저(작업 Run)": {"run": "run_w", "error": None, "unhandled": [m(600)]}}) == []
+ln = L({"마스터": {"run": "run_m", "error": None, "unhandled": [m(5 * 3600)]}})
+assert len(ln) == 1 and ln[0].startswith("마스터 메일 미처리 1건") and "run:run_m" in ln[0], ln
+ln = L({"매니저(작업 Run)": {"run": "run_w", "error": "'cp949' codec can't decode byte 0xe2", "unhandled": []}})
+assert len(ln) == 1 and ln[0].startswith("매니저(작업 Run) 메일함 조회 실패: 'cp949' codec") and "run:run_w" in ln[0], ln
+PY
 cp "$W/kf5-launch.real" orchestration/tools/launch.sh
 cd "$W"
 

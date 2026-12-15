@@ -12,6 +12,87 @@ import sys
 import time
 from pathlib import Path
 
+
+# ───────────────────────── 이식성(Windows): 자식 프로세스의 글자 꼴 · 셸 스크립트 실행
+# 현장(Windows 11, 시스템 코드페이지 cp949): text=True로 읽은 자식 출력(UTF-8)을 cp949로 풀다 죽어 메일함·워커 조회가 통째로 실패했다.
+# 또 .sh 파일은 직접 실행하지 못한다(WinError 193) — launch.sh·run_logged.sh를 부르는 자리마다 바퀴가 끊겼다.
+# 부르는 자리가 여든 곳이라 한곳에서 기본값을 정한다: 글자 꼴을 정하지 않은 text 호출은 UTF-8(못 읽는 바이트는 바꿔 읽는다), Windows의 .sh는 bash로.
+def bash_exe(nt=None, env=None, which=shutil.which, isfile=os.path.isfile):
+    """셸 스크립트를 돌릴 bash. Windows에서는 Git Bash를 찾는다(System32의 bash는 WSL이라 Windows 경로를 받지 못한다)."""
+    nt = (os.name == "nt") if nt is None else nt
+    env = os.environ if env is None else env
+    if env.get("KIT_BASH"):
+        return env["KIT_BASH"]
+    if not nt:
+        return "bash"
+    cands = []
+    git = which("git")
+    if git:   # …\Git\cmd\git.exe → …\Git\bin\bash.exe
+        root = os.path.dirname(os.path.dirname(git))
+        cands += [os.path.join(root, "bin", "bash.exe"), os.path.join(root, "usr", "bin", "bash.exe")]
+    for base in (env.get("ProgramFiles"), env.get("ProgramFiles(x86)"), env.get("LocalAppData") and os.path.join(env["LocalAppData"], "Programs")):
+        if base:
+            cands.append(os.path.join(base, "Git", "bin", "bash.exe"))
+    for c in cands:
+        if isfile(c):
+            return c
+    w = which("bash")
+    if w and "system32" not in w.lower():
+        return w
+    return "bash"
+
+
+def sh_argv(args, nt=None, bash=None):
+    """실행 인자 목록의 첫 칸이 .sh면 Windows에서는 앞에 bash를 붙인다. 그 밖에는 그대로."""
+    nt = (os.name == "nt") if nt is None else nt
+    if not nt or not isinstance(args, (list, tuple)) or not args:
+        return args
+    head = str(args[0])
+    if not head.lower().endswith(".sh"):
+        return args
+    return [bash or bash_exe(nt=True), head.replace("\\", "/"), *args[1:]]
+
+
+def _portable_subprocess():
+    if getattr(subprocess.Popen, "_kit_portable", False):
+        return
+    orig = subprocess.Popen.__init__
+
+    def init(self, *a, **k):
+        if (k.get("text") or k.get("universal_newlines")) and not k.get("encoding"):
+            k["encoding"] = "utf-8"
+            k.setdefault("errors", "replace")
+        if os.name == "nt" and not k.get("shell"):
+            if a:
+                a = (sh_argv(a[0]),) + tuple(a[1:])
+            elif "args" in k:
+                k["args"] = sh_argv(k["args"])
+        orig(self, *a, **k)
+
+    subprocess.Popen.__init__ = init
+    subprocess.Popen._kit_portable = True
+    if os.name == "nt":
+        os.environ.setdefault("PYTHONUTF8", "1")          # 자식 파이썬(도구가 부르는 도구)도 UTF-8로 쓰고 읽는다
+        os.environ.setdefault("PYTHONIOENCODING", "utf-8")
+        for s in (sys.stdout, sys.stderr):                 # 이 프로세스의 출력을 부모 도구가 파이프로 읽을 때
+            try:
+                if s is not None and not s.isatty():
+                    s.reconfigure(encoding="utf-8", errors="replace")
+            except (AttributeError, ValueError, OSError):
+                pass
+
+
+_portable_subprocess()
+
+
+def have_flock():
+    """파일 잠금(fcntl)을 쓸 수 있는가. Windows에는 없다 — 잠금에 기대는 배경 실행(jobs.py)은 쓰지 않는다."""
+    try:
+        import fcntl  # noqa: F401
+        return True
+    except ImportError:
+        return False
+
 # 키트가 약속하는 가장 낮은 파이썬(macOS 기본 /usr/bin/python3). 도구는 이 판에서 컴파일·실행돼야 한다(tests/compat.py가 확인).
 MIN_PYTHON = (3, 9)
 if sys.version_info < MIN_PYTHON:  # pragma: no cover

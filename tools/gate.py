@@ -539,6 +539,9 @@ def flaky_text(rows, n=3):
     return f"{len(rows)}개 — " + " · ".join(f"{k[-70:]} {c}회" for k, c, _, _ in rows[:n]) + (" …" if len(rows) > n else "")
 
 
+NO_RUNNER = "실행기를 띄우지 못했다"
+
+
 def stage(repo, wt, name, cmd, limit, logdir, slot):
     """명령 하나를 run_logged로. (rc, 초, 로그 경로, 출력 끝)"""
     log = logdir / f"{name}.log"
@@ -546,7 +549,10 @@ def stage(repo, wt, name, cmd, limit, logdir, slot):
     if slot:
         args = [str(T / "slot.sh"), "test", "--"] + args
     t0 = time.time()
-    p = subprocess.run(args, cwd=str(wt), capture_output=True, text=True)
+    try:
+        p = subprocess.run(args, cwd=str(wt), capture_output=True, text=True)
+    except OSError as e:   # 실행기를 띄우지 못했다(Windows에서 bash를 못 찾음 등): 시험 실패(rc 1)가 아니라 중단(rc 2)으로 올린다
+        return 127, time.time() - t0, log, f"{NO_RUNNER}({Path(str(args[0])).name}): {e}"
     return p.returncode, time.time() - t0, log, (p.stdout + p.stderr).strip()
 
 
@@ -818,6 +824,8 @@ def run_one(repo, cfg, tasks, tid, a):
                     return stop(6, f"시험 요약은 실패 0인데 종료 코드 {rc}(두 번 돌려 같다, {sec:.0f}초) — 구현 탓으로 보지 않는다 · HEAD {head[:9]} · 로그 {log}\n"
                                    + "\n".join(out.splitlines()[-4:]))
             again = ""
+            if rc == 127 and out.startswith(NO_RUNNER):   # 구현 탓이 아니다: 보완을 내지 않게 실패(1)가 아니라 중단(2)으로
+                return stop(2, f"{name}: {out}" + (" — Git Bash가 필요하다(경로를 KIT_BASH에 적을 수 있다)" if os.name == "nt" else ""))
             if rc not in (0, 124, 126, 127) and name == "test" and flaky_n:
                 # 실패한 시험만 한 번 따로 다시 돌린다: 관문 여럿이 함께 도는 부하에서만 떨어지는 시험(시간 단정 등)이 있다(현장: 부하 27.6에서 1건 실패, 혼자서는 3/3 통과)
                 ft = failed_tests(log)

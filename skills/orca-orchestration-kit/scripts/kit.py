@@ -689,7 +689,7 @@ def close_old_manager(orca, mr, dry):
         print(f"  앞 매니저 터미널 닫기 실패({str(e)[:120]}) → 이미 닫혔는지 `orca terminal list`로 확인한다")
 
 
-def swap_finish(target, mr, wr, did, wait_s, dry):
+def swap_finish(target, mr, wr, did, wait_s, dry, also=""):
     """새 매니저의 기동 보고('매니저 기동…' 질문)를 마스터 메일함에서 기다렸다가 dispatch를 해제한다.
     전에는 마스터가 띄우고 턴을 끝낸 뒤 보고에 깨어나 abandon을 따로 불렀다(교체 한 번에 마스터 왕복 2회)."""
     sys.path.insert(0, str(KIT_ROOT / "tools"))
@@ -701,12 +701,14 @@ def swap_finish(target, mr, wr, did, wait_s, dry):
     t0, hit = time.time(), None
     print(f"  새 매니저의 기동 보고를 기다린다(최대 {wait_s}초) …", flush=True)
     while True:
-        p = subprocess.run([orca_cmd(), "orchestration", "inbox", "--terminal", f"run:{mr}", "--limit", "30", "--full", "--json"],
-                           capture_output=True, text=True)
-        try:
-            msgs = (json.loads(p.stdout or "{}").get("result") or {}).get("messages") or []
-        except ValueError:
-            msgs = []
+        msgs = []
+        for rid in dict.fromkeys(r for r in (mr, also) if r):   # 마스터 Run과, 새 매니저의 dispatch가 붙은 Run(다르면)
+            p = subprocess.run([orca_cmd(), "orchestration", "inbox", "--terminal", f"run:{rid}", "--limit", "30", "--full", "--json"],
+                               capture_output=True, text=True)
+            try:
+                msgs += (json.loads(p.stdout or "{}").get("result") or {}).get("messages") or []
+            except ValueError:
+                pass
         for m in msgs:
             ts = kitlib.msg_epoch(m)
             if "매니저 기동" in str(m.get("subject") or "") and (not ts or ts >= t0 - 30) and kitlib.msg_handled(m) is not True:
@@ -1049,8 +1051,10 @@ def cmd_bootstrap(a):
             launch.parent.mkdir(parents=True, exist_ok=True)
             launch.write_text(spec, encoding="utf-8")
         # 기존 워크트리(path:)에는 --name·--display-name 같은 생성 플래그를 주면 Orca가 거부한다
+        # 마스터 Run에 띄운다: --run이 없으면 이 명령을 돌린 터미널의 Run에 붙는다 — 그 터미널이 마스터 Run에 묶여 있지 않으면
+        # 새 매니저의 기동 보고가 다른 Run으로 가고(dispatch_run_mismatch) swap이 시간 초과로 끝났다(현장)
         start = ["orchestration", "worker-start", "--spec-file", str(launch), "--task-title", "작업관리 매니저",
-                 "--agent", orca.get("agent") or "claude", "--worktree", f"path:{target}", "--json"]
+                 "--agent", orca.get("agent") or "claude", "--worktree", f"path:{target}"] + (["--run", mr] if mr else []) + ["--json"]
         # 매니저의 모델을 고정한다: 안 주면 그 계정의 기본 모델로 뜨는데, 누가 세션에 /model을 보내면 그 기본값이 바뀐다(현장)
         mm, me = str(orca.get("manager_model") or "").strip(), str(orca.get("manager_effort") or "").strip()
         if mm:
@@ -1061,17 +1065,27 @@ def cmd_bootstrap(a):
             out = run_orca(start, dry)
         except SystemExit as e:
             # Orca에 등록되지 않은 저장소(새로 만든 프로젝트)면 path: 선택자를 찾지 못한다 → 등록하고 한 번 더
-            if "selector_not_found" not in str(e):
+            if "selector_not_found" in str(e):
+                print("  이 저장소가 Orca에 등록돼 있지 않다 → 등록하고 다시 띄운다")
+                run_orca(["repo", "add", "--path", str(target), "--json"], dry)
+                out = run_orca(start, dry)
+            elif mr and "--run" in start:
+                # Run을 지정한 기동을 Orca가 거절했다(이 터미널이 그 Run에 쓸 수 없는 경우 등) → 종전처럼 이 터미널의 Run에 띄운다
+                print(f"  마스터 Run({mr})을 지정한 기동을 Orca가 받지 않았다({str(e)[:140]}) → Run 지정 없이 다시 띄운다")
+                i = start.index("--run")
+                start = start[:i] + start[i + 2:]
+                out = run_orca(start, dry)
+            else:
                 raise
-            print("  이 저장소가 Orca에 등록돼 있지 않다 → 등록하고 다시 띄운다")
-            run_orca(["repo", "add", "--path", str(target), "--json"], dry)
-            out = run_orca(start, dry)
         did = (re.findall(r"ctx_[0-9a-f]{6,}", out) or ["<manager_dispatch>"])[0]
+        got_run = next((r for r in re.findall(r"run_[0-9a-f]{6,}", out) if r != mr), "")   # Orca가 다른 Run에 붙였으면 거기도 본다
+        if got_run:
+            print(f"  참고: 새 매니저의 dispatch가 마스터 Run({mr})이 아니라 {got_run}에 붙었다 → 기동 보고를 두 Run에서 기다린다")
         if a.handover:      # 새 매니저가 뜬 것을 확인한 뒤에 앞 터미널을 닫는다(띄우기가 실패하면 앞 세션이 남아 있어야 한다)
             close_old_manager(orca, mr, dry)
         set_kit_yaml(target, "manager_dispatch", did, dry)
         if swap:
-            return swap_finish(target, mr, orca.get("work_run"), did, a.wait, dry)
+            return swap_finish(target, mr, orca.get("work_run"), did, a.wait, dry, also=got_run)
         if a.handover:
             print("  → 턴을 끝내고 새 매니저의 '매니저 기동(교체)' 질문(마스터 Run 메일함)을 기다린 뒤 --step abandon (작업 Run은 그대로라 --work-run을 주지 않는다).")
         else:

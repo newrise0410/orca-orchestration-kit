@@ -1158,12 +1158,22 @@ def stall_lines(s, stale_min):
     # 마스터 메일함에 오래 남은 미처리 메일: Orca 알림이 빠지면 마스터가 따로 확인할 때까지 아무도 읽지 않는다(현장)
     stale_h = float(kitlib.cfg_get(s.get("_cfg") or {}, "status.mail_stale_hours", 2) or 0)
     for label, m in o["mail"].items():
-        if not label.startswith("마스터") or not stale_h:
+        if m.get("error"):   # 조회가 실패하면 그 바퀴는 메일을 못 읽는다 — 자동 전이가 말없이 멈춘다(현장: 글자 꼴 오류로 '조회 실패: None')
+            lines.append(f"{label} 메일함 조회 실패: {' '.join(str(m['error']).split())[:120]} → 이 동안 메일·워커 보고를 읽지 못한다. "
+                         f"orca orchestration inbox --terminal run:{m['run']} --limit 5 로 직접 확인한다")
+            continue
+        if not stale_h:
             continue
         old = sorted(now - kitlib.msg_epoch(x) for x in m["unhandled"] if 0 < kitlib.msg_epoch(x) < now - stale_h * 3600)
-        if old:
+        if not old:
+            continue
+        if label.startswith("마스터"):
             lines.append(f"마스터 메일 미처리 {len(old)}건(가장 오래된 것 {old[-1] / 3600:.0f}시간째): 알림이 빠졌을 수 있다 → "
                          f"orca orchestration inbox --terminal run:{m['run']} --limit 50 으로 직접 읽고 답한다")
+        else:   # 작업 Run: 매니저가 받을 메일(워커 보고·마스터의 답)이 쌓여 있다 — 매니저가 깨어나지 않았다(현장: 밤새 8시간, 관문 셋이 서 있었다)
+            lines.append(f"매니저 메일 미처리 {len(old)}건(가장 오래된 것 {old[-1] / 3600:.0f}시간째): 매니저가 알림을 받지 못했거나 멈췄다 → "
+                         "매니저 터미널에 한 줄 보내 깨운다(orca terminal send … 'python3 orchestration/tools/advance.py --tick'). "
+                         "터미널이 없으면 kit.py bootstrap --step swap")
     qs = {q["dispatch"]: q for q in s.get("quota_stalls") or []}
     tsd = {x["dispatch"]: x for x in s.get("turn_stops") or []}
     for x in tsd.values():
