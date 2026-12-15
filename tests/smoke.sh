@@ -353,18 +353,38 @@ $M cooldown claude --min 30 --reason '사용량 한도' >/dev/null
 o=$($M route F-01 2>&1)
 check "쿨다운 구독은 제외" bash -c '! grep -q "^\[F-01\] claude-" <<<"$0" && grep -q "쿨다운" <<<"$0"' "$o"
 $M cooldown --clear claude >/dev/null
-sedi 's/^    codex: 4$/    codex: 0/' orchestration/models.yaml
+# v0.32.1: 구독별 동시 상한은 기본이 무제한이다(max_concurrent: {}). 묶을 때만 setup.py --set concurrency…로 적는다
+cp orchestration/models.yaml "$W/models.nocap"
+o=$(python3 $T/setup.py 2>&1)
+check "models.yaml 기본: 구독별 동시 상한 없음(max_concurrent: {}) — setup이 '무제한'으로 보이고 라우팅은 진행 수와 무관하게 고른다" python3 - "$o" <<'PY'
+import sys; sys.path.insert(0, "orchestration/tools")
+import kitlib, routing
+assert "구독별 동시 상한 concurrency: 무제한" in sys.argv[1], sys.argv[1]
+assert any(l == "  max_concurrent: {}" for l in open("orchestration/models.yaml", encoding="utf-8").read().splitlines())
+repo = kitlib.repo_root(None); cfg = kitlib.load_config(repo)
+cat, pol = routing.load(repo)
+assert routing.concurrent_caps(pol) == {}
+_, tasks = kitlib.all_tasks(repo, cfg)
+d = routing.route(repo, cfg, "F-01", tasks, catalog=cat, pol=pol, extra_running={a: 50 for a in cat["agents"]})
+assert d.get("key") and not d.get("cap_blocked") and not d.get("overcommit"), d
+P = lambda v: routing.concurrent_caps({"routing": {"max_concurrent": v}})
+assert P({"a": 4, "b": "unlimited", "c": None, "d": -1, "e": 0, "f": "무제한", "g": "3", "h": "x", "i": True}) == {"a": 4, "e": 0, "g": 3}
+assert P(None) == {} and P("unlimited") == {} and P(4) == {}
+PY
+python3 $T/setup.py --set concurrency.codex=0 >/dev/null 2>&1
 o=$($M route --review F-03 2>&1)
 check "동시 상한이 찬 구독은 제외" bash -c '! head -1 <<<"$0" | grep -q "→ codex " && grep -q "동시 상한" <<<"$0"' "$o"
 cp orchestration/models.yaml "$W/models.pre-cap"
-sedi 's/^    claude: 4$/    claude: 0/; s/^    antigravity: 2$/    antigravity: 0/; s/^    grok: 2$/    grok: 0/' orchestration/models.yaml
+o=$(python3 $T/setup.py --set concurrency=0 2>&1)
+check "setup --set concurrency=<수>: 쓰는 구독마다 그 수를 적는다(0이면 '내지 않는다'는 뜻임을 알린다)" bash -c 'grep -q "동시 상한 전체 = 0" <<<"$0" && grep -q "0은 그 구독에 내지 않는다" <<<"$0" && grep -q "^  max_concurrent: {.*claude: 0" orchestration/models.yaml'  "$o"
 o=$($M route --json F-01 2>/dev/null)
 check "모든 구독이 동시 상한이면 넘겨 내지 않고 후보 없음(cap_blocked) — 기다린다" python3 -c "import json,sys;d=json.loads(sys.argv[1]);sys.exit(0 if d.get('key') is None and d.get('cap_blocked') and any('동시 상한' in v for v in d['excluded'].values()) else 1)" "$o"
 sedi 's/^  overcommit: 0 .*/  overcommit: 1/' orchestration/models.yaml
 o=$($M route --json F-01 2>/dev/null); o2=$($M route F-01 2>&1)
 check "routing.overcommit: 1이면 상한 + 1까지 넘겨 내고 결정에 '상한 초과 투입'을 적는다" bash -c 'python3 -c "import json,sys;d=json.loads(sys.argv[1]);sys.exit(0 if d.get(\"key\") and d.get(\"overcommit\") is True else 1)" "$0" && grep -q "상한 초과 투입(routing.overcommit)" <<<"$1"' "$o" "$o2"
 cp "$W/models.pre-cap" orchestration/models.yaml
-sedi 's/^    codex: 0$/    codex: 4/' orchestration/models.yaml
+o=$(python3 $T/setup.py --set concurrency=unlimited 2>&1); o2=$(python3 $T/setup.py --set concurrency.nope=2 2>&1; python3 $T/setup.py --set concurrency.codex=many 2>&1)
+check "setup --set concurrency=unlimited: 적힌 상한을 모두 지워 처음 파일로 돌아간다(주석·바이트까지) · 모르는 구독·틀린 값은 거절" bash -c 'grep -q "동시 상한 전체 = 무제한" <<<"$0" && cmp -s orchestration/models.yaml "$2" && grep -q "모르는 구독 nope" <<<"$1" && grep -q "0 이상의 정수 | unlimited" <<<"$1"' "$o" "$o2" "$W/models.nocap"
 sedi 's/^  agents: .*/  agents: [codex]/' orchestration/models.yaml
 o=$($M route F-01 2>&1)
 check "routing.agents 밖 구독은 안 씀" bash -c 'grep -q "^\[F-01\] codex-" <<<"$0"' "$o"
@@ -451,7 +471,7 @@ o=$(ORCA_CLI_COMMAND="$W/fake-orca-q" $M quota 2>&1)
 check "quota: 소진 제외(초기화 시각·다른 계정 힌트) · 묶음·Fable 주간 · 세션 벌점 · 곧 초기화+주간 여유 가점" bash -c 'grep -q "codex-sol .*제외: codex 세션 한도 100% 소진 (.* 초기화) · 다른 codex 계정은 여유" <<<"$0" && grep -q "claude-fable .*제외: claude Fable 주간" <<<"$0" && ! grep -q "claude-opus .*제외" <<<"$0" && grep -q "agy-gemini-neon .*-" <<<"$0" && grep -q "agy-claude-opus .*+0.20 (주간 한도 정보 없음" <<<"$0" && grep -q "grok .*+0.86 (주간 90% 남고.*주간 여유 90%" <<<"$0"' "$o"
 check "quota 캐시: 숫자만(계정 이메일 없음)" bash -c 'test -f orchestration/state/quota_cache.json && ! grep -q "@" orchestration/state/quota_cache.json'
 python3 $T/dashboard/build.py --out $W/dash-q.html >/dev/null 2>&1
-check "대시보드: 구독 칩에 잔여 한도(캐시) · 소진 구독은 쿨다운 칩" bash -c 'grep -q "Grok <b>0/2</b> <span class=\"muted small\">주 10%" $0 && grep -q "Codex <span class=\"small\">한도 소진 · " $0' "$W/dash-q.html"
+check "대시보드: 구독 칩에 잔여 한도(캐시) · 상한 없는 구독은 진행/∞ · 소진 구독은 쿨다운 칩" bash -c 'grep -q "Grok <b>0/∞</b> <span class=\"muted small\">주 10%" $0 && grep -q "Codex <span class=\"small\">한도 소진 · " $0' "$W/dash-q.html"
 o=$($M route --json X-DOC 2>/dev/null)
 check "route: 캐시된 한도로 소진 구독 제외" python3 -c "import json,sys;d=json.loads(sys.argv[1]);sys.exit(0 if d['agent']!='codex' and any('한도' in v for v in d['excluded'].values()) else 1)" "$o"
 rm -f orchestration/state/quota_cache.json
@@ -4617,8 +4637,11 @@ W = sys.argv[1]
 json.dump([{"dispatchId": f"ctx_g{i}", "taskId": "task_x", "state": "running", "liveness": "live", "terminal": f"term_g{i}", "terminalState": "active",
             "workspace": f"rid::{W}/none{i}"} for i in (1, 2, 3)], open(f"{W}/kf3-workers.json", "w"))
 PY
+o0=$($K3 python3 $T/status.py --no-read 2>&1)   # 상한을 적지 않은 구독(기본): 진행 수만
+python3 $T/setup.py --set concurrency.grok=2 >/dev/null 2>&1
 o=$($K3 python3 $T/status.py --no-read 2>&1)
-check "현황: 상한을 넘겨 도는 구독은 '(초과 투입)'으로 적고, 검토 회차 줄을 보인다" bash -c 'grep -q "grok 3/2(초과 투입)" <<<"$0" && grep -q "^## 검토 회차: 끝난 작업 1건 평균 3회" <<<"$0"' "$o"
+python3 $T/setup.py --set concurrency.grok=unlimited >/dev/null 2>&1
+check "현황: 상한 없는 구독은 진행 수만 · 상한을 넘겨 도는 구독은 '(초과 투입)'으로 적고, 검토 회차 줄을 보인다" bash -c 'grep -q "^## 모델: 진행 .*grok 3\( \|$\)" <<<"$1" && ! grep -q "초과 투입" <<<"$1" && grep -q "grok 3/2(초과 투입)" <<<"$0" && grep -q "^## 검토 회차: 끝난 작업 1건 평균 3회" <<<"$0"' "$o" "$o0"
 cp "$W/kf3-launch.real" orchestration/tools/launch.sh
 cd "$W"
 
@@ -4824,7 +4847,8 @@ o=$($K4 python3 $T/mail.py msg_q1 2>&1); o2=$($K4 python3 $T/mail.py 2>&1)
 check "mail.py <msg_id>: 한 건의 본문(3천 자 상한) · 새 메일이 없으면 그렇게 말한다" bash -c 'grep -q "^msg_q1 \[question\] 방침 변경" <<<"$0" && grep -q "chars: --full" <<<"$0" && test "${#0}" -lt 3300 && grep -q "^새 메일 없음" <<<"$1"' "$o" "$o2"
 
 # ── 한 줄 조회
-mkdir -p docs/07_process; printf '# 의사결정기록\n| 번호 | 결정 | 결정자 |\n|---|---|---|\n| D-07 | X-C1 허용 목록으로 전환 | 매니저 |\n| D-08 | 다른 결정 | 사용자 |\n' > docs/07_process/02_의사결정기록_20261214.md
+mkdir -p docs/07_process; rm -f docs/07_process/02_의사결정기록_*.md   # init이 만든 오늘 날짜 문서를 치운다(날짜가 다르면 문서가 둘이 된다)
+printf '# 의사결정기록\n| 번호 | 결정 | 결정자 |\n|---|---|---|\n| D-07 | X-C1 허용 목록으로 전환 | 매니저 |\n| D-08 | 다른 결정 | 사용자 |\n' > docs/07_process/02_의사결정기록_20261214.md
 o=$(python3 $T/look.py X-C1 2>&1); o2=$(python3 $T/look.py D-08 2>&1); o3=$(python3 $T/look.py 없는것zz 2>&1); rc3=$?
 check "look: ID로 작업 한 줄 · 카드의 다음 행동 · 결정 기록의 그 줄만 본다(없으면 1)" bash -c 'grep -q "^task X-C1: review · 카드 시험" <<<"$0" && grep -q "^  next: auto: review launched" <<<"$0" && grep -q "02_의사결정기록_20261214.md:4: | D-07 | X-C1 허용 목록으로 전환" <<<"$0" && ! grep -q "D-08" <<<"$0" && grep -q "D-08 | 다른 결정" <<<"$1" && ! grep -q "D-07" <<<"$1" && test "$3" = 1' "$o" "$o2" "$o3" "$rc3"
 

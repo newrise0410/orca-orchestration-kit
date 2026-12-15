@@ -118,7 +118,7 @@ flow:
   tick:                        # advance.py --tick(매니저의 한 바퀴: 전이 → 투입 → 상태 커밋 → 정지 점검을 한 번의 호출로)
     max_minutes: 5             # 한 실행이 이 분을 넘기면 남은 보고는 다음 실행으로 넘긴다(투입·커밋·정지 점검이 뒤에 밀리지 않게). 0이면 끔
     launch: true               # 투입 가능한 작업을 스스로 낸다
-    max_running: 6             # running·review(hold 제외) 작업이 이만큼이면 더 내지 않는다(구독별 상한은 models.yaml routing.max_concurrent)
+    max_running: 6             # running·review(hold 제외) 작업이 이만큼이면 더 내지 않는다(구독별 상한은 기본 무제한. 묶으려면 models.yaml routing.max_concurrent)
     mail: true                 # 끝에 새 메일을 한 건에 한 줄로 요약해 보인다(worker_done 제외. orca orchestration check를 따로 부르지 않는다)
     commit: true               # tasks.yaml·specs·state 변경을 [L0] advance: … 로 커밋(경로 지정. 도구·템플릿·세션 문서는 담지 않는다)
   gate:                        # tools/gate.py <ID>: req → 통합 브랜치 병합·build·전체 시험·기록·반영을 한 번에(판단 없이 순서만)

@@ -1269,7 +1269,7 @@ def collect_models(repo, tasks):
         pass
     running = routing.running_by_agent(rows, raw)
     cools = routing.read_cooldowns(repo)
-    caps = routing.rcfg(pol, "max_concurrent") or {}
+    caps = routing.concurrent_caps(pol)
     allow = routing.rcfg(pol, "agents")
     usage = routing.orca_usage(1)
     quota = routing.read_quota(repo, net=False) if routing.quota_cfg(pol)["enabled"] else {}   # 캐시만(Orca에 묻지 않는다)

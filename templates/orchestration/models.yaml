@@ -3,7 +3,7 @@
 # launch.sh는 작업에 agent/model이 없으면 여기 정책으로 (에이전트, 모델, effort)를 고른다.
 #   1) 작업 분류: 계층·쓰기 범위·완료 조건 수·어려운 말·성능 측정·선행 수 → 난이도 1~5와 태그
 #   2) 후보 점수: 능력 부족 벌점(품질 = 벤치마크) + 구독 소모·느림 벌점(목표별 가중) + 강점 가점 + 실적(학습) − 부하 − 잔여 한도 빠듯
-#   3) 제외: 설치 안 된 CLI, 모델 목록에 없는 모델, 쿨다운, 한도 소진, 동시 상한(모두 차면 기다린다), min_quality
+#   3) 제외: 설치 안 된 CLI, 모델 목록에 없는 모델, 쿨다운, 한도 소진, 동시 상한(max_concurrent로 묶었을 때만. 모두 차면 기다린다), min_quality
 # 확인: python3 orchestration/tools/models.py discover | update | plan | route <ID> | stats
 # 모델 판: 카탈로그 family:(예: gpt-{v}-sol)가 CLI 목록에서 가장 높은 판을 고른다. 여기 models:에서 model을 직접 정하면 그 항목은 고정된다
 # 우선순위: launch.sh --agent/--model > 작업 항목 agent/model(route: <카탈로그 키>) > kit.yaml review.* (검토) > 이 라우팅 > kit.yaml orca.agent
@@ -25,12 +25,12 @@ routing:
     work: medium
   max_first_effort:            # 첫 시도의 effort 상한(앞선 시도가 실패한 작업·objective: quality에는 적용 안 함). 비우면 제한 없음
     work: high
-  overcommit: 0                # 쓸 구독이 모두 동시 상한일 때 구독마다 몇 개까지 넘겨 낼지. 0(기본): 넘기지 않고 기다린다(자리가 나면 advance.py가 다시 낸다) · N: 상한 + N까지
-  max_concurrent:              # 구독별 동시 워커 상한 (한도 보호). 모두 차면 기다린다(overcommit)
-    claude: 4
-    codex: 4
-    antigravity: 2
-    grok: 2
+  # 구독별 동시 워커 상한. 기본은 무제한({}): 동시 수를 묶어도 한도는 늦게 찰 뿐이고, 찼을 때 할 일(다른 구독으로 전환·추가 결제·정지)은
+  #   어차피 그때 정한다(아래 quota.hard_percent·on_exhausted). 전체 동시 수는 kit.yaml flow.tick.max_running이, 장비별 에이전트 수·메모리·부하는 hosts.py 정책이 본다.
+  #   묶으려면 {claude: 4, codex: 4}처럼 적는다(적지 않은 구독은 무제한 · 0: 그 구독에는 내지 않는다).
+  #   바꾸기: orchestration/tools/setup.py --set concurrency.claude=4 | --set concurrency=unlimited
+  max_concurrent: {}
+  overcommit: 0                # max_concurrent로 묶은 구독이 모두 찼을 때 구독마다 몇 개까지 넘겨 낼지. 0(기본): 넘기지 않고 기다린다(자리가 나면 advance.py가 다시 낸다) · N: 상한 + N까지
   cross_review: true           # 검토 워커는 구현한 구독과 다른 쪽을 우선(같은 맹점을 덜 공유). model: 독립 구독이 모자랄 때 같은 구독의 다른 모델 허용(한도 전환에서도). false: 안 봄
   escalate_on_retry: true      # 앞선 시도가 실패한 작업은 난이도를 올리고 실패한 모델을 피한다
   learn: true                  # 투입 결과(dispatch.tsv × tasks.yaml × 검토 판정)로 모델 점수를 보정

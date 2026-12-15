@@ -584,7 +584,7 @@ def collect(repo, cfg, a):
         except (OSError, json.JSONDecodeError):
             out["quota_waits"] = {}
         out["models"] = {"enabled": routing.enabled(pol), "running": by,
-                         "caps": routing.rcfg(pol, "max_concurrent") or {}, "cooldowns": routing.read_cooldowns(repo)}
+                         "caps": routing.concurrent_caps(pol), "cooldowns": routing.read_cooldowns(repo)}
     except Exception as e:  # noqa: BLE001 — 현황은 라우팅 설정이 깨져도 나와야 한다
         out["models"] = {"error": str(e)[:160]}
     return out

@@ -108,6 +108,29 @@ def rcfg(pol, key, default=None):
     return (pol.get("routing") or {}).get(key, default)
 
 
+UNLIMITED = ("unlimited", "무제한", "inf", "infinite", "none", "off", "no", "-", "")   # max_concurrent에 적으면 상한 없음
+
+
+def concurrent_caps(pol):
+    """구독별 동시 워커 상한 {구독: 정수} — 상한이 있는 구독만 담는다. 없는 구독은 무제한이다(기본).
+    무제한: 키 없음 · 빈 값 · unlimited/무제한 · 음수 · 숫자로 읽을 수 없는 값. 0은 '그 구독에는 내지 않는다'로 남긴다(전부터 그랬다).
+    동시 수를 묶어도 한도는 늦게 찰 뿐 차기는 한다. 찼을 때의 처리(다른 구독으로 전환·보류)는 routing.quota가 한다."""
+    raw = rcfg(pol, "max_concurrent")
+    out = {}
+    if not isinstance(raw, dict):
+        return out
+    for ag, v in raw.items():
+        if v is None or isinstance(v, bool) or str(v).strip().lower() in UNLIMITED:
+            continue
+        try:
+            n = int(float(str(v).strip()))
+        except (TypeError, ValueError):
+            continue
+        if n >= 0:
+            out[str(ag)] = n
+    return out
+
+
 def enabled(pol):
     return bool(pol.get("_present")) and bool(rcfg(pol, "enabled", True))
 
@@ -1248,7 +1271,7 @@ def route(repo, cfg, tid, tasks, mode="new", live_dids=None, refresh=False, cata
     cools = read_cooldowns(repo)
     if quota is None:
         quota = read_quota(repo, net=jev_net) if quota_cfg(pol)["enabled"] else {}
-    caps = rcfg(pol, "max_concurrent") or {}
+    caps = concurrent_caps(pol)
     minq = (rcfg(pol, "min_quality") or {}).get(str(t.get("layer")))
     # 역할: 검토 · 기획(작업 항목 phase: plan, 또는 설계·조사 태그만 있는 작업) · 구현(보완·이어받기 포함). 후보 묶음·effort 범위·고정을 역할별로 정한다
     kind = task_kind(t, c, mode)
@@ -1309,7 +1332,8 @@ def route(repo, cfg, tid, tasks, mode="new", live_dids=None, refresh=False, cata
     ag_of = lambda x: catalog["models"][x[1]].get("agent")  # noqa: E731
     open_c, over = [x for x in cands if not x[3]], False
     if not open_c:
-        # 모두 상한이다. 기본은 기다린다(routing.overcommit: 0) — 자리가 나면 다음 바퀴에 다시 고른다.
+        # 후보의 구독이 모두 상한이다(상한을 적은 구독만 여기 온다. 기본은 상한 없음 — max_concurrent: {}).
+        # 기다린다(routing.overcommit: 0) — 자리가 나면 다음 바퀴에 다시 고른다.
         # 상한을 넘겨 내면 그 구독이 한도·쿨다운에 더 빨리 걸리고(현장: grok 3/2, 같은 날 codex 쿨다운), 현황의 '3/2'가 오탐 확인을 부른다.
         # overcommit: N이면 구독마다 상한 + N까지는 넘겨 낸다(가장 덜 붐비는 쪽이 점수로 이긴다).
         try:
