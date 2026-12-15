@@ -35,10 +35,19 @@ BUSY_TEXT = "키트 업그레이드가 돌고 있다"
 
 def enabled(cfg):
     """관문·사전 시험을 배경에서 돌리는가(기본 켬). KIT_GATE_SYNC=1이면 끈다(예전처럼 바퀴 안에서 기다린다)."""
-    if os.environ.get("KIT_GATE_SYNC") == "1":
-        return False
+    if os.environ.get("KIT_GATE_SYNC") == "1" or not kitlib.have_flock():
+        return False   # 파일 잠금이 없으면(Windows) 실행기를 지킬 수 없다 → 예전처럼 바퀴 안에서 돌린다(unsupported_note)
     v = kitlib.cfg_get(cfg, "flow.gate_background", True)
     return str(True if v in (None, "") else v).lower() not in ("false", "0", "no", "off")
+
+
+def unsupported_note(cfg):
+    """설정은 배경 줄을 켜 뒀는데 이 장비가 받치지 못하면 한 줄(아니면 빈 문자열)."""
+    v = kitlib.cfg_get(cfg, "flow.gate_background", True)
+    want = str(True if v in (None, "") else v).lower() not in ("false", "0", "no", "off") and os.environ.get("KIT_GATE_SYNC") != "1"
+    if want and not kitlib.have_flock():
+        return "배경 줄(flow.gate_background)을 쓰지 못한다: 이 장비에는 파일 잠금(fcntl)이 없다(Windows) → 관문·사전 시험을 이 바퀴 안에서 돌린다(끝날 때까지 기다린다)"
+    return ""
 
 
 def jobs_dir(repo):
@@ -290,7 +299,7 @@ def ensure_runner(repo):
     if d is None:
         return False
     q = _load(d)
-    if not any(j.get("state") in ("queued", "running") for j in q) or runner_alive(d):
+    if not any(j.get("state") in ("queued", "running") for j in q) or runner_alive(d) or not kitlib.have_flock():
         return False
     env = {k: v for k, v in os.environ.items() if k not in ("KIT_RUN_LOCKED", "KIT_DRY")}
     try:
@@ -396,6 +405,7 @@ def run(repo, cfg):
     try:
         import fcntl
     except ImportError:
+        print("배경 실행기를 띄울 수 없다: 이 장비에는 파일 잠금(fcntl)이 없다(Windows). 관문·사전 시험은 바퀴 안에서 돈다(advance.py --tick · gate.py <ID>)", file=sys.stderr)
         return 1
     d.mkdir(parents=True, exist_ok=True)
     env = {k: v for k, v in os.environ.items() if k not in ("KIT_RUN_LOCKED", "KIT_DRY")}

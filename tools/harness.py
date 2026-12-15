@@ -184,8 +184,12 @@ def apply_markers(root, cfg, state, lean, hs=None):
 
 
 def _guard_entry(root, mode):
-    tool = Path(root) / GUARD_MARK
-    return {"matcher": "Bash|Read|Write|Edit", "hooks": [{"type": "command", "command": f"python3 {json.dumps(str(tool))} --mode {mode}", "timeout": 5}]}
+    tool = Path(root) / GUARD_MARK   # 경로는 늘 '/'로 적는다: Windows에서 '\\'로 적으면 표식(GUARD_MARK)과 달라 실행마다 항목이 하나씩 늘었다
+    return {"matcher": "Bash|Read|Write|Edit", "hooks": [{"type": "command", "command": f"python3 {json.dumps(tool.as_posix())} --mode {mode}", "timeout": 5}]}
+
+
+def _is_guard(cmd):
+    return GUARD_MARK in str(cmd).replace("\\", "/").replace("//", "/")
 
 
 def _merge_guard(cur, entry):
@@ -193,7 +197,7 @@ def _merge_guard(cur, entry):
     out = dict(cur)
     hooks = dict(out.get("hooks") or {})
     lst = [e for e in hooks.get("PreToolUse") or []
-           if not (isinstance(e, dict) and any(GUARD_MARK in str((h or {}).get("command", "")) for h in e.get("hooks") or [] if isinstance(h, dict)))]
+           if not (isinstance(e, dict) and any(_is_guard((h or {}).get("command", "")) for h in e.get("hooks") or [] if isinstance(h, dict)))]
     if entry:
         lst.append(entry)
     if lst:

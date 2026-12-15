@@ -202,7 +202,11 @@ def trim_report(text, where=""):
 def run_tool(args, dry):
     if dry:
         return 0, "(dry-run) " + " ".join(args)
-    p = subprocess.run(args, capture_output=True, text=True)
+    try:
+        p = subprocess.run(args, capture_output=True, text=True)
+    except OSError as e:   # 도구를 띄우지 못했다(Windows에서 bash를 못 찾음 등): 이 일만 실패로 적고 바퀴의 나머지(커밋·정지 점검·요약)는 이어 간다
+        return 127, (f"도구를 띄우지 못했다({Path(str(args[0])).name}): {e}"
+                     + (" — Git Bash가 필요하다(경로를 KIT_BASH에 적을 수 있다)" if os.name == "nt" else ""))
     return p.returncode, (p.stdout + p.stderr).strip()
 
 
@@ -883,6 +887,12 @@ def _run_advance(repo, cfg, wr, flow, max_age, lim, a, heads=None):
         bg = jobs_mod.enabled(cfg) and jobs_mod.jobs_dir(repo) is not None
     except Exception:  # noqa: BLE001 — 줄을 못 쓰면 예전처럼 이 실행 안에서 돌린다
         jobs_mod, bg = None, False
+    try:
+        un_ = jobs_mod.unsupported_note(cfg) if jobs_mod else ""
+        if un_:
+            out.append(f"[참고] {un_}")
+    except Exception:  # noqa: BLE001
+        pass
     deferred, job_keys = set(), set()
     caps = dict(st.get("caps") or {})
 
@@ -975,6 +985,11 @@ def _run_advance(repo, cfg, wr, flow, max_age, lim, a, heads=None):
             return True
         if not flow("auto_gate", False):
             return False
+        hr = held_reason(tid)
+        if hr:   # 보류된 작업은 관문에 세우지 않는다(검토·보완 투입과 같은 규칙). 현장: '선행 관문 뒤에 병합'으로 묶어 둔 작업이 다음 바퀴에 같이 병합될 뻔했다
+            note("판단", tid, f"{lead} → 보류 중(hold: {hr})이라 병합 관문을 내지 않았다. 보류를 풀고 "
+                 f"python3 orchestration/tools/jobs.py --requeue {tid} gate (또는 orchestration/tools/gate.py {tid})", **ev)
+            return True
         pending_gates.append((tid, lead, ev))
         return True
 
