@@ -12,15 +12,21 @@ advance.py가 넣고 실행기(--run)를 띄운다. 사람이 --run을 부를 �
 하나가 끝나면 결과를 줄에 적고 작업 Run에 status 메일 한 통을 보낸다(매니저가 다음 바퀴를 돌게). 결과는 다음 advance가 받아
 전이를 잇는다: 관문 통과 → merged 알림, 사전 시험 통과 → 검토 투입, 실패 → 보완 투입 또는 [판단].
 한 바퀴가 관문·전체 시험이 끝날 때까지 20분 넘게 붙잡혀, 그동안 투입도 메일도 기다리던 것을 푼다(현장: 검토 7건이 기다리는데 워커 2개).
+실행기가 바뀌어도 도는 일은 잃지 않는다(v0.34.1, 교훈 L-84): gate.py가 pid와 종료 코드를 로그 옆(<로그>.rc)에 남기고, 새 실행기는 살아 있는 일을
+이어받는다. 키트를 올려 실행기의 코드가 바뀌면 다음 바퀴가 옛 실행기를 물러나게 하고 새로 띄운다(줄이 비기를 기다리지 않는다).
 자리: <git 공용 폴더>/orca-kit/jobs (커밋되지 않는다. 워크트리가 함께 본다). 끄기: kit.yaml flow.gate_background: false.
 """
 import argparse
+import hashlib
 import json
 import os
 import re
+import signal
+import stat
 import subprocess
 import sys
 import time
+import traceback
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -124,19 +130,101 @@ def runner_alive(d):
     return False
 
 
+def _rec(d, key):
+    """그 일이 스스로 남기는 기록: {pid, start, at, rc?} — 종료 코드는 부모만 받을 수 있어, 실행기가 바뀌면 잃던 것을 파일로 남긴다."""
+    return _log(d, key).with_suffix(".log.rc")
+
+
+def _write_json(f, obj):
+    tmp = f.with_name(f.name + ".kit-tmp")
+    try:
+        tmp.write_text(json.dumps(obj, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp, f)
+        return True
+    except OSError:
+        return False
+
+
+def _rm_log(d, key):
+    for f in (_log(d, key), _rec(d, key)):
+        try:
+            f.unlink()
+        except OSError:
+            pass
+
+
+def recorded(main, repo="."):
+    """gate.py의 진입점: 내 출력이 배경 줄의 로그로 가고 있으면 pid와 종료 코드를 그 옆에 남긴다(아니면 그냥 돈다).
+    환경 변수로 알리지 않고 출력 파일을 대조한다 — 옛 실행기가 띄운 것도 남기고, 관문이 돌리는 시험의 자식에게 새지 않는다."""
+    f = None
+    try:
+        me = os.fstat(1)
+        d = jobs_dir(repo) if stat.S_ISREG(me.st_mode) else None
+        f = next((x for x in d.glob("*.log") if os.path.samestat(x.stat(), me)), None) if d and d.is_dir() else None
+    except (OSError, ValueError):
+        pass
+    if f is None:
+        return main()
+    f, me = f.with_suffix(".log.rc"), {"pid": os.getpid(), "start": kitlib.pid_start(os.getpid()), "at": time.time()}
+    _write_json(f, me)
+    try:
+        rc = main()
+        rc = rc if isinstance(rc, int) else 0 if rc is None else 1
+    except SystemExit as e:
+        if e.code is not None and not isinstance(e.code, int):
+            print(e.code, file=sys.stderr)
+        rc = e.code if isinstance(e.code, int) else 0 if e.code is None else 1
+    except Exception:  # noqa: BLE001 — 종전처럼 자취를 남기고 rc 1
+        traceback.print_exc()
+        rc = 1
+    sys.stdout.flush(), sys.stderr.flush()      # 기록을 본 쪽이 바로 로그를 읽는다: 남은 출력을 먼저 내보낸다
+    _write_json(f, dict(me, rc=rc, ended=time.time()))
+    return rc
+
+
+class _Kept:
+    """앞 실행기가 띄운 일. 내 자식이 아니라 종료 코드를 기다릴 수 없다 → 그 일이 남긴 기록을 본다(Popen처럼 poll만 쓴다)."""
+
+    def __init__(self, d, j):
+        self.f, self.since, self.child = _rec(d, j["key"]), float(j.get("started") or 0), j.get("child") or {}
+
+    def _read(self):
+        try:
+            r = json.loads(self.f.read_text(encoding="utf-8"))
+            return r if isinstance(r, dict) and float(r.get("at") or 0) >= self.since else {}     # 같은 일을 앞서 돌렸을 때의 기록은 아니다
+        except (OSError, ValueError, TypeError):
+            return {}
+
+    def known(self, rec=False):
+        """이어받을 수 있는가: 종료 코드를 남겼거나 살아 있다. rec=True면 그 일이 스스로 기록을 남긴 것까지 본다(남기지 않는 옛 gate.py가 아니다)."""
+        return self.poll() != LOST_RC and (not rec or bool(self._read()))
+
+    def poll(self):
+        r = self._read()
+        if r.get("rc") is None and not any(kitlib.pid_live(x["pid"], x.get("start")) for x in (r, self.child) if x.get("pid")):
+            r = self._read()           # 기록을 남기고 끝나는 사이였을 수 있다
+            return LOST_RC if r.get("rc") is None else r["rc"]
+        return r.get("rc")
+
+
+def _lose(j, now):
+    """결과 없이 사라진 일: 한 번은 다시 줄에 세우고, 두 번째는 결과 없음으로 끝낸다."""
+    j["tries"] = int(j.get("tries") or 0) + 1
+    j.pop("child", None)
+    if j["tries"] >= 2:
+        j.update(state="done", rc=LOST_RC, ended=now, lost=True)
+    else:
+        j.update(state="queued", started=None)
+
+
 def _revive(d, q):
-    """'도는 중'으로 적혔는데 실행기가 없는 것(실행기가 죽었다·재부팅): 한 번은 다시 줄에 세우고, 두 번째는 결과 없음으로 끝낸다 → 바뀌었는가."""
+    """'도는 중'으로 적혔는데 실행기도 그 일도 없는 것(재부팅·강제 종료)을 다시 세운다 → 바뀌었는가. 살아 있거나 결과를 남긴 것은 다음 실행기가 이어받는다."""
     if not any(j.get("state") == "running" for j in q) or runner_alive(d):
         return False
-    for j in q:
-        if j.get("state") != "running":
-            continue
-        j["tries"] = int(j.get("tries") or 0) + 1
-        if j["tries"] >= 2:
-            j.update(state="done", rc=LOST_RC, ended=time.time(), lost=True)
-        else:
-            j.update(state="queued", started=None)
-    return True
+    gone = [j for j in q if j.get("state") == "running" and not _Kept(d, j).known()]
+    for j in gone:
+        _lose(j, time.time())
+    return bool(gone)
 
 
 def enqueue(repo, kind, tid, did="", **meta):
@@ -178,10 +266,7 @@ def take(repo, key):
         o.q.remove(j)
         o.dirty = True
         got = _with_out(o.d, j)
-    try:
-        _log(o.d, key).unlink()
-    except OSError:
-        pass
+    _rm_log(o.d, key)
     return got
 
 
@@ -199,10 +284,7 @@ def take_done(repo, kind="gate", pop=True):
             o.dirty = True
     if pop:
         for j in got:
-            try:
-                _log(o.d, j["key"]).unlink()
-            except OSError:
-                pass
+            _rm_log(o.d, j["key"])
     return got
 
 
@@ -219,7 +301,8 @@ def snapshot(repo):
             info = json.loads((d / "runner.json").read_text(encoding="utf-8"))
         except (OSError, ValueError):
             info = {}
-    return {"items": q, "runner": alive, "cap": info.get("cap"), "eff": info.get("eff"), "why": info.get("why") or ""}
+    return {"items": q, "runner": alive, "cap": info.get("cap"), "eff": info.get("eff"), "why": info.get("why") or "",
+            "old": bool(info) and info.get("code") != code_sig()}
 
 
 def history(repo, since=0):
@@ -298,20 +381,59 @@ def prune(repo, keep=()):
             o.q[:] = [j for j in o.q if j not in drop]
             o.dirty = True
     for j in drop:
-        try:
-            _log(o.d, j["key"]).unlink()
-        except OSError:
-            pass
+        _rm_log(o.d, j["key"])
     return len(drop)
 
 
+def code_sig():
+    """실행기가 메모리에 쥐고 도는 코드의 표식(gate.py는 일마다 새로 읽으므로 빼고)."""
+    h = hashlib.sha256()
+    for n in ("jobs.py", "kitlib.py"):
+        try:
+            h.update((T / n).read_bytes())
+        except OSError:
+            pass
+    return h.hexdigest()[:12]
+
+
+def _step_down(repo, d):
+    """떠 있는 실행기가 키트를 올리기 전 코드로 돌면 물러나게 한다 → 물러났는가(도는 일은 남아 새 실행기가 이어받는다).
+    이어받을 수 없는 일(종료 코드를 남기지 않는 옛 gate.py)이 하나라도 돌면 두고 다음 바퀴에 다시 본다.
+    줄을 잠근 채 보고 끝낸다: 보는 사이에 실행기가 새 일을 띄우지 못한다."""
+    try:
+        info = json.loads((d / "runner.json").read_text(encoding="utf-8"))
+        pid = int(info["pid"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+    if info.get("code") == code_sig():
+        return False
+    try:         # 이 폴더의 실행기가 맞는가(다른 워크트리의 다른 판이 띄운 것은 건드리지 않는다 · pid는 재사용된다)
+        args = subprocess.run(["ps", "-ww", "-o", "args=", "-p", str(pid)], capture_output=True, text=True, timeout=5).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    if str(T / "jobs.py") not in args or "--run" not in args:
+        return False
+    with _open(repo) as o:
+        if not all(_Kept(d, j).known(rec=True) for j in o.q if j.get("state") == "running"):
+            return False
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except OSError:
+            return False
+    for _ in range(50):
+        if not runner_alive(d):
+            return True
+        time.sleep(0.1)
+    return False          # 메일을 보내는 중일 수 있다: 다음 바퀴가 새로 띄운다
+
+
 def ensure_runner(repo):
-    """기다리는 것이 있는데 실행기가 없으면 띄운다 → 띄웠는가. 실행기는 이 바퀴와 따로 돈다(자기 공유 잠금을 스스로 쥔다)."""
+    """기다리는 것이 있는데 실행기가 없거나 옛 코드로 돌면 띄운다 → 띄웠는가. 실행기는 이 바퀴와 따로 돈다(자기 공유 잠금을 스스로 쥔다)."""
     d = jobs_dir(repo)
     if d is None:
         return False
     q = _load(d)
-    if not any(j.get("state") in ("queued", "running") for j in q) or runner_alive(d) or not kitlib.have_flock():
+    if not any(j.get("state") in ("queued", "running") for j in q) or not kitlib.have_flock() or (runner_alive(d) and not _step_down(repo, d)):
         return False
     env = {k: v for k, v in os.environ.items() if k not in ("KIT_RUN_LOCKED", "KIT_DRY")}
     try:
@@ -440,6 +562,11 @@ def run(repo, cfg, path=None):
     d.mkdir(parents=True, exist_ok=True)
     env = {k: v for k, v in os.environ.items() if k not in ("KIT_RUN_LOCKED", "KIT_DRY")}
     poll = float(os.environ.get("KIT_JOBS_POLL", 1))
+    code, stop = code_sig(), []
+    try:
+        signal.signal(signal.SIGTERM, lambda *_: stop.append(1))     # 물러나라: 새 일을 띄우지 않고 이 바퀴를 마친 뒤 끝난다(도는 일은 남는다)
+    except ValueError:      # 주 스레드가 아니다(시험)
+        pass
     while True:
         fh = open(d / "runner.lock", "a+")
         try:
@@ -451,7 +578,7 @@ def run(repo, cfg, path=None):
         procs, lanes, lanes_at, info_last = {}, {}, 0.0, None    # procs: {key: {"p", "lf", "log", "job", "base"}}
         pend, last_mail = [], 0.0                                    # 아직 알리지 않은 끝난 일(메일이 쏟아지지 않게 2분에 한 통으로 묶는다)
         try:
-            while True:
+            while not stop:
                 now = time.time()
                 s2 = _cfg_sig(repo, path)
                 if s2 != sig:
@@ -463,34 +590,35 @@ def run(repo, cfg, path=None):
                         pass
                 cap, why = kitlib.gate_cap(cfg)
                 full = kitlib.gate_parallel(cfg)
-                info = {"pid": os.getpid(), "cap": full, "eff": cap, "why": why}
+                info = {"pid": os.getpid(), "cap": full, "eff": cap, "why": why, "code": code}
                 if info != info_last:
-                    try:
-                        tmp = d / "runner.json.kit-tmp"
-                        tmp.write_text(json.dumps(info, ensure_ascii=False), encoding="utf-8")
-                        os.replace(tmp, d / "runner.json")
-                    except OSError:
-                        pass
+                    _write_json(d / "runner.json", info)
                     info_last = info
                 started = []
                 with _open(repo) as o:
-                    for j in o.q:          # '도는 중'인데 내가 돌리는 것이 아니다: 앞 실행기가 남겼다(지금 실행기는 나뿐이다)
-                        if j.get("state") == "running" and j["key"] not in procs:
-                            j["tries"] = int(j.get("tries") or 0) + 1
-                            j.update(state="done", rc=LOST_RC, ended=now, lost=True) if j["tries"] >= 2 else j.update(state="queued", started=None)
+                    left_by = [j for j in o.q if j.get("state") == "running" and j["key"] not in procs]
+                    for j in left_by:      # '도는 중'인데 내가 띄운 것이 아니다: 앞 실행기가 남겼다(지금 실행기는 나뿐이다) → 살아 있으면 이어받는다
+                        k = _Kept(d, j)
+                        if k.known():
+                            procs[j["key"]] = {"p": k, "lf": None, "log": _log(d, j["key"]), "job": dict(j), "base": None}
+                        else:
+                            _lose(j, now)
                             o.dirty = True
-                    waiting = [j for j in o.q if j.get("state") == "queued"]
+                    waiting = [j for j in o.q if j.get("state") == "queued" and not stop]
                     idle = 0
                     if full > 1 and cap <= len(procs) < 2 * full and any(j["kind"] == "gate" for j in waiting):
                         sw = slot_waiting(repo)
                         idle = sum(1 for x in procs.values() if x["job"]["kind"] == "check" and f"check:{x['job']['tid']}" in sw)
                     if waiting and len(procs) - idle < cap:
-                        if now - lanes_at > 30 or any(j["tid"] not in lanes for j in waiting):
+                        if now - lanes_at > 30 or any(j["tid"] not in lanes for j in waiting) or any(x["base"] is None for x in procs.values()):
                             try:
                                 lanes = {str(i): str((t or {}).get("base") or "") for i, t in kitlib.all_tasks(repo, cfg)[1].items()}
                             except Exception:  # noqa: BLE001 — 작업 목록을 못 읽으면 모두 한 줄로 본다(차례로 돈다)
                                 lanes = {}
                             lanes_at = now
+                            for x in procs.values():       # 이어받은 일의 통합 브랜치
+                                if x["base"] is None:
+                                    x["base"] = lanes.get(x["job"]["tid"]) or "?"
                         tids = {x["job"]["tid"] for x in procs.values()}
                         bases = {x["base"] for x in procs.values() if x["job"]["kind"] == "gate"}
                         for kind in ("gate", "check"):
@@ -522,6 +650,13 @@ def run(repo, cfg, path=None):
                             pass
                         p, lf = None, None
                     procs[j["key"]] = {"p": p, "lf": lf, "log": log, "job": j, "base": base}
+                if started:       # 실행기가 바뀌면 다음 실행기가 이 pid로 이어받는다(gate.py가 자기 기록을 남기기 전이라도)
+                    with _open(repo) as o:
+                        for j in o.q:
+                            pid = getattr(procs[j["key"]]["p"], "pid", None) if j["key"] in {s[0]["key"] for s in started} else None
+                            if pid:
+                                j["child"] = {"pid": pid, "start": kitlib.pid_start(pid)}
+                                o.dirty = True
                 ended = []
                 for key, x in list(procs.items()):
                     rc = 2 if x["p"] is None else x["p"].poll()
@@ -542,11 +677,14 @@ def run(repo, cfg, path=None):
                             if not j:
                                 continue
                             n = int(j.get("busy") or 0)
-                            if busy and n < 6:   # 키트 업그레이드 중이라 돌지 못했다: 결과가 아니다 → 잠깐 뒤 다시 줄에 세운다
+                            if rc == LOST_RC and isinstance(x["p"], _Kept):
+                                _lose(j, time.time())
+                            elif busy and n < 6:   # 키트 업그레이드 중이라 돌지 못했다: 결과가 아니다 → 잠깐 뒤 다시 줄에 세운다
                                 j.update(state="queued", started=None, busy=n + 1, not_before=time.time() + float(os.environ.get("KIT_JOBS_BUSY_SLEEP", 20)))
                             else:
                                 j.update(state="done", rc=rc, ended=time.time())
-                                _history_add(d, j, x["base"])
+                            if j["state"] == "done":
+                                _history_add(d, j, x["base"] or "")
                                 pend.append(dict(j))
                             o.dirty = True
                         left = sum(1 for j in o.q if j.get("state") == "queued")
@@ -559,7 +697,7 @@ def run(repo, cfg, path=None):
                     break
                 time.sleep(poll)
         finally:
-            for x in procs.values():       # 실행기가 예외로 끝난다: 자식은 그대로 끝까지 돈다(결과는 잃는다 → 다음 실행기가 되살린다)
+            for x in procs.values():       # 실행기가 도중에 끝난다(물러나라는 신호·예외): 자식은 그대로 끝까지 돌고, 다음 실행기가 이어받는다
                 if x.get("lf") is not None:
                     try:
                         x["lf"].close()
@@ -569,7 +707,7 @@ def run(repo, cfg, path=None):
                 _notify(repo, cfg, d, pend, 0)
             fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
             fh.close()
-        if not any(j.get("state") == "queued" for j in _load(d)):   # 잠금을 놓는 사이에 들어온 것이 있으면 다시 돈다
+        if stop or not any(j.get("state") == "queued" for j in _load(d)):   # 잠금을 놓는 사이에 들어온 것이 있으면 다시 돈다
             return 0
 
 
@@ -674,6 +812,10 @@ def main(argv=None):
                 else f"대기 {int((now - float(j.get('queued') or now)) // 60)}분" if st == "queued"
                 else f"끝남 rc {j.get('rc')} · {int((now - float(j.get('ended') or now)) // 60)}분 전(다음 advance가 받는다)")
         print(f"{KIND.get(j['kind'], j['kind'])} {j['tid']}: {when}" + (f" · 로그 {_log(d, j['key'])}" if st != "queued" else ""))
+    if snap.get("old"):
+        n = sum(1 for j in snap["items"] if j.get("state") == "running" and not _Kept(d, j).known(rec=True))
+        print("실행기가 키트를 올리기 전 코드로 돈다 → 다음 --tick이 새로 띄운다(도는 일은 이어받는다)"
+              + (f". 옛 gate.py로 도는 {n}건은 이어받을 수 없어 끝나기를 기다린다 — 실행기를 손으로 끝내지 않는다" if n else ""))
     if not snap["runner"] and any(j.get("state") == "queued" for j in snap["items"]):
         print("실행기가 없다 → python3 orchestration/tools/advance.py --tick (다시 띄운다)")
     return 0

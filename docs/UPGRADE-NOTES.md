@@ -184,4 +184,5 @@
 - (v0.34.0) **키트가 새 판을 스스로 본다**(`kit_update.py`). `kit.yaml`에 `update.mode`가 없는 설치본은 **알리기만 한다** — 새 판마다 마스터 Run에 한 통. 스스로 적용하게 하려면 `python3 orchestration/tools/kit_update.py --mode auto`(사용자 결정. 키트 저장소의 main에 올라온 코드를 이 장비에서 돌린다는 뜻이다), 보지 않으려면 `--mode off`. 바뀐 `kit.yaml`은 매니저가 커밋한다.
 - (v0.34.0) auto는 도는 작업이 없고, 메인 체크아웃이 기본 브랜치에 있고, 바꿀 파일에 커밋하지 않은 변경이 없고, 손으로 합칠 파일이 없을 때만 적용한다. 오케스트레이션을 `project.main_branch`가 아닌 브랜치에서 돌리는 저장소는 `update.branch`에 그 브랜치를 적는다(적지 않으면 계속 기다린다). 새로 떨어진 점검이 있으면 되돌린다. 커밋은 로컬에만 하고 push하지 않는다. 먼저 써 볼 프로젝트 하나만 `update.delay_h: 0`, 나머지는 24(기본)로 둔다.
 - (v0.34.0) 다음 판부터는 `kit_update.py --apply`로 적용할 수 있다(점검 · 되돌리기 · 키트 경로만 커밋까지 한 번에). 확인: `python3 orchestration/tools/kit_update.py`.
-- 커밋: `[L0] orchestration kit v0.34.0 upgrade`(apply 출력의 경로만)
+- (v0.34.1) **배경 실행기를 손으로 비우거나 끝내지 않아도 된다.** 적용한 뒤 다음 `advance.py --tick`들이 알아서 새 실행기로 바꾸고, 도는 관문·사전 시험은 이어받는다. 처음 한 번은 적용 전에 시작한 관문·사전 시험이 모두 끝난 뒤의 바퀴에서 바뀐다(그 일들은 종료 코드를 남기지 않는 옛 `gate.py`다. 그동안 새로 띄우는 일은 새 `gate.py`라 기다리지 않는다). 그전에 실행기를 손으로 끝내면 전처럼 도는 일을 잃는다. 확인: `python3 orchestration/tools/jobs.py` — 아직이면 "실행기가 키트를 올리기 전 코드로 돈다"가 나온다. v0.33.0의 "줄이 한 번 비어야"는 이 판부터 해당하지 않는다.
+- 커밋: `[L0] orchestration kit v0.34.1 upgrade`(apply 출력의 경로만)
