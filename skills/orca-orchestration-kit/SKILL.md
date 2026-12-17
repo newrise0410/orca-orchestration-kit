@@ -28,7 +28,7 @@ AI 다중 세션 개발 워크플로를 저장소에 깔고 운영한다. 키트
 | 매니저 교체, 매니저 문맥이 크다, 새 매니저로 | 아래 [매니저 교체](#매니저-교체) |
 | 대시보드 띄워, 상시 기동, tailnet 공개, 내려 | `KIT bootstrap --target <경로> --step dashboard [--persist] [--tailnet] [--stop]` (빈 포트를 고르고 이 프로젝트의 대시보드가 답하는지 확인한다. tailnet 공개는 사용자 결정) |
 | 호스트 현황, 어느 컴퓨터에 둘까, 중복 환경, 학습 장비 | `KIT hosts list` · `place --project <이름> [--needs gpu,docker,role=train]` · `dupes` · `probe <이름>`(ssh로 그 컴퓨터의 GPU·도구 확인) (읽기 전용) |
-| 키트 새 버전 반영, upgrade | `references/upgrade.md`를 읽고 따른다 |
+| 키트 새 버전 반영, upgrade, 자동 업데이트 켜기·끄기 | `references/upgrade.md`를 읽고 따른다(방식: `python3 <대상>/orchestration/tools/kit_update.py --mode auto\|notify\|off`) |
 
 ## status
 1. `KIT status --target <경로>` — DAG 요약, 투입 가능 작업, 마스터·매니저 메일함의 미처리 메시지(ID 포함), 진행 중 워커(작업 ID·마지막 커밋), **정지 점검** 판정, 키트 새 버전 알림. 정지 점검만 볼 때는 `--stall`.

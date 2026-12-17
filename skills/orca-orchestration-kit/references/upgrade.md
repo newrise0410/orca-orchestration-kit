@@ -1,5 +1,8 @@
 # upgrade 흐름 (키트 새 버전을 기존 프로젝트에 반영)
 
+**v0.34부터는 프로젝트가 스스로 할 수 있다.** `python3 orchestration/tools/kit_update.py`가 방식(`kit.yaml update.mode`: auto · notify · off)과 새 판, 기다리는 까닭을 보인다. 사용자가 적용하라고 했고 합칠 파일이 없으면 `--apply` 하나로 끝난다(점검 · 되돌리기 · 커밋까지). 아래는 손으로 하는 길이다 — v0.34 전의 설치본, 합칠 파일이 있을 때.
+자동으로 바꾸려면(사용자 결정) `kit_update.py --mode auto` 뒤 매니저에게 kit.yaml 커밋을 지시한다. 이 칸이 없는 설치본은 알리기만 한다.
+
 `KIT` = `python3 <스킬 폴더>/scripts/kit.py`.
 
 1. 키트 저장소를 최신으로 맞춘다(사용자가 정한 방법으로. 예: `git -C <키트> pull`).

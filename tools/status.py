@@ -1384,6 +1384,8 @@ def print_report(s, a):
         print(f"## {rl}")
     for ln in context_lines(s.get("context")):
         print(f"## {ln}")
+    if s.get("kit_update"):
+        print(f"## {s['kit_update']}")
     for name, g in sorted((s.get("slots") or {}).items()):
         ws = g["waiters"]
         print(f"## 슬롯 '{name}': 사용 {len(g['holders'])}/{g['n']} · 대기 {len(ws)}"
@@ -1461,6 +1463,11 @@ def main(argv=None):
     s = collect(repo, cfg, a)
     if not a.stall:      # 기본 문맥(역할별 첫 호출)·매니저 교체 기록·하네스 상태: 정지 점검만 볼 때는 읽지 않는다
         s["context"] = context_info(repo, cfg)
+        try:
+            import kit_update
+            s["kit_update"] = kit_update.line(repo, cfg)
+        except Exception:  # noqa: BLE001 — 현황은 나와야 한다
+            s["kit_update"] = ""
     if a.json:
         s["stall"] = stall_lines(s, a.stale_min)
         s.pop("_cfg", None)

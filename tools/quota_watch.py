@@ -152,6 +152,8 @@ def guard(repo, run):
 
 
 def cmd_precheck(repo, cfg, a):
+    import kit_update
+    kit_update.kick(repo)      # 매니저가 쉬는 동안에도 키트 새 판을 본다(할 일이 없으면 바로 돌아온다)
     run = kitlib.cfg_get(cfg, "orca.work_run", "")
     if not run:
         return 1

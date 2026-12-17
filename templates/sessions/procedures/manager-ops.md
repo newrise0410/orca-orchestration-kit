@@ -49,6 +49,7 @@
 | 기록 문서에 한 줄 쓰기(문서를 열지 않는다) | 결정: `python3 orchestration/tools/rec.py decide '<결정 한 줄>' --task <ID> [--area 요구] [--by 사용자\|마스터\|매니저] [--why '<근거>'] [--supersede D-nn]` → D-nn을 매겨 행을 더하고 개정이력에 한 줄. 추적표: `rec.py rtm <REQ> --mark pass\|partial\|fail\|none [--stage <열>] [--limit '<한계>']`. 둘 다 `--dry-run`·`--commit`. 병합 관문은 그 작업의 `reqs` 행을 스스로 맞춘다(`kit.yaml flow.rtm_on_merge`). 표시는 그대로이고 한계만 바뀌어도 `--limit`은 적힌다 |
 | 작업의 선행·보장·범위 밖 고치기(검증 뒤에 쓴다) | `python3 orchestration/tools/task_status.py <ID> --add deps <작업 ID>` · `--add guarantees '<문구>'` · `--rm guarantees '<문구 앞부분>'` (칸: deps · guarantees · out_of_scope · counterexamples · reqs). 없는 작업 ID·순환·문구 칸에 작업 ID를 넣는 것은 거절한다 |
 | 절차 문서의 항목 하나 | `python3 orchestration/tools/howto.py '<찾는 말>'` (목록 `--list`) |
+| 키트 새 판 | `python3 orchestration/tools/kit_update.py` (방식·새 판·기다리는 까닭). 적용은 배경에서 하거나 마스터가 한다 — 매니저가 `--apply`를 부르지 않는다. '키트 … 적용' 메일이 오면 거기 적힌 세션 문서를 다시 읽는다 |
 | 깔린 문맥 줄이기(플러그인·스킬·MCP) | `python3 orchestration/tools/harness.py` (상태) · `--measure`. 무엇을 남길지는 마스터가 정한다(`--keep`). 작업에 필요한 것이 꺼져 있으면 마스터에게 말한다 |
 
 ## 운영 규칙
