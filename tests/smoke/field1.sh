@@ -34,7 +34,7 @@ check "launch: 로컬 기준 브랜치가 이미 있으면 다시 만들지 않�
 o=$(KIT_RUN=run_x $T/launch.sh --dry-run --force --no-route X-FB 2>&1)
 check "launch: 모델 없이 띄우면 계정 기본값에 기댄다고 알린다" bash -c 'grep -q "모델을 지정하지 않고 띄운다" <<<"$0" && ! grep -q -- "--model" <<<"$0"' "$o"
 cp orchestration/kit.yaml "$W/fb-kit.yaml"
-sedi '/^orca:/,/^[a-z#]/{s/^  model: ""/  model: "claude-opus-5-5"/;s/^  effort: ""/  effort: "high"/}' orchestration/kit.yaml
+sedi '/^orca:/,/^[a-z#]/{s/^  model: ""/  model: "claude-opus-5-5"/;s/^  effort: ""/  effort: "high"/;}' orchestration/kit.yaml
 o=$(KIT_RUN=run_x $T/launch.sh --dry-run --force --no-route X-FB 2>&1)
 check "launch: kit.yaml orca.model·orca.effort가 있으면 그것으로 띄운다" bash -c 'grep -q -- "--model claude-opus-5-5 --effort high" <<<"$0" && ! grep -q "모델을 지정하지 않고" <<<"$0"' "$o"
 cp "$W/fb-kit.yaml" orchestration/kit.yaml
@@ -545,12 +545,13 @@ PY"
 # KF-02 · KF-03 · KF-07: 대시보드 기동
 P=$(python3 -c "import socket; s=socket.socket(); s.bind(('127.0.0.1',0)); print(s.getsockname()[1])")
 mkdir -p "$W/kf-other"; echo other > "$W/kf-other/index.html"
-python3 -m http.server "$P" --bind 127.0.0.1 --directory "$W/kf-other" >/dev/null 2>&1 & op=$!
+python3 -c 'import runpy, socket; socket.getfqdn = lambda n="": n; runpy.run_module("http.server", run_name="__main__")' "$P" --bind 127.0.0.1 --directory "$W/kf-other" >/dev/null 2>&1 & op=$!
 for i in 1 2 3 4 5 6 7 8 9 10; do python3 -c "import socket,sys; s=socket.socket(); sys.exit(0 if s.connect_ex(('127.0.0.1',$P))==0 else 1)" && break; sleep 0.3; done
 sedi "/^dashboard:/,\$ s/^  port: 8765/  port: $P/" orchestration/kit.yaml
 o=$(orchestration/tools/dashboard/serve.sh -p "$P" -i 0 2>&1); rc=$?
 check "serve.sh: 포트를 다른 프로세스가 쓰고 있으면 빌드 전에 끝낸다(3)" bash -c 'test "$1" = 3 && grep -q "다른 프로세스가 쓰고 있다" <<<"$0"' "$o" "$rc"
-DB="env KIT_DASH_WAIT=40 KIT_SYSTEMCTL=$W/fake-systemctl KIT_LOGINCTL=$W/fake-loginctl KIT_TAILSCALE=$W/fake-tailscale XDG_CONFIG_HOME=$W/kf-xdg KIT_DASH_TAILNET_WAIT=0"
+mkdir -p "$W/slowdns"; printf 'import socket, time\n_f = socket.getfqdn\ndef _slow(n=""):\n    time.sleep(60); return _f(n)\nsocket.getfqdn = _slow\n' > "$W/slowdns/sitecustomize.py"      # 자기 주소의 이름 찾기가 느린 장비(macOS에서 자주): 그래도 바로 응답해야 한다
+DB="env PYTHONPATH=$W/slowdns KIT_DASH_WAIT=40 KIT_SYSTEMCTL=$W/fake-systemctl KIT_LOGINCTL=$W/fake-loginctl KIT_TAILSCALE=$W/fake-tailscale XDG_CONFIG_HOME=$W/kf-xdg KIT_DASH_TAILNET_WAIT=0"
 cat > "$W/fake-systemctl" <<SH
 #!/bin/sh
 echo "\$*" >> "$W/kf-sys.log"

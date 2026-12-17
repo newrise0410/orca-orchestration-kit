@@ -26,6 +26,8 @@ BASH4 = re.compile(rb"\$\{[A-Za-z_][A-Za-z0-9_]*(\^\^?|,,?)\}|\$\{[A-Za-z_][A-Za
                    rb"|&>>|\|&|;;&|\bwait -n\b|\[\[ -v |shopt -s (globstar|lastpipe)|\$EPOCH(SECONDS|REALTIME)")
 # GNU 전용 옵션(macOS BSD 도구에 없다). sed -i 뒤에 빈 접미사('')가 없으면 GNU 꼴. GNU·BSD를 가르는 줄(sed --version)은 뺀다
 GNU_ONLY = re.compile(rb"\bsed -i(?!\s*(''|\"\"))|\bdate -d\b|\bcp --parents\b|\breadlink -f\b|\bstat -c\b")
+# BSD에서 다르게 도는 꼴: 한 줄 sed의 `s/…/…/}`(BSD는 } 앞에 ;가 있어야 한다) · 빈칸이 붙는 BSD wc의 수를 문자열로 견주기(-eq로, 또는 tr -d ' ')
+BSD_DIFF = re.compile(rb"\bsedi? [^|]*\{[^}]*\bs/(?:[^/\\]|\\.)*/(?:[^/\\]|\\.)*/[gp0-9]*\}|\$\([^()|]*\bwc -[lc][^()|]*\)\"? ==? \"?[0-9]")
 TRAIL_COMMENT = re.compile(rb"\s#\s.*$")
 LONG_LINE = 1000   # 바이트. 3.9 파일 토크나이저가 한 번에 읽는 약 1 KiB보다 조금 작게
 SHEBANG_SH = re.compile(rb"#!.*\b(ba)?sh\b")
@@ -115,6 +117,8 @@ def main(argv):
                 if b"sed --version" not in code:
                     for m in GNU_ONLY.finditer(code):
                         problems.append("%s:%d: GNU 전용 %r — macOS(BSD)에서 다르게 돈다" % (f.relative_to(root), i, m.group(0).decode("utf-8", "replace")))
+                for m in BSD_DIFF.finditer(code):
+                    problems.append("%s:%d: %r — BSD sed·wc에서 다르게 돈다(} 앞에 ; · 수는 -eq로)" % (f.relative_to(root), i, m.group(0).decode("utf-8", "replace")[-60:]))
     bash = "/bin/bash" if os.access("/bin/bash", os.X_OK) else shutil.which("bash")
     if bash:
         for f in shs:

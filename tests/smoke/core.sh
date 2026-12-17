@@ -136,13 +136,13 @@ co=$(python3 "$K/tests/compat.py" "$K" 2>&1); crc=$?
 check "compat: 셸 \$이름 뒤 비ASCII 없음 · bash 4 기능 없음 · bash -n · 최소 Python 컴파일" test "$crc" = 0
 [ "$crc" = 0 ] || printf '%s\n' "$co" | sed 's/^/       /'
 mkdir -p "$W/compat-neg/tools"; cp "$K/tools/kitlib.py" "$W/compat-neg/tools/"
-printf '#!/usr/bin/env bash\nset -u\npid=1; echo "묶음 \044pid에"\necho "\044{x^^}"\nsed \055i "s/a/b/" t.txt\n' > "$W/compat-neg/t.sh"   # \044 = $ (이 파일이 compat에 걸리지 않게)
+printf '#!/usr/bin/env bash\nset -u\npid=1; echo "묶음 \044pid에"\necho "\044{x^^}"\nsed \055i "s/a/b/" t.txt\nsed "{s/a/b/\175" t.txt\ntest "\044(w\143 -l < t.txt)" = 2\n' > "$W/compat-neg/t.sh"   # \044 = $ (이 파일이 compat에 걸리지 않게)
 cat > "$W/compat-neg/tools/fs.py" <<'PY'
 x = None
 print(f"{x or 'kit.yaml에 \"\" 줄'}")
 PY
 co=$(python3 "$K/tests/compat.py" "$W/compat-neg" 2>&1); crc=$?
-check "compat: 중괄호 없는 \$pid 뒤 한글 · bash 4 대문자 확장 · GNU 전용 옵션을 잡는다" bash -c 'test "$1" = 1 && grep -q "t.sh:3: \$pid 바로 뒤에 비ASCII" <<<"$0" && grep -q "t.sh:4: bash 4+ 기능" <<<"$0" && grep -q "t.sh:5: GNU 전용" <<<"$0"' "$co" "$crc"
+check "compat: 중괄호 없는 \$pid 뒤 한글 · bash 4 대문자 확장 · GNU 전용 옵션 · BSD sed·wc에서 다르게 도는 꼴을 잡는다" bash -c 'test "$1" = 1 && grep -q "t.sh:3: \$pid 바로 뒤에 비ASCII" <<<"$0" && grep -q "t.sh:4: bash 4+ 기능" <<<"$0" && grep -q "t.sh:5: GNU 전용" <<<"$0" && grep -q "t.sh:6: .*BSD sed" <<<"$0" && grep -q "t.sh:7: .*BSD sed" <<<"$0"' "$co" "$crc"
 if grep -q "인터프리터를 못 찾아" <<<"$co"; then echo "  skip compat: 최소 판 Python이 없어 f-string 역슬래시 컴파일 확인 생략(KIT_MIN_PYTHON)"
 else check "compat: 최소 판 Python에서 f-string 식 안 역슬래시를 잡는다" bash -c 'grep -q "컴파일 실패 .*fs.py:2" <<<"$0"' "$co"; fi
 U8=$(locale -a 2>/dev/null | grep -iE '^(ko_KR|en_US|C)\.utf-?8$' | head -1); U8=${U8:-C.UTF-8}
@@ -1198,7 +1198,7 @@ assert r['codex-astra']['quality']==round(5*59/66,1), r['codex-astra']"
 printf '<html>nothing</html>' > "$W/tb-bad.html"
 check "bench: 꼴이 바뀐 페이지는 실패로 알림" bash -c "! $M bench --tb-file $W/tb-bad.html --dry-run 2>&1 | grep -q '→'"
 cat > "$W/fake-aa.py" <<'PY'
-import http.server, json, sys
+import http.server, json, socket, sys
 class H(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         ok = self.headers.get("x-api-key") == "aa-key"
@@ -1206,6 +1206,7 @@ class H(http.server.BaseHTTPRequestHandler):
                "performance_v3": {"mean_output_tokens_per_second": 120.0}}, {"name": "Other Model", "slug": "x", "evaluations": {}}], "pagination": {}} if ok else {"error": "auth"}
         self.send_response(200 if ok else 401); self.send_header("Content-Type", "application/json"); self.end_headers(); self.wfile.write(json.dumps(out).encode())
     def log_message(self, *a): pass
+socket.getfqdn = lambda n="": n      # 이름 찾기에 수십 초가 걸리는 장비가 있다(macOS 실행 환경)
 http.server.HTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()
 PY
 AP=$(python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1])')
@@ -1218,7 +1219,7 @@ kill $apid 2>/dev/null; wait $apid 2>/dev/null
 rm -f orchestration/state/bench_scores.yaml
 # JEV(선택, 기본 꺼짐): 꺼져 있으면 부르지 않는다. 켜면 shadow는 기록만, live는 신뢰도 기준 이상일 때 난이도를 바꾼다.
 cat > "$W/fake-jev.py" <<'PY'
-import http.server, json, sys
+import http.server, json, socket, sys
 class H(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         n = int(self.headers.get("Content-Length", 0)); body = json.loads(self.rfile.read(n))
@@ -1227,6 +1228,7 @@ class H(http.server.BaseHTTPRequestHandler):
         self.send_response(200 if ok else 401); self.send_header("Content-Type", "application/json"); self.end_headers()
         self.wfile.write(json.dumps(out).encode()); open(sys.argv[2], "a").write("call\n")
     def log_message(self, *a): pass
+socket.getfqdn = lambda n="": n      # 이름 찾기에 수십 초가 걸리는 장비가 있다(macOS 실행 환경)
 http.server.HTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()
 PY
 JP=$(python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1])')

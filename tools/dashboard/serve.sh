@@ -53,7 +53,8 @@ if (( INTERVAL > 0 )); then
   echo "재빌드: ${INTERVAL}초마다"
 fi
 echo "대시보드: http://${BIND}:${PORT}/  (Ctrl+C로 종료)"
-python3 -m http.server "$PORT" --bind "$BIND" --directory "$OUT_DIR" &
+# python3 -m http.server와 같다. 다만 자기 주소의 이름을 찾지 않는다: 이름 풀이가 느린 장비(macOS에서 자주)는 포트를 잡고도 수십 초 동안 응답하지 않는다
+python3 -c 'import runpy, socket; socket.getfqdn = lambda n="": n; runpy.run_module("http.server", run_name="__main__")' "$PORT" --bind "$BIND" --directory "$OUT_DIR" &
 SRV_PID=$!
 mkdir -p "$(dirname "$PIDFILE")" && echo "$$" > "$PIDFILE"
 wait "$SRV_PID"
