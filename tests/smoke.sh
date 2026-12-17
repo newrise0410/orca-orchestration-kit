@@ -281,7 +281,7 @@ M="python3 $T/models.py"
 first() { head -1 <<<"$1"; }
 o=$($M discover 2>&1)
 check "discover: CLI 모델 목록 읽음" bash -c 'grep -q "codex: 모델 6개" <<<"$0" && grep -q "✓ codex-sol" <<<"$0"' "$o"
-check "discover: 계열의 가장 높은 판(gpt-6.2-sol)·옛 판은 알림에서 뺌" bash -c 'grep -q "codex-sol .*gpt-6.2-sol .*계열 gpt-{v}-sol → 6.2판, 카탈로그 gpt-6.1-sol" <<<"$0" && grep -q "옛 판" <<<"$0" && ! grep -q "grok-4.6" <<<"$0"' "$o"
+check "discover: 계열의 가장 높은 판(gpt-6.2-sol)·옛 판은 알림에서 뺌" bash -c 'grep -q "codex-sol .*gpt-6.2-sol .*계열 gpt-{v}-sol → 6.2판" <<<"$0" && grep -q "codex-astra .*gpt-6-astra .*→ 6판, 카탈로그 gpt-6.3-astra" <<<"$0" && grep -q "옛 판" <<<"$0" && ! grep -q "grok-4.6" <<<"$0"' "$o"
 check "discover: 카탈로그에 없는 모델 알림" has "$o" "gpt-9-new"
 check "캐시는 .gitignore" grep -q 'models_cache.json' .gitignore
 o=$($M route --json S-01 2>/dev/null)
@@ -312,7 +312,7 @@ cat >> orchestration/tasks.yaml <<'YAML'
   status: todo
 YAML
 o=$($M route X-DOC 2>&1)
-check "설치 기본값: 구현 워커는 후보 묶음(opus·sonnet·sol·terra·carbon·neon·grok) 안에서 effort medium부터(그 아래로는 안 감) · 묶음 밖은 제외 사유" bash -c 'grep -q "^    work: medium" orchestration/models.yaml && grep -Eq "^\[X-DOC\] (claude-opus|claude-sonnet|codex-sol|codex-terra|agy-gemini-carbon|agy-gemini-neon|grok) " <<<"$0" && ! grep -Eq "^\[X-DOC\] .*(· (low|minimal)|-(low|minimal))" <<<"$0" && grep -q "routing.pool.work 밖" <<<"$0"' "$o"
+check "설치 기본값: 구현 워커는 후보 묶음(opus·sonnet·astra·sol·terra·carbon·neon·grok) 안에서 effort medium부터(그 아래로는 안 감) · 묶음 밖은 제외 사유" bash -c 'grep -q "^    work: medium" orchestration/models.yaml && grep -q "work: .*codex-astra" orchestration/models.yaml && grep -Eq "^\[X-DOC\] (claude-opus|claude-sonnet|codex-astra|codex-sol|codex-terra|agy-gemini-carbon|agy-gemini-neon|grok) " <<<"$0" && ! grep -Eq "^\[X-DOC\] .*(· (low|minimal)|-(low|minimal))" <<<"$0" && grep -q "routing.pool.work 밖" <<<"$0"' "$o"
 python3 - <<'PY'   # 아래 라우팅 시험은 제한 없는 후보로 본다
 import re
 p = "orchestration/models.yaml"; s = open(p, encoding="utf-8").read()
@@ -2799,6 +2799,7 @@ q_today = {
 _, adj_fable, why_fable = routing.quota_effect(cat["models"]["claude-fable"], cat["agents"], q_today, pol, now=now)
 assert 0.80 <= adj_fable <= 0.90 and any("주간 여유 95%" in w for w in why_fable), (adj_fable, why_fable)
 disc = {a: {"bin": "/bin/true", "models": [m["model"] for m in cat["models"].values() if m["agent"] == a]} for a in ("claude", "codex", "antigravity", "grok")}
+disc["codex"]["models"] = ["gpt-6-astra", "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-luna"]   # 판을 묶는다: 최고점 모델이 바뀌면 상대 품질이 움직여 근소한 차(0.03)가 뒤집힌다
 t_easy = {"T-E": {"id": "T-E", "title": "단순 유틸 구현", "layer": "L2", "write_scope": ["src/u.py"], "acceptance": "함수 구현과 단위 테스트", "deps": []}}
 t_hard = {"T-H": {"id": "T-H", "title": "분산 트랜잭션 프로토콜 아키텍처 통합 구현", "layer": "L2", "write_scope": ["src/a.py", "src/b.py", "contracts/c.py"],
                   "acceptance": "동시성·경합·보안 계약 검증 및 성능 최적화 통합", "deps": ["D1", "D2", "D3"], "perf": True}}

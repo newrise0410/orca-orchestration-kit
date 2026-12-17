@@ -484,6 +484,10 @@ def key_of_row(r, models):
     for k, m in models.items():
         if r.get("agent") == m.get("agent") and r.get("model") and r["model"] in model_ids(m):
             return k
+    # 같은 계열의 옛 판: 카탈로그나 CLI 목록의 판이 올라도 그 전 투입의 실적을 잃지 않는다
+    for k, m in models.items():
+        if r.get("agent") == m.get("agent") and r.get("model") and m.get("family") and family_regex(m["family"]).match(str(r["model"])):
+            return k
     return None
 
 

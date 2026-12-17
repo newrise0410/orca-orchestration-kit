@@ -20,7 +20,7 @@ routing:
   #   역할은 셋이다: work(구현, 보완·이어받기 포함) · review(검토) · plan(기획: 작업 항목 phase: plan, 또는 제목에 기획·설계·조사가 있고 '구현'이 없는 작업).
   #   plan에 값이 없으면 work 값을 따른다. 역할별 모델·effort는 `orchestration/tools/setup.py`로 보고 바꿀 수 있다(여기를 직접 고쳐도 같다)
   pool:
-    work: [claude-opus, claude-sonnet, codex-sol, codex-terra, agy-gemini-carbon, agy-gemini-neon, grok]
+    work: [claude-opus, claude-sonnet, codex-astra, codex-sol, codex-terra, agy-gemini-carbon, agy-gemini-neon, grok]
   min_effort:
     work: medium
   max_first_effort:            # 첫 시도의 effort 상한(앞선 시도가 실패한 작업·objective: quality에는 적용 안 함). 비우면 제한 없음
@@ -60,7 +60,7 @@ agents: {}
 
 # 카탈로그 덮어쓰기·추가 (같은 꼴, 키 단위 병합). 새 모델은 models.py discover의 '카탈로그에 없는 모델'에서 고른다.
 #   claude-opus: {cost: 3}
-#   codex-sol-fast: {agent: codex, model: gpt-6.1-sol, quality: 4, speed: 4, cost: 3, efforts: [low, medium], strengths: [coding]}
+#   codex-sol-fast: {agent: codex, model: gpt-6.2-sol, quality: 4, speed: 4, cost: 3, efforts: [low, medium], strengths: [coding]}
 models: {}
 
 # 작업 분류 단어 더하기 (기본 목록은 routing.py)
