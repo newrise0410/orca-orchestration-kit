@@ -40,6 +40,7 @@ from pathlib import Path
 
 T = Path(__file__).resolve().parent
 sys.path.insert(0, str(T))
+import jobs  # noqa: E402
 import kitlib  # noqa: E402
 import store  # noqa: E402
 import task_status  # noqa: E402
@@ -1115,4 +1116,4 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
-    sys.exit(kitlib.guarded_main(main, "gate", wait=600, busy_rc=2))
+    sys.exit(jobs.recorded(lambda: kitlib.guarded_main(main, "gate", wait=600, busy_rc=2), sys.argv[sys.argv.index("--repo") + 1] if "--repo" in sys.argv[:-1] else "."))

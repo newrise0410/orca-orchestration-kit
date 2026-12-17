@@ -648,6 +648,18 @@ def pid_start(pid):
         return "-"
 
 
+def pid_live(pid, start=""):
+    """그 프로세스가 아직 도는가: 시작 표식이 다르면 pid가 다른 프로세스에 다시 쓰인 것이고, 좀비는 끝난 것이다."""
+    if not _alive(pid):
+        return False
+    try:
+        if Path(f"/proc/{int(pid)}/stat").read_text(encoding="utf-8", errors="replace").rsplit(") ", 1)[1][:1] == "Z":
+            return False
+    except (OSError, IndexError, ValueError):
+        pass
+    return start in (None, "", "-") or pid_start(pid) in (start, "-")
+
+
 def slot_entries(repo):
     """slot.sh의 표시 → [{name, slot(잡은 번호 | None = 대기), since, pid, worktree, cmd, cls, tag}]. 죽은 것은 뺀다:
     둘째 줄의 시작 표식이 지금 그 pid의 것과 다르면 pid가 다른 프로세스에 다시 쓰인 것이다(현장: 46시간 된 대기로 보였다).

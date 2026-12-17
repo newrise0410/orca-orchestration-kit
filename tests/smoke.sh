@@ -6808,6 +6808,107 @@ b11() { (cd "$K11/b" && $U11 python3 orchestration/tools/kit_update.py --check >
 o=$(b11); sedi 's/^  branch: "" /  branch: ops /' "$K11/b/orchestration/kit.yaml"; git -C "$K11/b" commit -qam "운영 브랜치를 적는다"; o2=$(b11)
 check "kit_update auto: 기본 브랜치에 키트가 없는 저장소는 update.branch에 적은 브랜치에서 적용한다(적기 전에는 기다리며 그 칸을 알려 준다)" bash -c 'grep -q "main에는 키트가 없다.*update.branch에 적는다" <<<"$0" && grep -q "v0.95.0 적용 · 커밋" <<<"$1" && git -C "$2/b" log -1 --format=%s ops | grep -q "v0.95.0 upgrade"' "$o" "$o2" "$K11"
 check "자동 업데이트를 부르는 곳: advance --tick · drive · 예약 점검(미리 보기는 부르지 않는다)" bash -c 'cd "$0/tools" && grep -A2 "if not a.dry_run:      # 키트 새 판" advance.py | grep -q "kit_update.kick(repo)" && grep -q "kit_update.kick(repo)" drive.py && grep -q "kit_update.kick(repo)" quota_watch.py' "$K"
+echo "[kf12] v0.34.1 배경 실행기가 바뀌어도 도는 일을 잃지 않는다: 이어받기 · 옛 코드의 실행기 바꾸기"
+if command -v flock >/dev/null 2>&1 || python3 -c 'import fcntl' 2>/dev/null; then
+K12="$W/kf12"; mkdir -p "$K12"
+cat > "$K12/t.py" <<'PY'
+import json, os, shutil, signal, subprocess, sys, time
+from pathlib import Path
+case, src, root = sys.argv[1], Path(sys.argv[2]), Path(sys.argv[3]) / sys.argv[1]
+t = root / "orchestration/tools"
+shutil.copytree(src, t)
+(t / "gate.py").write_text("""import sys, time
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent)); import jobs
+tid = sys.argv[-1]
+def main():
+    with open("runs", "a") as f: f.write(tid + "\\n")
+    time.sleep(float(Path("len").read_text())); print("끝 " + tid); return 1 if tid.endswith("F") else 0
+sys.exit(main() if tid.startswith("OLD") else jobs.recorded(main))
+""", encoding="utf-8")
+(root / "orchestration/kit.yaml").write_text("project: {name: t, main_branch: main}\nslots: {test: 2}\nflow: {gate: {load: {soft: 0}}}\n", encoding="utf-8")
+(root / "orchestration/tasks.yaml").write_text("tasks: []\n", encoding="utf-8")
+(root / "len").write_text("2")
+subprocess.run(["git", "init", "-q", "-b", "main", str(root)], check=True)
+os.chdir(root); sys.path.insert(0, str(t))
+os.environ.update(KIT_JOBS_POLL="0.05"); [os.environ.pop(k, None) for k in ("KIT_GATE_SYNC", "KIT_RUN_LOCKED", "KIT_GATE_PARALLEL", "KIT_DRY")]
+import jobs, kitlib
+r = kitlib.repo_root(None); d = jobs.jobs_dir(r)
+q = lambda: {j["tid"]: j for j in jobs._load(d)}
+st = lambda: {k: v["state"] for k, v in q().items()}
+pid = lambda: json.loads((d / "runner.json").read_text())["pid"]
+runs = lambda: sorted(Path("runs").read_text().split()) if Path("runs").exists() else []
+def until(f, what, s=20):
+    end = time.time() + s
+    while time.time() < end:
+        try:
+            if f(): return
+        except (OSError, ValueError, KeyError): pass
+        time.sleep(0.03)
+    raise AssertionError((what, q(), runs(), (d / "runner.out").read_text()))
+def add(*ids):
+    for i in ids: jobs.enqueue(r, "check", i, did="d")
+def upgrade():
+    with open(t / "jobs.py", "a", encoding="utf-8") as f: f.write("# 새 판\n")
+    jobs.code_sig.__globals__["T"] = t
+def rec(*ids): return lambda: all(jobs._rec(d, jobs.key_of("check", i, "d")).is_file() for i in ids)
+end = lambda: all(s == "done" for s in st().values()) and not jobs.runner_alive(d)
+if case == "upgrade":            # 키트를 올렸다: 줄이 비기를 기다리지 않고 실행기만 바뀐다
+    add("A", "BF", "C"); assert jobs.ensure_runner(r); until(rec("A", "BF"), "기록")
+    p = pid(); assert jobs.ensure_runner(r) is False and pid() == p and not jobs.snapshot(r)["old"]        # 같은 코드면 그대로
+    upgrade(); assert jobs.snapshot(r)["old"]
+    other = root / "other/tools"; shutil.copytree(t, other)        # 다른 폴더의 판이 부르면 건드리지 않는다
+    assert subprocess.run([sys.executable, "-c", "import sys; sys.path.insert(0, sys.argv[1]); import jobs; print(jobs.ensure_runner(sys.argv[2]))", str(other), str(r)], capture_output=True, text=True).stdout.strip() == "False"
+    assert pid() == p and jobs.runner_alive(d)
+    assert jobs.ensure_runner(r) is True; until(lambda: pid() != p, "새 실행기")
+    assert runs() == ["A", "BF"], runs()
+    until(end, "끝"); assert runs() == ["A", "BF", "C"], runs()
+    assert {k: (v["rc"], v["tries"]) for k, v in q().items()} == {"A": (0, 0), "BF": (1, 0), "C": (0, 0)}, q()
+    h = {x["tid"]: x["ended"] - x["started"] for x in jobs.history(r)}; assert len(h) == 3 and all(1.8 < x < 8 for x in h.values()), h
+    got = jobs.take(r, jobs.key_of("check", "BF", "d")); assert got["rc"] == 1 and got["out"] == "끝 BF", got
+    assert not list(d.glob("check-BF*")), list(d.iterdir())
+elif case == "kill":             # 실행기가 갑자기 죽었다: 산 일은 이어받고, 같이 죽은 일만 다시 세운다
+    add("A", "B"); assert jobs.ensure_runner(r); until(rec("A", "B"), "기록"); p = pid()
+    b = q()["B"]["child"]["pid"]; os.kill(p, signal.SIGKILL); os.kill(b, signal.SIGKILL); until(lambda: not jobs.runner_alive(d), "죽음")
+    assert jobs.take(r, jobs.key_of("check", "A", "d")) is None and st() == {"A": "running", "B": "queued"}, q()
+    assert jobs.ensure_runner(r); until(end, "끝")
+    assert runs() == ["A", "B", "B"] and {k: (v["rc"], v["tries"]) for k, v in q().items()} == {"A": (0, 0), "B": (0, 1)}, (runs(), q())
+elif case == "done":             # 실행기가 없는 사이에 끝난 일: 남긴 종료 코드를 받는다
+    add("AF"); assert jobs.ensure_runner(r); until(rec("AF"), "기록"); os.kill(pid(), signal.SIGKILL)
+    until(lambda: "rc" in json.loads(jobs._rec(d, jobs.key_of("check", "AF", "d")).read_text()), "종료 코드")
+    assert jobs.take(r, jobs.key_of("check", "AF", "d")) is None and st() == {"AF": "running"}
+    assert jobs.ensure_runner(r); until(end, "끝"); assert runs() == ["AF"] and q()["AF"]["rc"] == 1 and q()["AF"]["tries"] == 0, q()
+elif case == "oldgate":          # 종료 코드를 남기지 않는 옛 gate.py가 돌면 실행기를 두고, 끝난 뒤에 바꾼다
+    add("OLD1", "N"); assert jobs.ensure_runner(r); until(rec("N"), "기록"); p = pid(); upgrade()
+    info = json.loads((d / "runner.json").read_text()); info.pop("code"); (d / "runner.json").write_text(json.dumps(info))        # 표식을 남기지 않는 옛 실행기
+    assert jobs.ensure_runner(r) is False and jobs.runner_alive(d)
+    o = subprocess.run([sys.executable, str(t / "jobs.py")], capture_output=True, text=True).stdout
+    assert "실행기가 키트를 올리기 전 코드로 돈다" in o and "옛 gate.py로 도는 1건" in o, o
+    Path("len").write_text("3"); add("M"); until(lambda: rec("M")() and st()["OLD1"] == "done", "옛 일 끝")
+    info = json.loads((d / "runner.json").read_text()); assert info["pid"] == p
+    assert jobs.ensure_runner(r) is True; until(end, "끝"); assert runs() == ["M", "N", "OLD1"] and all(v["rc"] == 0 and v["tries"] == 0 for v in q().values()), q()
+elif case == "lane":             # 이어받은 병합 관문도 그 통합 브랜치의 자리를 쥔다
+    (root / "orchestration/tasks.yaml").write_text("tasks:\n  - {id: G1, base: int/a, branch: req/G1}\n  - {id: G2, base: int/a, branch: req/G2}\n  - {id: G3, base: int/b, branch: req/G3}\n", encoding="utf-8")
+    jobs.enqueue(r, "gate", "G1"); assert jobs.ensure_runner(r); until(lambda: jobs._rec(d, "gate:G1").is_file(), "기록"); os.kill(pid(), signal.SIGKILL)
+    until(lambda: not jobs.runner_alive(d), "죽음"); jobs.enqueue(r, "gate", "G2"); jobs.enqueue(r, "gate", "G3"); assert jobs.ensure_runner(r); until(end, "끝")
+    x = q(); assert runs() == ["G1", "G2", "G3"] and x["G2"]["started"] >= x["G1"]["ended"] - 0.2 and x["G3"]["started"] < x["G1"]["ended"], x
+elif case == "gate":             # 진짜 gate.py: 출력이 배경 줄의 로그일 때만 기록을 남긴다
+    shutil.copy(src / "gate.py", t / "gate.py"); d.mkdir(parents=True, exist_ok=True)
+    for f in (d / "check-Z.log", root / "z.log"):
+        with open(f, "w") as lf: rc = subprocess.run([sys.executable, str(t / "gate.py"), "--check", "NOPE"], stdout=lf, stderr=subprocess.STDOUT).returncode
+        assert rc == 2, (rc, f.read_text())
+    x = json.loads((d / "check-Z.log.rc").read_text()); assert x["rc"] == 2 and x["pid"] and x["ended"] >= x["at"], x
+    assert not (root / "z.log.rc").exists()
+PY
+for c in upgrade kill done lane oldgate gate; do python3 "$K12/t.py" $c "$K/tools" "$K12" > "$K12/$c.out" 2>&1 & eval "p12_$c=$!"; done
+w12() { eval "wait \$p12_$1" || { tail -3 "$K12/$1.out"; return 1; }; }
+check "배경 실행기: 키트를 올려 코드가 바뀌면 다음 바퀴가 실행기만 새로 띄운다 — 도는 일은 이어받아 한 번씩만 돌고 종료 코드·로그·걸린 시간이 남는다(같은 코드 · 다른 폴더의 판이면 그대로)" w12 upgrade
+check "배경 실행기가 갑자기 죽어도 산 일은 이어받는다 · 같이 죽은 일만 한 번 다시 세운다" w12 kill
+check "배경 실행기가 없는 사이에 끝난 일은 남긴 종료 코드를 받는다(다시 돌리지 않는다)" w12 done
+check "이어받은 병합 관문이 도는 동안 같은 통합 브랜치의 병합은 기다리고, 다른 통합 브랜치의 병합은 함께 돈다" w12 lane
+check "종료 코드를 남기지 않는 옛 gate.py가 도는 동안은 옛 실행기를 두고(jobs.py가 까닭을 보인다), 그 일이 끝나면 바꾼다" w12 oldgate
+check "gate.py: 출력이 배경 줄의 로그일 때만 pid와 종료 코드를 남긴다" w12 gate
+else echo "  skip 배경 실행기 이어받기: 파일 잠금 없음"; fi
 cd "$W"
 
 echo

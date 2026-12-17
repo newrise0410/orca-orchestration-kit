@@ -9,9 +9,10 @@ AI 에이전트 다중 세션으로 소프트웨어를 개발하는 **오케스�
 - SQLite 상태 저장소(`store.py` · `kit.db`): 작업·투입·검토 판정(dispatch 연결)·한도 전환·이력·루프 상태를 한 트랜잭션으로 관리하고, 텍스트 파일(`tasks.yaml`·`state/*.tsv`)은 Git 커밋용 내보내기이자 사람이 직접 고치는 창구로 양방향 동기화
 - 모델 자동 라우팅(`routing.py`): 구독 CLI(Claude·Codex·Antigravity·Grok)의 Terminal-Bench 품질·적정 배치(Right-sizing)·주간 여유 한도·동시 부하·실적·작업 폴더 신뢰 확인 창(`flow.auto_trust`)을 반영해 배정하고, 한도 정지·필터 중단 시 `quota_switch.py`로 진행분을 보존해 다른 구독으로 이어받기
 - 단일 HTML 대시보드(오프라인, 작업 보드), 실행 격리 모듈(선택), 검토 단계 모듈(선택), 10작업 대칭 A/B 실증 스위트(`benchmarks/ab_prove/`)
-- 배포: Claude Code 플러그인 마켓플레이스(자동 업데이트) 또는 심볼릭 링크
+- 배경 줄(`jobs.py`): 병합 관문과 사전 시험을 자율 루프 밖에서 돌린다. 통합 브랜치가 다른 병합은 함께 돌고, 시험 자리는 관문 → 사전 시험 → 워커 순으로 준다. 실행기가 바뀌어도 도는 일은 이어받는다
+- 배포: Claude Code 플러그인 마켓플레이스(자동 업데이트) 또는 심볼릭 링크. 프로젝트에 깔린 키트도 새 판을 스스로 받거나 알린다([2.4](#24-프로젝트에-깔린-키트의-자동-업데이트))
 
-버전: **v0.34.0** (2026-12-17) · 라이선스: [Apache-2.0](LICENSE) · 회귀 시험: `tests/smoke.sh` (741건 · macOS에서는 Linux /proc 전용 4건이 빠진다) · 이식성 점검: `tests/compat.py`
+버전: **v0.34.1** (2026-12-17) · 라이선스: [Apache-2.0](LICENSE) · 회귀 시험: `tests/smoke.sh` (747건 · macOS에서는 Linux /proc 전용 4건이 빠진다) · 이식성 점검: `tests/compat.py`
 
 ---
 
@@ -73,7 +74,7 @@ Claude Code 2.1.275 이전이면 두 단계로 한다:
 - **버전:** `plugin.json`에 `version`을 두지 않았다. 그래서 커밋마다 새 판으로 본다(버전을 올리지 않아도 갱신된다).
 - **Orca 프로필:** Orca는 계정 프로필마다 Claude 설정 폴더가 따로다. 마스터로 쓸 프로필마다 한 번씩 설치한다.
 - **스킬 이름:** 플러그인 스킬은 `/orca-orchestration-kit:orca-orchestration-kit`이다. "orchestration kit init"처럼 말로 불러도 된다.
-- **프로젝트 파일은 따로 올린다:** 자동으로 바뀌는 것은 스킬과 키트 본체다. 각 프로젝트에 깔린 `orchestration/`은 `kit.py upgrade`(아래)로 반영한다.
+- **프로젝트 파일은 따로 올라간다:** 여기서 자동으로 바뀌는 것은 스킬과 키트 본체다. 각 프로젝트에 깔린 `orchestration/`은 그 프로젝트의 `kit_update.py`가 맡는다([2.4](#24-프로젝트에-깔린-키트의-자동-업데이트)).
 - 비공개 저장소로 바꾸면 사용자 머신에 git 자격 증명이 저장돼 있어야 한다(`gh auth login` → `gh auth setup-git`).
 
 **B. 심볼릭 링크 (키트를 고치는 사람용)**: 이 저장소를 직접 받아 링크를 건다. A와 함께 쓰면 스킬이 두 번 잡히므로 하나만 쓴다.
@@ -95,6 +96,7 @@ K=skills/orca-orchestration-kit/scripts/kit.py
 python3 $K init --target ~/src/my-app --name "내 앱" --slug myapp \
     --modules "api:API 서버:API,web:웹 UI:WEB" --review-preset none --run --dry-run   # 계획만
     # 원격 push가 배포를 일으키는 저장소: --git-remote ''(로컬 전용) 또는 --protected main(승인 필요 브랜치)
+    # 키트 새 판을 받는 방식: --update-mode auto(기본) | notify(알리기만) | off
 python3 $K init --target ~/src/my-app ...                                      # 설치
 python3 ~/src/my-app/orchestration/tools/validate_dag.py --repo ~/src/my-app    # W0 초안 검증
 git -C ~/src/my-app branch int/common main                       # W0 브랜치 (커밋 뒤)
@@ -105,7 +107,7 @@ python3 $K bootstrap --target ~/src/my-app --step abandon --work-run <매니저 
 python3 $K bootstrap --target ~/src/my-app --step dashboard      # http://127.0.0.1:8765/
 python3 $K bootstrap --target ~/src/my-app --step attach         # 새 마스터 세션이 기존 마스터 Run을 이어받을 때
 python3 $K status  --target ~/src/my-app [--stall]               # 현황·정지 점검·메일함 미처리(메시지 ID)
-python3 $K upgrade --target ~/src/my-app [--apply]               # 키트 새 버전 반영(diff → 확인 → 적용, 3방향 병합)
+python3 $K upgrade --target ~/src/my-app [--apply]               # 키트 새 버전을 손으로 반영(diff → 확인 → 적용, 3방향 병합). 평소에는 2.4절
 ```
 `bootstrap`은 한 번에 한 단계다(`--step` 필수). 매니저 기동 보고를 받기 전에는 abandon하지 않는다.
 `bootstrap`에 `--dry-run`을 붙이면 Orca 명령을 실행하지 않고 출력만 한다.
@@ -168,7 +170,29 @@ orchestration/tools/run_logged.sh 300 /tmp/t.log -- pytest   # 시간 제한·SI
 python3 orchestration/tools/evidence_lint.py                 # 증적 위생(환경 변수 덤프·홈 경로·이메일·비밀값)
 orchestration/tools/dashboard/serve.sh --orca                # 대시보드
 ```
-키트 시험: `tests/smoke.sh` (임시 폴더, Orca 불필요, 309건).
+
+### 2.4 프로젝트에 깔린 키트의 자동 업데이트
+v0.34.0부터 설치본이 6시간에 한 번 키트 저장소의 `main`에 새 판이 나왔는지 본다. 무엇을 할지는 프로젝트의 `kit.yaml` `update.mode`가 정한다.
+
+| 방식 | 새 판이 나오면 |
+|---|---|
+| `auto` (새로 설치할 때의 기본) | 하루(`delay_h`) 뒤, 조용할 때 스스로 적용하고 점검한다. 점검이 새로 떨어지면 모두 되돌린다. 커밋은 로컬에만 하고 push하지 않는다 |
+| `notify` (`update.mode`가 없는 설치본) | 마스터에게 한 번 알린다. 적용은 마스터가 때를 골라 `--apply`로 한다 |
+| `off` | 보지 않는다 |
+
+```bash
+python3 orchestration/tools/kit_update.py                    # 지금 방식 · 설치된 판 · 새 판 · 기다리는 까닭
+python3 orchestration/tools/kit_update.py --apply            # 지금 적용(점검 · 되돌리기 · 키트 경로만 커밋)
+python3 orchestration/tools/kit_update.py --mode auto        # 방식 바꾸기(auto | notify | off). 바뀐 kit.yaml은 커밋한다
+```
+- **조용할 때**란 도는 작업과 키트 도구가 없고, 메인 체크아웃이 기본 브랜치에 있고, 바꿀 파일에 커밋하지 않은 변경이 없고, 손으로 합칠 파일이 없을 때다. 늘 바쁜 프로젝트는 스스로 적용되지 않으니 `--apply`를 쓴다.
+- 새 판을 보는 것은 자율 루프(`advance.py --tick` · `drive.py`)와 예약 점검이다. 쉬는 프로젝트는 다시 돌 때 받는다.
+- 오케스트레이션을 `project.main_branch`가 아닌 브랜치에서 돌리면 `update.branch`에 그 브랜치를 적는다.
+- `auto`는 키트 저장소의 `main`에 올라온 코드를 이 장비에서 돌린다는 뜻이다. 믿는 저장소에만 쓴다.
+- v0.34.0보다 옛 설치본에는 이 도구가 없다. 처음 한 번은 키트 저장소에서 `python3 tools/kit_update.py --apply --repo <프로젝트>` 또는 `kit.py upgrade --apply`로 올린다. 판마다 할 일은 [`docs/UPGRADE-NOTES.md`](docs/UPGRADE-NOTES.md)에 있다.
+- Windows는 파일 잠금이 없어 `auto`여도 알리기만 한다.
+
+키트 시험: `tests/smoke.sh`(임시 폴더에서 돌고 Orca는 필요 없다) · `tests/compat.py`.
 
 ---
 
@@ -176,8 +200,11 @@ orchestration/tools/dashboard/serve.sh --orca                # 대시보드
 
 | 모듈 | 키트 경로 | 설치 위치 | 내용 |
 |---|---|---|---|
-| 세션 체계 | `templates/sessions/` | `orchestration/sessions/`, `orchestration/templates/` | `MASTER.md`, `MANAGER.md`(상시 핵심), `judge-spec.md`(예외 전담 판단 세션), `procedures/merge-gate.md`·`review.md`(필요할 때 읽는 절차), `worker-spec.md`(L2, 무인 세션 확인 창 금지·반례 시험 절), `integration-spec.md`(L1), `review-spec.md`(검토). 프로젝트 규칙은 `*.local.md` 덧붙임 |
+| 세션 체계 | `templates/sessions/` | `orchestration/sessions/`, `orchestration/templates/` | `MASTER.md`, `MANAGER.md`(상시 핵심), `judge-spec.md`(예외 전담 판단 세션), `procedures/`(필요할 때 읽는 절차: 매니저 기동·운영, 검토, 병합 관문, 정지 점검, 멈춤, 채점), `worker-spec.md`(L2, 무인 세션 확인 창 금지·반례 시험 절), `integration-spec.md`(L1), `review-spec.md`(검토). 프로젝트 규칙은 `*.local.md` 덧붙임 |
 | 자율 루프·전이·관문 | `tools/drive.py`, `advance.py`, `gate.py` | `orchestration/tools/` | `drive.py`: 메일함 대기 루프·고아 워커 재조정(`_reconcile`)·내장 주기 감시(`watch_s`)·정형 요청(`requests.jsonl`) 검증 반영·판단 세션 시간 제한(`worker-stop`)·신뢰 확인 창 자동 우회. `advance.py`: 구현 통과 → 사전 시험(`gate.py --check`) → 검토 → 보완 → 병합 관문 자동 전이. `gate.py`: `git merge-tree` 사전 충돌 정렬(`--plan`)·검토 통과 일괄 병합(`--ready`)·사전 시험(`--check`)·관문 기록·반영 |
+| 배경 줄 | `tools/jobs.py`, `slot.sh` | `orchestration/tools/` | 병합 관문·사전 시험을 실행기 하나가 여럿 함께 돌린다: 같은 통합 브랜치의 병합은 차례로, 관문을 사전 시험보다 먼저, 장비 부하가 높으면 줄인다. 설정이 바뀌면 다시 읽고, 키트를 올리면 도는 일을 이어받은 새 실행기로 바뀐다 |
+| 키트 업데이트 | `tools/kit_update.py`, `scripts/kit.py` | `orchestration/tools/`, `.orca-kit/installed.json` | 새 판 확인과 `auto`·`notify`·`off`(2.4절). 프로젝트가 고친 파일은 3방향으로 합치고, 합치지 못하면 건드리지 않고 알린다 |
+| 세션 문맥 줄이기 | `tools/harness.py` | `orchestration/tools/`, `.claude/settings.local.json` | 세션마다 깔리는 플러그인·스킬·MCP를 끈다. 마스터가 남길 것을 정한 뒤에만 켜진다(`--keep`) |
 | 상태 저장소 | `tools/store.py` | `orchestration/tools/`, `orchestration/state/kit.db` | 작업·투입·검토 판정(`did` 연결)·한도 전환·이력·루프 상태를 SQLite 한 트랜잭션으로 관리(`kit.db`는 Git 미추적). 텍스트 파일(`tasks.yaml`·`state/*.tsv`)은 원자적 내보내기이자 사람이 직접 고치면 자동 들여오기. `store.py status \| rebuild \| export` |
 | 작업 DAG | `templates/orchestration/tasks.yaml`, `checklist.md`, `tools/` | `orchestration/` | 스키마(`guarantees`·`out_of_scope`·`counterexamples`·`notes`·`limits`·`hold`·`agent/model/effort`), `checklist.md`(핵심 약속 점검표), `validate_dag.py`(반례·열린 약속 경고), `render_spec.py`, `launch.sh`(=`launch.py`, 보완 세션 재사용·신뢰 폴더 확인), `status.py`(정지 점검·범위 결정), `archive_tasks.py`, `task_status.py`, `worktree_sweep.py`, `cleanup_worker.sh`, `sync_main.sh` |
 | 모델 라우팅 | `tools/routing.py`, `models.py`, `bench.py`, `model_catalog.yaml`, `bench_scores.yaml`, `quota_switch.py`, `templates/orchestration/models.yaml` | `orchestration/tools/`, `orchestration/models.yaml` | 구독(Claude·Codex·Antigravity·Grok)·모델·effort 자동 선택. Terminal-Bench 4.1 품질·적정 배치(차등 `cost`·과잉 스펙 절제)·`pool.work`·`min_effort`/`max_first_effort`·주간 여유 가점(`headroom_bonus`)·동시 부하 분산·실적 학습·교차 검토(`cross_review`)·작업 폴더 신뢰(`flow.auto_trust`) 반영. 선택: JEV 난이도 판정(`jev:`), CLI 자동 업데이트(`auto_update`), 한도 정지·필터 중단 이어받기(`quota_switch.py`), 예약 감시(`quota_watch.py`/`stall_watch.py`) |
@@ -250,6 +277,15 @@ orchestration/tools/dashboard/serve.sh --orca                # 대시보드
 - **상태 정본은 SQLite(`kit.db`) 한 트랜잭션으로, 텍스트는 내보내기·창구로.** 줄 단위 YAML/TSV 편집과 초 단위 시각 비교는 경합·파손을 만든다 → DB 트랜잭션 + 원자적 파일 교체 + `dispatch` ID 연결로 닫는다.
 - **무인 워커가 확인 창에 멈추지 않게 앞에서 거른다.** 새 저장소 신뢰 창(`flow.auto_trust`·신뢰 목록 조회·창 정지 감지)과 빈 변수 `rm` 확인 창(`auto_deny_rm`)을 자동 감지·우회한다.
 
+**문맥·처리량·스스로 바뀌기 (v0.24 ~ v0.34, L-26 ~ L-84에서 추림)**
+- **일을 시작하기 전에 깔리는 문맥이 가장 크다.** 재어 보고 끈다. 다만 무엇을 남길지는 쓰는 쪽이 정한 뒤에 켠다(L-52 · L-82).
+- **상시 세션은 읽은 만큼 계속 낸다.** 요약은 쓰는 쪽이 머리 칸에 한 번 쓰고, 읽는 쪽은 카드만 읽는다. 사실 확인은 조사 워커에게 맡긴다(L-38 · L-54 · L-59).
+- **긴 일은 한 바퀴 밖에서 돌린다.** 줄은 부딪치는 것끼리만 세우고, 좁은 자리는 온 순서가 아니라 무엇을 푸는지로 준다(L-63 · L-66 · L-78).
+- **고치기에는 상한이 있다.** 닿으면 한 번 더 고치지 말고 묻는다. 부하에서만 떨어지는 시험은 따로 한 번 더 돌려 가린다(L-65 · L-69).
+- **오래 떠 있는 것은 설정을 다시 읽고, 일을 잃지 않고 바뀔 수 있어야 한다.** 결과는 띄운 쪽의 메모리가 아니라 그 일이 스스로 파일에 남긴다(L-77 · L-84).
+- **스스로 바꾸는 도구는 조용할 때만, 되돌릴 수 있게 움직인다.** 도는 도중에는 판을 바꾸지 않는다(L-60 · L-83).
+- **받치지 못하는 기능은 켜진 척하지 않는다.** 꺼진 길로 돌리고 한 줄로 말한다(L-74).
+
 ---
 
 ## 5. 저장소 구조
@@ -258,7 +294,7 @@ README.md  LICENSE  install.sh  kit-manifest.yaml  VERSION
 .claude-plugin/   plugin.json  marketplace.json   (플러그인 마켓플레이스 배포: 저장소 루트 = 플러그인)
 templates/
   AGENTS.md  CLAUDE.md
-  sessions/       MASTER.md  MANAGER.md  judge-spec.md  procedures/{merge-gate,review}.md  worker-spec.md  integration-spec.md  review-spec.md
+  sessions/       MASTER.md  MANAGER.md  judge-spec.md  procedures/*.md  worker-spec.md  integration-spec.md  review-spec.md
   orchestration/  README.md  tasks.yaml  kit.yaml  models.yaml  checklist.md  state/  templates/{evidence.md, blocks/*.md}
   docs/           README.md  requirements/  evidence/  process/  review-stages/
 tools/
@@ -267,11 +303,12 @@ tools/
   routing.py models.py bench.py model_catalog.yaml bench_scores.yaml quota_switch.py quota_watch.py stall_watch.py
   metrics.py usage.py digest.py hosts.py worktree_sweep.py cleanup_worker.sh sync_main.sh slot.sh run_logged.sh
   harness.py report.py mail.py look.py howto.py guard.py ask.py rec.py jobs.py kit_update.py
+  setup.py handoff.py grade.py kitfeedback.py
   evidence_lint.py install_hooks.sh hooks/pre-push
   dashboard/      build.py serve.sh snapshot.sh dashboard.example.yaml README.md systemd/
   run/            run.sh run.conf.example cleanup_hook.sh metrics.sh README.md profiles/ros2/
 skills/orca-orchestration-kit/   SKILL.md  references/{init,upgrade}.md  scripts/kit.py
-tests/                           smoke.sh (키트 회귀 시험 488건) · compat.py (bash 3.2·Python 3.9 이식성 점검)
+tests/                           smoke.sh (키트 회귀 시험) · compat.py (bash 3.2·Python 3.9 이식성 점검)
 benchmarks/ab_prove/             seed_project.py setup_ab.py hidden_eval.py compare_ab.py README.md RESULTS.md
 examples/demo-project/           answers.yaml tasks·RTM·TBD·증적, specs/, dashboard/index.html, make_demo.sh
 docs/                            VERIFY.md  DESIGN-NOTES.md  LESSONS.md  UPGRADE-NOTES.md
@@ -283,6 +320,7 @@ docs/                            VERIFY.md  DESIGN-NOTES.md  LESSONS.md  UPGRADE
 
 | 버전 | 일자 | 내용 |
 |---|---|---|
+| v0.34.1 | 2026-12-17 | **배경 실행기를 바꿔도 도는 일을 잃지 않는다.** 관문·사전 시험이 pid와 종료 코드를 스스로 남기고, 새 실행기는 살아 있는 일을 이어받는다(종전에는 처음부터 다시 돌리고 두 번째에는 rc 97). 키트를 올려 실행기의 코드가 바뀌면 다음 바퀴가 실행기만 새로 띄운다 — 줄이 비기를 기다리지 않는다 |
 | v0.34.0 | 2026-12-17 | **키트 자동 업데이트.** `kit_update.py`가 키트 저장소의 main에 새 판이 나왔는지 보고(6시간에 한 번, 바퀴를 붙잡지 않는 배경 프로세스), `kit.yaml update.mode`대로 한다: `auto`(새 설치의 기본) = 도는 작업이 없고 손으로 합칠 파일이 없을 때 적용·점검하고 키트 경로만 로컬에 커밋한 뒤 마스터·매니저에게 알린다. 점검이 새로 떨어지면 모두 되돌리고 그 판은 다시 시도하지 않는다. `notify`(칸이 없는 설치본) = 새 판마다 한 번 알린다. `--apply`로 사람이 부를 수도 있다. 나온 지 하루가 지난 판만 적용하고(`delay_h`), 키트 쪽에서 `auto_update: false`로 멈출 수 있다. 커밋하지 않은 개발 중인 코드는 깔리지 않는다. [LESSONS](docs/LESSONS.md) L-83 |
 | v0.33.0 | 2026-12-17 | **시험 자리와 배경 줄의 처리량(실사용 프로젝트 피드백 첫 묶음) · 가벼운 하네스는 마스터가 정한 뒤에 켠다.** 시험 자리를 병합 관문 → 사전 시험 → 워커 순으로 준다(`flow.slot_age_min` 90분을 넘긴 대기는 관문과 같은 순위). 자리 수와 배경 실행기의 설정은 도는 중에도 다시 읽는다. `flow.tick.max_running`은 일하는 작업만 센다(관문·사전 시험만 기다리는 작업은 뺀다). 떨어진 시험은 그것만 통합 브랜치에서 돌려 가르고, 하나라도 새로 떨어졌으면 구현 실패다. 손으로 멈춘 시험은 결과로 남기지 않는다. 손으로 다시 세운 사전 시험은 지워지지 않고 '부분' 보고 뒤에도 검토로 이어진다. 설치·업그레이드는 플러그인·스킬·MCP·커넥터를 알아서 끄지 않고 후보(설명 · 최근에 쓴 횟수)를 보이며, 마스터가 `harness.py --keep '<남길 것>'`으로 정하면 켜진다(이미 쓰던 설치본은 그대로). [LESSONS](docs/LESSONS.md) L-77 ~ L-82 |
 | v0.32.3 | 2026-12-17 | **Codex 모델 기본값 최신화 · 구현 후보에 Astra.** 새 설치의 구현 워커 후보(`routing.pool.work`)에 `codex-astra`를 더했다(Terminal-Bench 4.1 68.2%로 표의 1위). 카탈로그의 기본 ID를 `gpt-6.3-astra`·`gpt-6.2-sol`로 올렸다(종전 `gpt-6-astra`·`gpt-6.1-sol`. terra 6.1·luna 6은 지금도 그 계열의 최신이다). 라우팅은 원래 CLI 목록에서 계열의 가장 높은 판을 고르므로, 달라지는 것은 목록을 읽지 못할 때 쓰는 판이다. Terminal-Bench 표를 다시 받았다(점수 변화 없음). 카탈로그 키 없이 남은 투입 기록도 같은 계열이면 실적에 센다(종전에는 판이 오르면 옛 판의 실적이 빠졌다) |
