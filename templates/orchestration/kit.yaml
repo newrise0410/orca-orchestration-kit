@@ -159,6 +159,14 @@ env:
   python: ""                   # 가상 환경을 지을 시스템 인터프리터의 절대 경로(예: /usr/bin/python3). build·test 스크립트가 이 값을 쓴다(python3 orchestration/tools/kitcfg.py env.python). 비우면 정지 점검은 워크트리끼리만 비교한다
   venv: .venv                  # 워크트리 안 가상 환경 폴더. 정지 점검이 <venv>/pyvenv.cfg의 home을 보고 '인터프리터 불일치'를 알린다
 
+# 키트 새 판(tools/kit_update.py): 키트 저장소의 main에 올라온 판만 본다. 바꾸기: kit_update.py --mode auto|notify|off
+update:
+  mode: {{UPDATE_MODE}}                   # auto = 도는 작업이 없고 합칠 파일이 없을 때 스스로 적용·점검하고 로컬에 커밋한다(push 안 함. 점검이 떨어지면 되돌린다) | notify = 마스터에게 알리기만 | off. 이 칸이 없으면 notify
+  delay_h: 24                  # auto: 새 판이 나온 지 이 시간이 지난 뒤에 적용한다(먼저 써 볼 프로젝트 하나만 0으로 둔다)
+  check_h: 6                   # 새 판을 확인하는 간격(시간)
+  branch: ""                   # auto: 메인 체크아웃이 이 브랜치에 있을 때만 적용·커밋한다. 비우면 project.main_branch. 오케스트레이션을 다른 브랜치에서 돌리는 저장소만 적는다
+  source: ""                   # 키트 저장소 주소. 비우면 이 장비의 스킬 링크가 가리키는 키트의 origin. auto는 그 저장소의 main에 올라온 코드를 이 장비에서 돌린다 — 믿는 저장소만
+
 # 에이전트 세션이 일을 시작하기 전에 깔리는 문맥(하네스) 줄이기 — tools/harness.py
 # 설치가 알아서 끄지 않는다: 마스터가 끌 후보를 보고(harness.py) 남길 것을 정해야(harness.py --keep '<이름,…>' → 아래 keep에 적힌다) 켜진다.
 # lean이면 메인 체크아웃의 .claude/settings.local.json(커밋되지 않는다)으로 플러그인·사용자 스킬·claude.ai 동기화 스킬·사용자 MCP 서버·

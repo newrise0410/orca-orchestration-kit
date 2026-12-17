@@ -899,6 +899,9 @@ def main(argv=None):
         with kitlib.locked(repo, "drive", dry=a.dry_run):
             r = tick(repo, cfg, dry=a.dry_run, log=stamp, replay=a.replay)
         a.replay = False   # 한 번만(시작점은 상태에 남는다)
+        if not a.dry_run:
+            import kit_update
+            kit_update.kick(repo)
         if a.once or a.dry_run:
             return 0
         if r == "done" and kitlib.cfg_get(cfg, "drive.exit_when_done", True):

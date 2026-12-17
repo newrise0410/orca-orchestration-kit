@@ -758,6 +758,9 @@ def main(argv=None):
         extra += tick_sweep(repo, cfg, a.dry_run)
     except Exception as e:  # noqa: BLE001 — 정리가 깨져도 전이 결과는 이미 나왔다
         extra.append(f"[참고] 워크트리 정리를 돌리지 못했다({str(e)[:120]})")
+    if not a.dry_run:      # 키트 새 판 확인·적용은 떨어져 나간 프로세스가 한다(때가 안 됐으면 파일 둘만 읽고 끝난다)
+        import kit_update
+        kit_update.kick(repo)
     for ln in extra:
         print(ln)
     try:

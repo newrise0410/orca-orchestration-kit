@@ -228,6 +228,19 @@ def harness_apply(target):
         print(f"  하네스 설정을 적용하지 못했다({type(e).__name__}) → python3 orchestration/tools/harness.py --apply")
 
 
+def remember_source(target):
+    """이 키트를 어디서 받았는지 이 장비의 상태에 적어 둔다(스킬 링크로 못 찾을 때 자동 업데이트가 쓴다. 커밋되지 않는다)."""
+    try:
+        sys.path.insert(0, str(KIT_ROOT / "tools"))
+        import kit_update
+        if (KIT_ROOT / ".git").exists() and kit_update.state_path(target):
+            st = kit_update.load(target)
+            st["source"] = git(KIT_ROOT, "remote", "get-url", "origin") or str(KIT_ROOT)
+            kit_update.save(target, st)
+    except Exception:  # noqa: BLE001 — 설치는 계속한다
+        pass
+
+
 def machine_check():
     """설치·적용 때 한 번 보는 장비 자원 → 안내 줄들. 병렬 에이전트 세션이 나눠 쓰는 사용자 단위 한도만 본다(올리는 것은 사용자가 한다)."""
     sys.path.insert(0, str(KIT_ROOT / "tools"))
@@ -259,6 +272,9 @@ def build_vars(ans, today):
     prot = [x.strip() for x in (prot.split(",") if isinstance(prot, str) else prot) if str(x).strip()]
     gate_push = str(ans.get("gate_push") or "ask").strip().lower()
     gate_push = gate_push if gate_push in ("auto", "ask") else "ask"
+    update_mode = ans.get("update_mode")
+    update_mode = "off" if update_mode is False else str(update_mode or "auto").strip().lower()
+    update_mode = update_mode if update_mode in ("auto", "notify", "off") else "notify"
     agents = ans.get("agents") or ""
     agents = [x.strip() for x in (agents.split(",") if isinstance(agents, str) else agents) if str(x).strip()]
     if not agents:   # 설치된 구독 CLI로 정한다 (Orca 에이전트 ID → 실행 파일)
@@ -292,7 +308,7 @@ def build_vars(ans, today):
         "PUSH_INT_COMMON": f" && git push {rem} int/common" if rem else "",
         "PUSH_RULE": (f"커밋한 뒤 자기 브랜치를 `git push {rem} HEAD:<브랜치>`로 올린다(Orca가 만든 로컬 브랜치 이름과 달라도 원격 이름은 규칙대로)."
                       if rem else "**원격에 push하지 않는다**(이 저장소는 로컬 전용 운영이다). 커밋한 뒤 `git push . HEAD:<브랜치>`로 로컬 브랜치만 갱신한다. 워크트리끼리 같은 저장소를 공유한다."),
-        "GATE_PUSH": gate_push,
+        "GATE_PUSH": gate_push, "UPDATE_MODE": yaml_inline([update_mode])[1:-1],
         "PUSH_POLICY": ((f"브랜치는 `{rem}`에 올린다."
                          + ((f" 보호 브랜치({', '.join(prot)})로의 push는 **미리 승인돼 있다**(`project.gate_push: auto`): 머지 관문을 통과하고(전체 시험 실패 0) "
                              f"배포 제한 파일이 0건이면 `KIT_PUSH_OK=1 git push …`로 올리고 마스터에 보고만 한다. 관문을 거치지 않은 push는 하지 않는다."
@@ -489,7 +505,7 @@ def load_answers(a):
     if a.answers:
         ans.update(yaml.safe_load(Path(a.answers).read_text(encoding="utf-8")) or {})
     for k in ("name", "slug", "review_preset", "remote", "profile", "build_cmd", "test_cmd", "test_slots", "image",
-              "restricted", "summary", "commit_email", "team_name", "main_branch", "git_remote", "protected", "gate_push", "agents"):
+              "restricted", "summary", "commit_email", "team_name", "main_branch", "git_remote", "protected", "gate_push", "agents", "update_mode"):
         val = getattr(a, k, None)
         if val is not None:
             ans[k] = val
@@ -582,6 +598,7 @@ def cmd_init(a):
     for ln in machine_check():
         print(f"  장비 점검: {ln}")
     if not a.dry_run:
+        remember_source(target)
         harness_apply(target)
     print("\n다음 단계")
     print(f"  1) tasks.yaml W0 초안 검토: python3 {target}/orchestration/tools/validate_dag.py --repo {target}")
@@ -1186,8 +1203,8 @@ def merge3(cur, base, new):
     return p.stdout, p.returncode
 
 
-def cmd_upgrade(a):
-    target = Path(a.target).resolve()
+def upgrade_plan(target, include_seed=False):
+    """설치본과 이 키트의 차이 → {inst, cfg, v, changes: [(경로, 상태, 지금, 새 글, 병합, 항목)], gi: (지금, 새 글, 상태)}. 아무것도 쓰지 않는다."""
     ip = target / INSTALLED
     if not ip.exists():
         raise SystemExit(f"{INSTALLED}가 없다. 먼저 init")
@@ -1235,12 +1252,272 @@ def cmd_upgrade(a):
                 merged, nconf = merge3(cur, bt, new)
                 state = "자동 병합(사용자 수정 + 키트 변경, 겹침 없음)" if nconf == 0 else f"충돌 {nconf}곳(병합 표시를 넣은 .kit-new)"
         if kind == "seed" and state != "새 파일":
-            if not a.include_seed:
+            if not include_seed:
                 changes.append((dst, state + " · seed(프로젝트 소유) — --include-seed로 diff 보기", None, None, None, e))
                 continue
             state += " · seed(프로젝트 소유): 적용하면 .kit-new로만 쓴다"
         changes.append((dst, state, cur, new, merged, e))
-    gi_cur, gi_new, gi_state = gitignore_plan(target, man)
+    return {"inst": inst, "cfg": cfg, "v": v, "changes": changes, "gi": gitignore_plan(target, man)}
+
+
+def write_upgrade(target, pl, overwrite=False):
+    """계획을 파일에 쓴다 → 키트가 바꾼 경로들(.kit-new로 쓴 것은 그 원래 경로)."""
+    inst, v, changes, (_, gi_new, gi_state) = pl["inst"], pl["v"], pl["changes"], pl["gi"]
+    base, ip = inst.get("files") or {}, target / INSTALLED
+    touched = []
+    for dst, state, cur, new, merged, e in changes:
+        if new is None or state.startswith("삭제됨"):
+            continue
+        p = target / dst
+        p.parent.mkdir(parents=True, exist_ok=True)
+        side = state.startswith(("충돌", "키트 밖")) or "seed(" in state
+        if side and not (overwrite and "seed(" not in state):
+            text = merged if merged is not None and state.startswith("충돌") else new
+            p.with_name(p.name + ".kit-new").write_text(text, encoding="utf-8")
+            print(f"  ! {dst}.kit-new (직접 합친 뒤 지운다)")
+            touched.append(dst)   # 합친 결과가 이 경로에 들어간다
+            continue
+        write_atomic(p, merged if state.startswith("자동 병합") else new, e.get("mode"))
+        base[dst] = sha(new)
+        touched.append(dst)
+        print(f"  ~ {dst}" + ("  (자동 병합)" if state.startswith("자동 병합") else ""))
+    if gi_state:
+        touched.append(".gitignore")
+        (target / ".gitignore").write_text(gi_new, encoding="utf-8")
+        print(f"  ~ .gitignore  (키트 블록 {gi_state}. 이제 무시되지 않는 파일은 'git status'로 보고 git add 한다)")
+    inst["files"], inst["kit_version"] = base, v["KIT_VERSION"]
+    inst["kit_commit"] = kit_commit()
+    ip.write_text(json.dumps(inst, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    touched.append(".orca-kit/installed.json")
+    return touched
+
+
+# ───────────────────────── 자동 업데이트(tools/kit_update.py가 부른다: upgrade --auto)
+AUTO_APPLIED, AUTO_FAILED, AUTO_WAIT, AUTO_MANUAL, AUTO_BUSY = 0, 1, 3, 4, 5
+SMOKE_TOOLS = ("advance.py", "gate.py", "launch.py", "jobs.py", "status.py", "render_spec.py", "task_status.py", "validate_dag.py", "models.py")
+
+
+def auto_blockers(target, pl, busy_ok=False):
+    """자동으로 적용하지 못하는 까닭 → (기다리면 풀리는 것, 사람이 봐야 하는 것)."""
+    sys.path.insert(0, str(KIT_ROOT / "tools"))
+    import kitlib
+    wait, manual = [], []
+    cfg = pl["cfg"]
+    given = str((cfg.get("update") or {}).get("branch") or "").strip()      # 오케스트레이션이 기본 브랜치가 아닌 곳에서 도는 저장소
+    main = given or str(pl["inst"]["answers"].get("main_branch") or "")
+    paths = [d for d, _, _, new, _, _ in pl["changes"] if new is not None] + [INSTALLED] + ([".gitignore"] if pl["gi"][2] else [])
+    dirty = [ln[3:].strip('"') for ln in (git_raw(target, "-c", "core.quotepath=off", "status", "--porcelain", "--", *paths) or "").splitlines()]
+    hard = [d for d, s, _, new, _, _ in pl["changes"] if new is not None and s.startswith(("충돌", "키트 밖")) and d not in dirty]   # 고치는 중인 파일은 커밋된 뒤에 본다
+    if hard:
+        manual.append(f"합쳐야 할 파일 {len(hard)}개({', '.join(hard[:4])}{' …' if len(hard) > 4 else ''})")
+    if not kitlib.have_flock():
+        manual.append("이 장비에는 파일 잠금이 없어 도는 도구를 기다릴 수 없다")
+    gd, cd = git(target, "rev-parse", "--git-dir"), git(target, "rev-parse", "--git-common-dir")
+    if not gd or (target / gd).resolve() != (target / cd).resolve():
+        manual.append("메인 체크아웃이 아니다(연결된 워크트리)")
+        return wait, manual
+    if git(target, "ls-files", "--", INSTALLED) != INSTALLED:
+        manual.append(f"{INSTALLED}이 git에 없다(되돌릴 기준이 없다)")
+    br = git(target, "symbolic-ref", "--short", "-q", "HEAD") or ""
+    if br != main:
+        no_kit = not given and git(target, "cat-file", "-e", f"{main}:{INSTALLED}") is None
+        wait.append(f"메인 체크아웃의 브랜치가 {main}이(가) 아니다(지금 {br or '커밋에 고정'})"
+                    + (f" — {main}에는 키트가 없다. 늘 이 브랜치에서 돌린다면 kit.yaml update.branch에 적는다" if no_kit and br else ""))
+    g = (target / gd).resolve()
+    if any((g / x).exists() for x in ("MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply")):
+        wait.append("병합·리베이스가 끝나지 않았다")
+    if dirty:
+        wait.append(f"바꿀 파일에 커밋하지 않은 변경이 있다({', '.join(dirty[:3])}{' …' if len(dirty) > 3 else ''})")
+    if not manual:
+        try:
+            import fcntl
+            with open(target / "orchestration/state/.drive.lock", encoding="utf-8") as f:     # 무인 대기 루프가 한 바퀴를 도는 중인가
+                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except (ImportError, FileNotFoundError):
+            pass
+        except OSError:
+            wait.append("drive.py가 한 바퀴를 돌고 있다")
+    if not busy_ok:
+        try:
+            import jobs
+            tasks = [x for x in kitlib.load_tasks_text(kitlib.tasks_path(target, cfg).read_text(encoding="utf-8"))[0].get("tasks") or [] if isinstance(x, dict)]
+            on = [str(x.get("id")) for x in tasks if str(x.get("status", "")).lower() == "running" or (str(x.get("status", "")).lower() == "review" and not x.get("hold"))]
+            on += [str(j.get("tid")) for j in jobs.snapshot(target)["items"] if str(j.get("tid")) not in on]
+            if on:
+                wait.append(f"도는 작업 {len(on)}개({', '.join(on[:4])}{' …' if len(on) > 4 else ''})")
+        except Exception as e:  # noqa: BLE001 — 작업 목록을 못 읽으면 조용한지 모른다
+            wait.append(f"작업 목록을 읽지 못했다({str(e)[:100]})")
+    return wait, manual
+
+
+def git_raw(target, *args):
+    p = subprocess.run(["git", "-C", str(target), *args], capture_output=True, text=True)
+    return p.stdout if p.returncode == 0 else None
+
+
+def project_checks(target, touched=()):
+    """깔린 도구가 이 프로젝트에서 도는지 → {이름: 오류 한 줄}(통과한 것은 없다). 아무것도 쓰지 않고 Orca를 부르지 않는다."""
+    tools, bad = target / "orchestration/tools", {}
+    env = dict(os.environ, KIT_NO_RUN_LOCK="1", KIT_NO_ORCA="1", KIT_NO_UPDATE="1", KIT_NO_FETCH="1", PYTHONDONTWRITEBYTECODE="1")
+
+    def run(name, args):
+        try:
+            p = subprocess.run(args, cwd=str(target), env=env, capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL)
+            if p.returncode:
+                bad[name] = (" ".join((p.stderr or p.stdout).strip().splitlines()[-1:]) or f"rc {p.returncode}")[:200]
+        except (OSError, subprocess.SubprocessError) as e:
+            bad[name] = f"{type(e).__name__}: {str(e)[:160]}"
+    for d in touched:
+        f = target / d
+        if d.endswith(".py") and f.is_file():
+            try:
+                compile(f.read_bytes(), str(f), "exec")
+            except (SyntaxError, ValueError) as e:
+                bad[f"구문 {d}"] = str(e)[:200]
+        elif d.endswith(".sh") and f.is_file():
+            run(f"구문 {d}", ["bash", "-n", str(f)])
+    for n in SMOKE_TOOLS:
+        if (tools / n).is_file():
+            run(n, [sys.executable, str(tools / n), "--help"])
+    run("작업 목록 검사", [sys.executable, str(tools / "validate_dag.py"), "-q", "--repo", str(target)])
+    run("현황", [sys.executable, str(tools / "status.py"), "--stall", "--no-orca", "--no-read", "--repo", str(target)])
+    return bad
+
+
+def version_key(v):
+    return tuple(int(x) for x in re.findall(r"\d+", str(v))[:3])
+
+
+def upgrade_notes(old, new):
+    """UPGRADE-NOTES.md에서 (old, new] 판의 줄들."""
+    out = []
+    try:
+        for ln in (KIT_ROOT / "docs/UPGRADE-NOTES.md").read_text(encoding="utf-8").splitlines():
+            m = re.match(r"- \(v(\d+\.\d+\.\d+)\) ", ln)
+            if m and version_key(old) < version_key(m.group(1)) <= version_key(new):
+                out.append(ln)
+    except OSError:
+        pass
+    return out
+
+
+def cmd_upgrade_auto(a, target):
+    """묻지 않고 적용한다: 합칠 것이 없고 조용할 때만. 점검이 떨어지면 되돌린다. 통과하면 키트가 바꾼 경로만 커밋한다(push는 하지 않는다).
+    마지막 줄에 'AUTO {json}'. rc: 0 적용(또는 할 것 없음) · 1 실패해 되돌렸다 · 3 기다린다 · 4 사람이 본다 · 5 도구가 돌고 있다."""
+    def end(rc, state, why="", **kw):
+        print("AUTO " + json.dumps({"state": state, "why": why, **kw}, ensure_ascii=False))
+        return rc
+    pl = upgrade_plan(target)
+    old, new = str(pl["inst"].get("kit_version")), pl["v"]["KIT_VERSION"]
+    ver = {"from": old, "to": new}
+    if version_key(new) <= version_key(old):
+        return end(AUTO_APPLIED, "current", **ver)
+    wait, manual = auto_blockers(target, pl, a.busy_ok)
+    if manual or wait:
+        return end(AUTO_MANUAL if manual else AUTO_WAIT, "manual" if manual else "wait", " · ".join(manual + wait), **ver)
+    if a.dry_run:
+        return end(AUTO_APPLIED, "ready", **ver)
+    import contextlib
+    import io
+    import signal
+    import kitlib
+    try:
+        with contextlib.redirect_stdout(io.StringIO()):
+            lk = upgrade_lock(target, a.wait)
+    except SystemExit as e:
+        return end(AUTO_BUSY, "busy", str(e)[:200], **ver)
+    if not lk:
+        return end(AUTO_MANUAL, "manual", "업그레이드 잠금을 쥘 수 없다", **ver)
+
+    def stop(*_):
+        raise KeyboardInterrupt
+    for s in ("SIGTERM", "SIGHUP"):
+        if hasattr(signal, s):
+            signal.signal(getattr(signal, s), stop)
+    keep, touched, done = {}, [], False
+    try:
+        pl = upgrade_plan(target)                      # 기다리는 동안 바뀌었을 수 있다: 잠금 안에서 다시 본다
+        wait, manual = auto_blockers(target, pl, a.busy_ok)
+        if manual or wait:
+            return end(AUTO_MANUAL if manual else AUTO_WAIT, "manual" if manual else "wait", " · ".join(manual + wait), **ver)
+        before = project_checks(target)
+        for d in [x[0] for x in pl["changes"] if x[3] is not None] + [INSTALLED, ".gitignore"]:
+            f = target / d
+            keep[d] = (f.read_bytes(), f.stat().st_mode & 0o7777) if f.is_file() else None
+        touched = [x for x in write_upgrade(target, pl)]
+        bad = {k: e for k, e in project_checks(target, touched).items() if k not in before}     # 전부터 떨어지던 것은 이번 탓이 아니다
+        if bad:
+            raise RuntimeError("점검 실패 — " + " · ".join(f"{k}: {e}" for k, e in list(bad.items())[:3]))
+        with kitlib.main_git(target):
+            ig = set((git_raw(target, "check-ignore", "--no-index", "--", *touched) or "").splitlines())
+            own = sorted({x for x in touched if x not in ig or git(target, "ls-files", "--", x)})
+            env = dict(os.environ, GIT_TERMINAL_PROMPT="0", GIT_EDITOR="true")
+            trailer = os.environ.get("KIT_TRAILER", "").strip()
+            for args in (["add", "-f", "--", *own],
+                         ["commit", "-q", "-m", f"[L0] orchestration kit v{new} upgrade (자동)" + (f"\n\n{trailer}" if trailer else ""), "--only", "--", *own]):
+                for _ in range(5):       # 사람이 같은 순간에 git을 쓰고 있으면 잠깐 뒤에 다시
+                    rc, out = run_soft(["git", "-C", str(target), *args], env, 300)
+                    if not rc or "index.lock" not in out:
+                        break
+                    time.sleep(2)
+                if rc:
+                    raise RuntimeError(f"git {args[0]} 실패 — {' '.join(out.split())[:200]}")
+        done = True
+    except BaseException as e:  # noqa: BLE001 — 무엇으로 끊겼든(멈춤 신호 포함) 반쯤 바뀐 채로 두지 않는다
+        for s in ("SIGTERM", "SIGHUP", "SIGINT"):
+            if hasattr(signal, s):
+                signal.signal(getattr(signal, s), signal.SIG_IGN)
+        for d, was in keep.items():
+            f = target / d
+            if was is None:
+                f.unlink(missing_ok=True)
+            elif not f.is_file() or f.read_bytes() != was[0]:
+                write_atomic_bytes(f, *was)
+        if keep:
+            git(target, "reset", "-q", "--", *keep)
+        if isinstance(e, KeyboardInterrupt):      # 이 판의 결함이 아니다: 다음에 다시 시도한다
+            return end(AUTO_WAIT, "wait", f"멈춤 신호로 끊겼다 → v{old}으로 되돌렸다", **ver)
+        return end(AUTO_FAILED, "failed", f"{str(e) or type(e).__name__} → v{old}으로 되돌렸다", **ver)
+    finally:
+        upgrade_unlock(lk)
+    if done:
+        harness_apply(target)
+    return end(AUTO_APPLIED, "applied", commit=git(target, "rev-parse", "--short", "HEAD"), files=len(touched),
+               sessions=[x for x in touched if x.startswith("orchestration/sessions/")], notes=upgrade_notes(old, new),
+               seeds=[x[0] for x in pl["changes"] if x[3] is None], **ver)
+
+
+def run_soft(args, env, timeout):
+    """끊길 때 자식을 먼저 점잖게 멈춘다(SIGTERM이면 git이 index.lock을 스스로 치운다. 바로 죽이면 남아 그 뒤의 git이 모두 막힌다) → (rc, 출력)."""
+    p = subprocess.Popen(args, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, start_new_session=True)
+    try:
+        out, _ = p.communicate(timeout=timeout)
+        return p.returncode, out or ""
+    except BaseException:
+        import signal
+        for sig, wait in ((signal.SIGTERM, 10), (getattr(signal, "SIGKILL", signal.SIGTERM), 5)):
+            try:
+                os.killpg(p.pid, sig) if hasattr(os, "killpg") else p.terminate()
+                p.wait(timeout=wait)
+                break
+            except (OSError, subprocess.TimeoutExpired):
+                continue
+        raise
+
+
+def write_atomic_bytes(p, data, mode):
+    tmp = p.with_name(p.name + ".kit-tmp")
+    tmp.write_bytes(data)
+    os.chmod(tmp, mode)
+    os.replace(tmp, p)
+
+
+def cmd_upgrade(a):
+    target = Path(a.target).resolve()
+    if a.auto:
+        return cmd_upgrade_auto(a, target)
+    pl = upgrade_plan(target, a.include_seed)
+    v, changes, (gi_cur, gi_new, gi_state) = pl["v"], pl["changes"], pl["gi"]
     if not changes and not gi_state:
         print("변경 없음")
         return 0
@@ -1265,32 +1542,11 @@ def cmd_upgrade(a):
     # 통과한 시험이 엉뚱한 종료 코드로 끝난다(현장: 585 passed · rc 2 → 헛보완). 기다리는 동안 새로 시작하는 도구는 이 업그레이드를 보고 물러난다
     lk = None if a.no_lock else upgrade_lock(target, a.wait)
     try:
-        touched = []
-        for dst, state, cur, new, merged, e in changes:
-            if new is None or state.startswith("삭제됨"):
-                continue
-            p = target / dst
-            p.parent.mkdir(parents=True, exist_ok=True)
-            side = state.startswith(("충돌", "키트 밖")) or "seed(" in state
-            if side and not (a.overwrite_conflicts and "seed(" not in state):
-                text = merged if merged is not None and state.startswith("충돌") else new
-                p.with_name(p.name + ".kit-new").write_text(text, encoding="utf-8")
-                print(f"  ! {dst}.kit-new (직접 합친 뒤 지운다)")
-                touched.append(dst)   # 합친 결과가 이 경로에 들어간다
-                continue
-            write_atomic(p, merged if state.startswith("자동 병합") else new, e.get("mode"))
-            base[dst] = sha(new)
-            touched.append(dst)
-            print(f"  ~ {dst}" + ("  (자동 병합)" if state.startswith("자동 병합") else ""))
-        if gi_state:
-            touched.append(".gitignore")
-            (target / ".gitignore").write_text(gi_new, encoding="utf-8")
-            print(f"  ~ .gitignore  (키트 블록 {gi_state}. 이제 무시되지 않는 파일은 'git status'로 보고 git add 한다)")
-        inst["files"], inst["kit_version"] = base, v["KIT_VERSION"]
-        inst["kit_commit"] = kit_commit()
-        ip.write_text(json.dumps(inst, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-        touched.append(".orca-kit/installed.json")
+        touched = write_upgrade(target, pl, a.overwrite_conflicts)
+        remember_source(target)
         harness_apply(target)
+        if "mode" not in (pl["cfg"].get("update") or {}):
+            print("  자동 업데이트: 새 판을 알리기만 한다(kit.yaml에 update.mode가 없다). 스스로 적용하게 하려면: python3 orchestration/tools/kit_update.py --mode auto")
         print(f"적용 완료. .kit-new가 있으면 합친 뒤 지우고, 매니저에게 커밋을 지시한다: '[L0] orchestration kit v{v['KIT_VERSION']} upgrade'")
         print("매니저 커밋은 키트가 바꾼 경로만 담는다(그사이 매니저 기록 변경이 섞이지 않게, 키트 변경이 기록 커밋에 섞이지 않게):")
         print("  git add -- " + " ".join(shlex.quote(x) for x in sorted(set(touched))))
@@ -1324,6 +1580,8 @@ def main(argv=None):
     pi.add_argument("--protected", help="원격 push에 승인이 필요한 브랜치 (쉼표, 예: main)")
     pi.add_argument("--gate-push", dest="gate_push", choices=["ask", "auto"],
                     help="보호 브랜치 push: ask(기본, 관문마다 사용자 승인) | auto(관문 통과·시험 실패 0·제한 0건이면 매니저가 올리고 보고만 — 비공개 원격일 때)")
+    pi.add_argument("--update-mode", dest="update_mode", choices=["auto", "notify", "off"],
+                    help="키트 새 판: auto(기본, 조용할 때 스스로 적용하고 로컬에 커밋) | notify(알리기만) | off")
     pi.add_argument("--agents", help="모델 자동 라우팅에 쓸 구독(Orca 에이전트 ID, 쉼표: claude,codex,antigravity,grok). 기본: 설치된 CLI")
     pi.add_argument("--date", help="설치일 YYYY-MM-DD (기본 오늘)")
     pi.add_argument("--force", action="store_true"), pi.add_argument("--dry-run", action="store_true")
@@ -1349,6 +1607,9 @@ def main(argv=None):
     pu.add_argument("--apply", action="store_true"), pu.add_argument("--include-seed", action="store_true", help="seed 파일 diff도 본다(적용은 .kit-new로만)")
     pu.add_argument("--wait", type=int, default=300, help="--apply: 도는 키트 도구(advance·gate·launch)가 끝나기를 기다릴 최대 초(기본 300). 넘으면 적용하지 않는다")
     pu.add_argument("--no-lock", dest="no_lock", action="store_true", help="--apply: 도는 도구를 기다리지 않고 바로 적용한다(권하지 않는다)")
+    pu.add_argument("--auto", action="store_true", help="묻지 않고 적용한다: 합칠 파일이 없고 도는 작업이 없을 때만. 점검이 떨어지면 되돌리고, 통과하면 로컬에 커밋한다(tools/kit_update.py가 부른다)")
+    pu.add_argument("--busy-ok", dest="busy_ok", action="store_true", help="--auto: 도는 작업이 있어도 적용한다(도는 도구는 기다린다)")
+    pu.add_argument("--dry-run", dest="dry_run", action="store_true", help="--auto: 적용할 수 있는지만 본다")
     pu.add_argument("--overwrite-conflicts", action="store_true"), pu.add_argument("--summary", action="store_true",
                                                                                    help="diff 없이 목록만")
     pt = sub.add_parser("setup", help="역할별 모델·effort 설정(기획·구현·검토·판단). 인자 없이 부르면 지금 값을 보인다",

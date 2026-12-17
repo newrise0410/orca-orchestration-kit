@@ -11,7 +11,7 @@ AI 에이전트 다중 세션으로 소프트웨어를 개발하는 **오케스�
 - 단일 HTML 대시보드(오프라인, 작업 보드), 실행 격리 모듈(선택), 검토 단계 모듈(선택), 10작업 대칭 A/B 실증 스위트(`benchmarks/ab_prove/`)
 - 배포: Claude Code 플러그인 마켓플레이스(자동 업데이트) 또는 심볼릭 링크
 
-버전: **v0.33.0** (2026-12-17) · 라이선스: [Apache-2.0](LICENSE) · 회귀 시험: `tests/smoke.sh` (722건 · macOS에서는 Linux /proc 전용 4건이 빠진다) · 이식성 점검: `tests/compat.py`
+버전: **v0.34.0** (2026-12-17) · 라이선스: [Apache-2.0](LICENSE) · 회귀 시험: `tests/smoke.sh` (741건 · macOS에서는 Linux /proc 전용 4건이 빠진다) · 이식성 점검: `tests/compat.py`
 
 ---
 
@@ -148,6 +148,7 @@ python3 orchestration/tools/mail.py <msg_id>                 # 메일 한 건의
 python3 orchestration/tools/look.py D-07                     # 결정·추적표·TBD·작업의 한 줄 조회
 python3 orchestration/tools/howto.py '한도 정지'             # 절차 문서의 항목 하나
 python3 orchestration/tools/harness.py [--keep '<남길 것>'|--apply|--measure]   # 세션에 깔리는 문맥(플러그인·스킬·MCP·시작 훅) 줄이기와 실측. 마스터가 남길 것을 정해야 켜진다
+python3 orchestration/tools/kit_update.py [--check|--apply|--mode auto|notify|off]   # 키트 새 판: 지금 방식·새 판·기다리는 까닭 / 확인 / 적용 / 방식 바꾸기
 python3 orchestration/tools/advance.py --investigate R-API-001 '<질문>'   # 조사 워커에게 사실 하나를 묻는다(매니저는 코드를 읽지 않는다)
 python3 orchestration/tools/rec.py decide '<결정 한 줄>' --task R-API-001   # 의사결정기록에 행 추가 · rec.py rtm <REQ> --mark pass|partial
 python3 orchestration/tools/task_status.py R-API-001 --add deps F-03    # 작업의 선행·보장을 검증한 뒤에 고친다
@@ -265,7 +266,7 @@ tools/
   status.py archive_tasks.py advance.py gate.py drive.py
   routing.py models.py bench.py model_catalog.yaml bench_scores.yaml quota_switch.py quota_watch.py stall_watch.py
   metrics.py usage.py digest.py hosts.py worktree_sweep.py cleanup_worker.sh sync_main.sh slot.sh run_logged.sh
-  harness.py report.py mail.py look.py howto.py guard.py ask.py rec.py jobs.py
+  harness.py report.py mail.py look.py howto.py guard.py ask.py rec.py jobs.py kit_update.py
   evidence_lint.py install_hooks.sh hooks/pre-push
   dashboard/      build.py serve.sh snapshot.sh dashboard.example.yaml README.md systemd/
   run/            run.sh run.conf.example cleanup_hook.sh metrics.sh README.md profiles/ros2/
@@ -282,6 +283,7 @@ docs/                            VERIFY.md  DESIGN-NOTES.md  LESSONS.md  UPGRADE
 
 | 버전 | 일자 | 내용 |
 |---|---|---|
+| v0.34.0 | 2026-12-17 | **키트 자동 업데이트.** `kit_update.py`가 키트 저장소의 main에 새 판이 나왔는지 보고(6시간에 한 번, 바퀴를 붙잡지 않는 배경 프로세스), `kit.yaml update.mode`대로 한다: `auto`(새 설치의 기본) = 도는 작업이 없고 손으로 합칠 파일이 없을 때 적용·점검하고 키트 경로만 로컬에 커밋한 뒤 마스터·매니저에게 알린다. 점검이 새로 떨어지면 모두 되돌리고 그 판은 다시 시도하지 않는다. `notify`(칸이 없는 설치본) = 새 판마다 한 번 알린다. `--apply`로 사람이 부를 수도 있다. 나온 지 하루가 지난 판만 적용하고(`delay_h`), 키트 쪽에서 `auto_update: false`로 멈출 수 있다. 커밋하지 않은 개발 중인 코드는 깔리지 않는다. [LESSONS](docs/LESSONS.md) L-83 |
 | v0.33.0 | 2026-12-17 | **시험 자리와 배경 줄의 처리량(실사용 프로젝트 피드백 첫 묶음) · 가벼운 하네스는 마스터가 정한 뒤에 켠다.** 시험 자리를 병합 관문 → 사전 시험 → 워커 순으로 준다(`flow.slot_age_min` 90분을 넘긴 대기는 관문과 같은 순위). 자리 수와 배경 실행기의 설정은 도는 중에도 다시 읽는다. `flow.tick.max_running`은 일하는 작업만 센다(관문·사전 시험만 기다리는 작업은 뺀다). 떨어진 시험은 그것만 통합 브랜치에서 돌려 가르고, 하나라도 새로 떨어졌으면 구현 실패다. 손으로 멈춘 시험은 결과로 남기지 않는다. 손으로 다시 세운 사전 시험은 지워지지 않고 '부분' 보고 뒤에도 검토로 이어진다. 설치·업그레이드는 플러그인·스킬·MCP·커넥터를 알아서 끄지 않고 후보(설명 · 최근에 쓴 횟수)를 보이며, 마스터가 `harness.py --keep '<남길 것>'`으로 정하면 켜진다(이미 쓰던 설치본은 그대로). [LESSONS](docs/LESSONS.md) L-77 ~ L-82 |
 | v0.32.3 | 2026-12-17 | **Codex 모델 기본값 최신화 · 구현 후보에 Astra.** 새 설치의 구현 워커 후보(`routing.pool.work`)에 `codex-astra`를 더했다(Terminal-Bench 4.1 68.2%로 표의 1위). 카탈로그의 기본 ID를 `gpt-6.3-astra`·`gpt-6.2-sol`로 올렸다(종전 `gpt-6-astra`·`gpt-6.1-sol`. terra 6.1·luna 6은 지금도 그 계열의 최신이다). 라우팅은 원래 CLI 목록에서 계열의 가장 높은 판을 고르므로, 달라지는 것은 목록을 읽지 못할 때 쓰는 판이다. Terminal-Bench 표를 다시 받았다(점수 변화 없음). 카탈로그 키 없이 남은 투입 기록도 같은 계열이면 실적에 센다(종전에는 판이 오르면 옛 판의 실적이 빠졌다) |
 | v0.32.2 | 2026-12-15 | **다른 실사용 프로젝트(Windows 11 · Git Bash)의 피드백 8건.** 보류(hold)된 작업은 검토를 통과해도 병합 관문에 세우지 않는다(`[판단]`으로 알림 — 종전에는 관문 길만 보류를 보지 않았다). 정지 점검이 작업 Run 메일함의 오래된 미처리 메일('매니저 메일 미처리')과 메일함 조회 실패를 줄로 올린다. 매니저 교체가 새 매니저를 마스터 Run에 띄우고(`worker-start --run`), 다른 Run에 붙었으면 두 Run에서 기동 보고를 기다린다. Windows: 자식 프로세스 출력을 UTF-8로 읽는다(cp949에서 메일함 조회가 통째로 실패하던 것) · `.sh` 도구를 Git Bash로 부른다(`KIT_BASH`) · 도구를 못 띄워도 바퀴가 끊기지 않는다 · 파일 잠금이 없는 장비에서는 배경 줄을 쓰지 않고 바퀴 안에서 돌리며 그렇게 알린다 · 지킴이 훅이 실행마다 하나씩 늘던 것 · 원격 탐침 스크립트의 줄 끝. **Windows 쪽은 판정 함수와 모의로만 확인했다(이 장비는 Linux).** `docs/LESSONS.md` L-73 ~ L-76 · `docs/DESIGN-NOTES.md` 28장 · `docs/VERIFY.md` 66장 |

@@ -10,6 +10,7 @@
    - 검토 단계: `none`(기본) / `defense`(SRR→SFR→PDR→CDR) / `product`(REQ→SPEC→DESIGN→RELEASE). 이름만 바꾸려면 설치 후 kit.yaml
    - 실행 격리(`--run`): 동시 세션이 빌드·시험·시뮬을 돌리면 권장. 프로필(예: `ros2`). 원격 머신(`--remote user@host`)
    - **모델 자동 라우팅에 쓸 구독**(`--agents claude,codex,antigravity,grok`). 기본은 설치된 CLI 전부. 목표는 balanced(설치 후 `orchestration/models.yaml`)
+   - **키트 새 판(`--update-mode`):** `auto`(기본: 도는 작업이 없을 때 스스로 적용하고 로컬에 커밋한다. push는 하지 않는다) / `notify`(알리기만) / `off`. auto는 키트 저장소의 main에 올라온 코드를 이 장비에서 돌린다는 뜻이다 — 사용자에게 그대로 말하고 정하게 한다
    - 빌드·시험 명령, 배포 제한 파일 패턴(기본 `*.pdf,.orca/`)
    - **역할별 모델·effort**(기획·구현·검토·판단 세션): 기본은 모두 auto(라우팅이 작업마다 고른다)이고, 대부분 그대로 둔다. 정하고 싶은 것이 있는지만 묻는다(예: "구현은 claude-opus로", "검토는 high 이상"). 값은 설치 뒤 6단계에서 넣는다
 2. **계획을 보여 준다:** `KIT init --target <경로> … --dry-run`. 파일 배치 목록을 사용자에게 요약한다.
