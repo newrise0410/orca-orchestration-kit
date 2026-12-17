@@ -311,26 +311,26 @@ def _alive(pid):
     return True
 
 
+SLOT_CLASS = {"gate": "관문", "check": "사전 시험", "worker": "워커", "load": "부하 대기"}
+
+
+def slot_waits(g):
+    """대기의 부류별 수: '(관문 1 · 사전 시험 2 · 워커 3)' — 모두 워커면 빈 문자열."""
+    n = {}
+    for w in g["waiters"]:
+        n[w.get("cls") or "worker"] = n.get(w.get("cls") or "worker", 0) + 1
+    return "" if set(n) <= {"worker"} else "(" + " · ".join(f"{SLOT_CLASS[k]} {n[k]}" for k in SLOT_CLASS if k in n) + ")"
+
+
 def slot_state(repo, cfg):
     """slot.sh 줄 → {이름: {n, holders[], waiters[]}}. 각 항목 {since, pid, worktree, cmd, slot}. 죽은 프로세스의 표시는 뺀다."""
-    d = kitlib.slots_dir(repo)
-    if not d or not d.is_dir():
-        return {}
     out = {}
-    for f in sorted(d.iterdir()):
-        m = re.match(r"(.+)\.(?:(\d+)\.holder|wait\.(\d+))$", f.name)
-        if not m:
-            continue
-        try:
-            ts, pid, wt, cmd = (f.read_text(encoding="utf-8").rstrip("\n").split("\t", 3) + ["", "", "", ""])[:4]
-            ent = {"since": float(ts), "pid": int(pid), "worktree": wt, "cmd": cmd, "slot": int(m.group(2)) if m.group(2) else None}
-        except (OSError, ValueError):
-            continue
-        if not _alive(ent["pid"]):
-            continue
-        name = m.group(1)
-        g = out.setdefault(name, {"n": 1, "holders": [], "waiters": []})
-        (g["holders"] if m.group(2) else g["waiters"]).append(ent)
+    for ent in kitlib.slot_entries(repo):
+        g = out.setdefault(ent.pop("name"), {"n": 1, "holders": [], "waiters": []})
+        if ent["tag"]:      # 배경 줄의 일(관문·사전 시험): 워크트리 이름 대신 무엇의 관문인지 보인다
+            k, _, t = ent["tag"].partition(":")
+            ent["who"] = f"{SLOT_CLASS.get(k, k)} {t}"
+        (g["holders"] if ent["slot"] else g["waiters"]).append(ent)
     for name, g in out.items():
         env = os.environ.get("KIT_SLOTS_" + re.sub(r"[^A-Za-z0-9_]", "_", name))
         try:
@@ -368,7 +368,7 @@ def slot_lines(s):
         if len(ws) < g["n"] and longest < SLOT_LONG_MIN:
             continue
         held = ", ".join(f"{h.get('who') or Path(h['worktree']).name} {int((now - h['since']) // 60)}분" for h in g["holders"]) or "?"
-        ln = f"슬롯 줄 '{name}': 사용 {len(g['holders'])}/{g['n']} ({held}) · 대기 {len(ws)} · 최장 {int(longest)}분"
+        ln = f"슬롯 줄 '{name}': 사용 {len(g['holders'])}/{g['n']} ({held}) · 대기 {len(ws)}{slot_waits(g)} · 최장 {int(longest)}분"
         sp = s.get("machine") or {}
         if name == "test" and sp.get("suggest", 0) > g["n"]:
             ln += (f" → 이 기계(코어 {sp.get('cores')}·메모리 {sp.get('mem_gib')} GiB) 기준 제안 {sp['suggest']}: "
@@ -1414,6 +1414,7 @@ def context_info(repo, cfg, hours=6):
         st = harness._json(rec) if rec else {}
         out["harness"] = str(st.get("mode") or "")
         out["harness_want"] = str(kitlib.cfg_get(cfg, "harness.mode", "lean") or "lean").lower()
+        out["harness_pending"] = len(harness.pending(kitlib.main_repo_root(repo) or repo, cfg, st))
     except Exception:  # noqa: BLE001
         pass
     return out
@@ -1429,7 +1430,8 @@ def context_lines(ci):
     if bl or want:
         parts = [f"{r} {v['median'] // 1000}k({v['n']})" for r, v in sorted(bl.items(), key=lambda x: -x[1]["median"])]
         out.append("기본 문맥(첫 호출 중앙값, 최근 6시간): " + (" · ".join(parts) or "세션 기록 없음") + f" · 하네스 {hz}"
-                   + (f" → python3 orchestration/tools/harness.py --apply (설정은 {want})" if want and want != ci.get("harness") else ""))
+                   + (f" → 끌 후보 {ci['harness_pending']}개가 결정을 기다린다(마스터가 남길 것을 정한다: python3 orchestration/tools/harness.py)" if ci.get("harness_pending")
+                      else f" → python3 orchestration/tools/harness.py --apply (설정은 {want})" if want and want != ci.get("harness") else ""))
     sw = ci.get("swaps") or []
     if sw:
         import usage

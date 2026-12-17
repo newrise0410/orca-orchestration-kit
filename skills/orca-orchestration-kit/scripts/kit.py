@@ -216,14 +216,14 @@ def upgrade_unlock(lk):
 
 def harness_apply(target):
     """에이전트 세션의 깔린 문맥 줄이기(tools/harness.py --apply): kit.yaml harness.mode(기본 lean)대로 메인 체크아웃의
-    .claude/settings.local.json에 반영한다(커밋되지 않는다). 실패해도 설치는 계속한다."""
+    .claude/settings.local.json에 반영한다(커밋되지 않는다). 마스터가 남길 것을 정하기 전에는 끄지 않고 후보만 보인다. 실패해도 설치는 계속한다."""
     tool = Path(target) / "orchestration" / "tools" / "harness.py"
     if not tool.is_file() or os.environ.get("KIT_NO_HARNESS"):
         return
     try:
         p = subprocess.run([sys.executable, str(tool), "--apply", "--repo", str(target)], capture_output=True, text=True, timeout=60)
-        for ln in (p.stdout or p.stderr).strip().splitlines()[:4]:
-            print(f"  {ln.strip()}")
+        for ln in (p.stdout or p.stderr).rstrip().splitlines()[:None if p.stdout else 4]:
+            print(f"  {ln}")
     except (OSError, subprocess.SubprocessError) as e:
         print(f"  하네스 설정을 적용하지 못했다({type(e).__name__}) → python3 orchestration/tools/harness.py --apply")
 

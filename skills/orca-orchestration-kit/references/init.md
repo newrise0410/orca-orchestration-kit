@@ -26,6 +26,7 @@
    이 뒤의 단계(모델 설정·`specs/F-00a.extra.md`·bootstrap)가 `models.yaml`·`kit.yaml`을 다시 바꾼다. 그 변경은 매니저가 기동하면서 `[L0]`로 묻지 않고 커밋한다(`MANAGER.md` 0-5). 마스터가 따로 커밋하거나 매니저에게 묻게 두지 않는다.
 6. **모델 확인:** `python3 <대상>/orchestration/tools/models.py discover` — 구독별 CLI·모델 목록. ✗인 카탈로그 모델은 이유를 사용자에게 알린다(로그인 안 됨, 구독에 없는 모델). 이어서 `models.py plan`으로 W0 배분을 보여 준다.
    사용자가 역할별 모델·effort를 정했으면 `KIT setup --target <경로> --set work.model=<카탈로그 키> --set review.min_effort=high …`로 넣고(`--dry-run`으로 먼저 본다), 정하지 않았으면 `KIT setup --target <경로>`로 지금 값(auto)만 보여 준다. 나중에 언제든 같은 명령으로 바꿀 수 있다고 알린다.
+   **깔린 문맥 줄이기를 정한다(매니저를 띄우기 전에):** `python3 <대상>/orchestration/tools/harness.py`가 끌 후보(플러그인·스킬·MCP·커넥터·시작 훅)를 설명·최근에 쓴 횟수와 함께 보인다. init은 끄지 않는다. 계획한 작업과 이 저장소에서 여는 세션(사용자가 직접 여는 것 포함)에 필요한 것을 당신이 골라 `harness.py --keep '<이름,…>'`(없으면 `--keep none`)로 적용하고, 남긴 것과 끈 것을 사용자에게 한 줄로 알린다.
 7. **훅:** `KIT bootstrap --target <경로> --step hooks` — pre-push 훅(로컬 전용·보호 브랜치·배포 제한 파일 검사)을 공용 git 디렉터리에 깐다. 다른 훅이 있으면 멈추니 사용자와 정한다.
 8. **마스터 Run:** `KIT bootstrap --target <경로> --step master-run` → kit.yaml `orca.master_run`.
 9. **매니저 워커:** `KIT bootstrap --target <경로> --step manager`. `MANAGER.md`(+`MANAGER.local.md`)에 Run ID를 채운 명세로 워커를 띄운다.

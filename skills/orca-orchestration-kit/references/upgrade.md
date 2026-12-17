@@ -18,6 +18,7 @@
    `orca orchestration send --to run:<작업 Run> --type status --subject '키트 적용 시작' --body 'v<버전> upgrade --apply 시작. 끝 알림까지 기록 커밋은 경로를 지정해 담고 orchestration/tools·templates·sessions는 담지 말 것'`
 5. 확인되면 `--apply`. 도는 `advance`·`gate`·`launch`가 있으면 끝나기를 기다린다(`--wait <초>`, 기본 300. 넘으면 무엇이 도는지 알리고 적용하지 않는다 — 다시 돌린다). 기다리는 동안 매니저의 `--tick`은 `[참고] 키트 업그레이드가 돌고 있다`로 끝난다(v0.29부터. 그 전 판에서 올릴 때는 도구가 아직 잠그지 않으므로 매니저의 한 바퀴가 끝난 뒤에 적용한다). `.kit-new`가 생기면 매니저에게 합치기를 지시한다. 끝나면 '키트 적용 끝' 알림과 함께, 출력 끝의 `git add -- <키트가 바꾼 경로>` 명령을 그대로 넘긴다(그 경로만 담아 커밋한다). v0.30부터는 배경에서 도는 병합 관문·사전 시험(`python3 orchestration/tools/jobs.py`)도 기다린다 — 전체 시험이 길면 줄이 빈 때 적용하거나 `--wait`를 늘린다.
    - 프로젝트가 키트 파일에 넣었던 규칙은 이번에 덧붙임 파일로 옮기면 다음부터 충돌하지 않는다: 명세 템플릿 → `orchestration/templates/<이름>.local.md`, 매니저 → `orchestration/sessions/MANAGER.local.md`(구조 문서 `orchestration/README.md` 9장).
+   - 끝에 '하네스: 결정 전' 또는 '새로 생긴 끌 후보'가 나오면 남길 것을 당신이 정해 `harness.py --keep '<이름,…>'`(없으면 `none`)로 적용한다(`MASTER.md` 2.3). 정하기 전에는 아무것도 새로 꺼지지 않는다. 이미 줄여 쓰던 설치본은 그대로다.
    - v0.5.2 이전 설치본: `.gitignore`의 `dashboard/`가 대시보드 도구 폴더까지 무시했다. 적용 뒤 매니저에게 `git add orchestration/tools/dashboard`를 같은 커밋에 넣게 한다.
    - v0.4의 모델 자동 라우팅: `orchestration/models.yaml`(seed)은 새 파일이라 만들어진다. 만들어지면 그때부터 `launch.sh`가 agent/model 없는 작업을 자동 라우팅한다. 원치 않으면 `routing.enabled: false`. 적용 뒤 `models.py discover`로 구독을 확인한다.
    - 새 kit.yaml 키(예: v0.3의 `project.git_remote`·`restricted`·`review`·`slots`)는 seed라 자동으로 안 들어간다. `--include-seed` diff를 보고 매니저가 손으로 넣는다. 로컬 전용으로 운영해 온 저장소는 `git_remote: ""`를 꼭 넣는다(없으면 기본값 origin으로 명세가 렌더링된다).

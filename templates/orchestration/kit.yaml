@@ -115,10 +115,11 @@ flow:
     auto_resume: true          # 같은 워커를 한 번 재개시킨다(쿨다운 없음). 다시 멈추면 '용량 오류 반복' → quota_switch.py가 다른 구독으로 넘긴다
     backoff_s: 60              # 멈춘 뒤 이만큼 지나야 재개 메시지를 보낸다
     cooldown_min: 20           # 반복됐을 때 그 구독을 쉬게 하는 분
+  slot_age_min: 90             # 시험 자리(slots)는 병합 관문 → 사전 시험 → 워커 순으로 받는다. 이 분보다 오래 기다린 것은 관문과 같은 순위로 올린다. 0이면 올리지 않는다
   tick:                        # advance.py --tick(매니저의 한 바퀴: 전이 → 투입 → 상태 커밋 → 정지 점검을 한 번의 호출로)
     max_minutes: 5             # 한 실행이 이 분을 넘기면 남은 보고는 다음 실행으로 넘긴다(투입·커밋·정지 점검이 뒤에 밀리지 않게). 0이면 끔
     launch: true               # 투입 가능한 작업을 스스로 낸다
-    max_running: 6             # running·review(hold 제외) 작업이 이만큼이면 더 내지 않는다(구독별 상한은 기본 무제한. 묶으려면 models.yaml routing.max_concurrent)
+    max_running: 6             # 일하는 작업(running·review, hold 제외)이 이만큼이면 더 내지 않는다. 워커가 끝나 관문·사전 시험만 기다리는 작업은 세지 않는다(그쪽은 slots.test가 묶는다. 구독별 상한은 기본 무제한. 묶으려면 models.yaml routing.max_concurrent)
     mail: true                 # 끝에 새 메일을 한 건에 한 줄로 요약해 보인다(worker_done 제외. orca orchestration check를 따로 부르지 않는다)
     commit: true               # tasks.yaml·specs·state 변경을 [L0] advance: … 로 커밋(경로 지정. 도구·템플릿·세션 문서는 담지 않는다)
   gate:                        # tools/gate.py <ID>: req → 통합 브랜치 병합·build·전체 시험·기록·반영을 한 번에(판단 없이 순서만)
@@ -132,7 +133,7 @@ flow:
     flaky_rerun: 1             # 시험이 떨어지면 떨어진 시험만 한 번 따로 다시 돌린다(낮은 병렬). 통과하면 관문은 통과 + '흔들림' 기록(gate.py --flaky). 0이면 끔. 시험 명령이 경로를 받는 꼴일 때만(pretest.cmd와 같은 규칙)
     flaky_max: 5               # 떨어진 시험이 이보다 많으면 다시 돌리지 않는다(흔들림이 아니라 실패다)
     flaky_cmd: ""              # 다시 돌릴 명령({tests} 자리에 시험 ID). 비우면 pretest.cmd → test_cmd에서 알아본 꼴
-    baseline_check: true       # 사전 시험이 떨어지면 통합 브랜치 단독으로 같은 단계를 한 번 더 돌린다. 거기서도 떨어지면 구현 실패로 적지 않고 [판단](rc 5)
+    baseline_check: true       # 사전 시험이 떨어지면 떨어진 시험만 통합 브랜치 단독으로 돌려 본다(시험을 골라 돌릴 수 없는 명령이면 같은 단계 전체). 거기서도 떨어지면 구현 실패로 적지 않고 [판단](rc 5)
 
 # 메일함 대기 루프(tools/drive.py): 상주 매니저 세션 없이 정해진 전이를 돌리고 판단만 짧은 새 세션에 넘긴다(DESIGN-NOTES 13.4)
 drive:
@@ -158,7 +159,8 @@ env:
   python: ""                   # 가상 환경을 지을 시스템 인터프리터의 절대 경로(예: /usr/bin/python3). build·test 스크립트가 이 값을 쓴다(python3 orchestration/tools/kitcfg.py env.python). 비우면 정지 점검은 워크트리끼리만 비교한다
   venv: .venv                  # 워크트리 안 가상 환경 폴더. 정지 점검이 <venv>/pyvenv.cfg의 home을 보고 '인터프리터 불일치'를 알린다
 
-# 에이전트 세션이 일을 시작하기 전에 깔리는 문맥(하네스) 줄이기 — tools/harness.py (init·upgrade가 적용한다)
+# 에이전트 세션이 일을 시작하기 전에 깔리는 문맥(하네스) 줄이기 — tools/harness.py
+# 설치가 알아서 끄지 않는다: 마스터가 끌 후보를 보고(harness.py) 남길 것을 정해야(harness.py --keep '<이름,…>' → 아래 keep에 적힌다) 켜진다.
 # lean이면 메인 체크아웃의 .claude/settings.local.json(커밋되지 않는다)으로 플러그인·사용자 스킬·claude.ai 동기화 스킬·사용자 MCP 서버·
 # claude.ai 커넥터를 끈다. 이 저장소와 워크트리에서 이 장비로 여는 모든 Claude 세션(매니저·워커·검토·마스터·직접 여는 세션)에 적용된다 —
 # 설정 파일은 세션을 가리지 못한다. 그 세션들에서 쓰는 것은 keep에 적는다. 내장 스킬과 훅은 끄지 않는다.
