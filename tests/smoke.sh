@@ -4649,7 +4649,9 @@ cd "$W"
 echo "[kf4] v0.28 세션 문맥 비용(가벼운 하네스·명세 다이어트·머리 칸과 카드·읽기 상한·기본선 기준 교체) · KF-41 · KF-42"
 G="$W/kf3"; cd "$G"; T=orchestration/tools
 # ── 하네스
-check "init: 하네스 lean을 적용한다 — settings.local.json은 커밋되지 않는다(.git/info/exclude)" bash -c 'python3 -c "import json;d=json.load(open(\".claude/settings.local.json\"));assert d.get(\"disableClaudeAiConnectors\") is True, d" && grep -qx ".claude/settings.local.json" .git/info/exclude && test -z "$(git status --porcelain -- .claude)"'
+check "init: 하네스를 알아서 켜지 않는다 — 설정은 그대로고, 상태 화면이 끌 후보와 정하는 명령을 보인다" bash -c 'test ! -e .claude/settings.local.json && test ! -e .git/orca-kit/harness.json && grep -q "하네스: 결정 전 — 아직 아무것도 끄지 않았다. 끌 후보 1개" <<<"$0" && grep -q "harness.py --keep " <<<"$0"' "$(python3 $T/harness.py 2>&1)"
+python3 $T/harness.py --keep none >/dev/null 2>&1
+check "harness --keep none: 정하면 lean을 적용한다 — settings.local.json은 커밋되지 않는다(.git/info/exclude)" bash -c 'python3 -c "import json;d=json.load(open(\".claude/settings.local.json\"));assert d.get(\"disableClaudeAiConnectors\") is True, d" && grep -qx ".claude/settings.local.json" .git/info/exclude && test -z "$(git status --porcelain -- .claude)"'
 HH="$W/hh"; rm -rf "$HH"; mkdir -p "$HH/skills/orchestration" "$HH/skills/foo" "$HH/skills/.trash" "$HH/skills/synced/b1/docs" "$HH/skills/synced/.bucket-b1"
 echo '{"enabledPlugins": {"a@m": true, "b@m": true, "c@m": true, "off@m": false}}' > "$HH/settings.json"
 echo '{"mcpServers": {"mem": {}, "keepme": {}}}' > "$HH/.claude.json"
@@ -4660,7 +4662,7 @@ import json
 json.dump({"permissions": {"allow": ["Bash(ls:*)"]}, "enabledPlugins": {"mine@m": True}, "disableClaudeAiConnectors": True}, open(".claude/settings.local.json", "w"))
 PY
 rm -f .git/orca-kit/harness.json
-o=$(KIT_HARNESS_HOMES="$HH" python3 $T/harness.py --apply --measure 2>&1); rc=$?
+o=$(KIT_HARNESS_HOMES="$HH" python3 $T/harness.py --keep none --measure 2>&1); rc=$?
 check "harness --apply: 플러그인·사용자 스킬·동기화 스킬·MCP를 끄고 keep(이름·이름@마켓)과 사용자가 적은 항목은 그대로 둔다" bash -c 'test "$1" = 0 && python3 -c "
 import json
 d = json.load(open(\".claude/settings.local.json\"))
@@ -4689,7 +4691,46 @@ cp "$W/kf4-kit.pre" orchestration/kit.yaml
 echo '{broken' > .claude/settings.local.json
 o=$(KIT_HARNESS_HOMES="$HH" python3 $T/harness.py --apply 2>&1); rc=$?
 check "harness: 설정 파일이 깨져 있으면 바꾸지 않고 알린다(1)" bash -c 'test "$1" = 1 && grep -q "JSON 오류" <<<"$0" && grep -qx "{broken" .claude/settings.local.json' "$o" "$rc"
-rm -f .claude/settings.local.json .git/orca-kit/harness.json; python3 $T/harness.py --apply >/dev/null 2>&1
+rm -f .claude/settings.local.json .git/orca-kit/harness.json
+# ── 켜기 전의 결정(v0.33.0): 마스터가 남길 것을 정한 뒤에만 끈다
+printf -- '---\nname: foo\ndescription: "foo does things"\n---\n' > "$HH/skills/foo/SKILL.md"; mkdir -p "$HH/skills/b"
+hp="$HH/projects/$(python3 -c 'import os,re; print(re.sub(r"[^A-Za-z0-9]", "-", os.path.realpath(".")))')"; mkdir -p "$hp"
+python3 - "$hp/s1.jsonl" <<'PY'
+import json, sys
+use = lambda name, inp: {"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "t1", "name": name, "input": inp}]}}
+rows = [use("Skill", {"skill": "foo"}), use("Skill", {"skill": "a:go"}), use("Agent", {"description": "x", "subagent_type": "a:helper"}), use("mcp__mem__get", {"q": "1"}), use("mcp__mem__get", {}),
+        {"type": "user", "message": {"content": "말로만 적은 \"name\": \"mcp__keepme__x\""}}]
+open(sys.argv[1], "w").write("\n".join(json.dumps(r, ensure_ascii=False) for r in rows) + "\n")
+PY
+cp orchestration/kit.yaml "$W/kf4-kit.dec"
+o=$(KIT_HARNESS_HOMES="$HH" python3 $T/harness.py --apply 2>&1); rc=$?
+check "harness --apply: 한 번도 정하지 않았으면 아무것도 끄지 않고(rc 3) 끌 후보를 설명·최근에 쓴 횟수와 함께 보인다" bash -c 'test "$1" = 3 && test ! -e .claude/settings.local.json && test ! -e .git/orca-kit/harness.json && grep -q "하네스: 결정 전" <<<"$0" && grep -q -- "- plugin:a@m · 2회" <<<"$0" && grep -q -- "- skill:foo · 1회 — foo does things" <<<"$0" && grep -q -- "- mcp:mem · 2회" <<<"$0" && grep -q -- "- mcp:keepme$" <<<"$0" && grep -q -- "- connectors — " <<<"$0" && ! grep -q "skill:orchestration" <<<"$0"' "$o" "$rc"
+o=$(KIT_HARNESS_HOMES="$HH" python3 $T/status.py --no-read 2>&1)
+check "현황: 하네스의 결정을 기다리는 후보 수와 명령을 보인다" bash -c 'grep -q "하네스 미적용 → 끌 후보 [0-9]*개가 결정을 기다린다(마스터가 남길 것을 정한다: python3 orchestration/tools/harness.py)" <<<"$0"' "$o"
+o=$(KIT_HARNESS_HOMES="$HH" python3 $T/harness.py --keep 'foo,nope,b' 2>&1); rc=$?
+check "harness --keep: 깔려 있지 않거나 여럿과 맞는 이름이 하나라도 있으면 아무것도 바꾸지 않는다(2)" bash -c 'test "$1" = 2 && grep -q "nope: 깔려 있지 않다" <<<"$0" && grep -q "b: 여럿과 맞는다(plugin:b@m, skill:b)" <<<"$0" && cmp -s orchestration/kit.yaml "$2" && test ! -e .git/orca-kit/harness.json && test ! -e .claude/settings.local.json' "$o" "$rc" "$W/kf4-kit.dec"
+o=$(KIT_HARNESS_HOMES="$HH" python3 $T/harness.py --keep 'plugin:a,foo,mem,connectors' 2>&1); rc=$?
+check "harness --keep: 남길 것을 kit.yaml harness.keep에 더하고(기본으로 남기는 것·주석은 그대로) 나머지만 끈다" bash -c 'test "$1" = 0 && grep -q "하네스 결정: 남김 plugin:a@m, skill:foo, mcp:mem, connectors" <<<"$0" && grep -q "^    plugins: \[.*a@m.*\] .*# 남길 플러그인" orchestration/kit.yaml && python3 -c "
+import json, yaml
+k = yaml.safe_load(open(\"orchestration/kit.yaml\"))[\"harness\"][\"keep\"]
+assert k[\"skills\"] == [\"orchestration\", \"orca-cli\", \"orca-orchestration-kit\", \"foo\"] and k[\"plugins\"] == [\"a@m\"] and k[\"mcp\"] == [\"mem\"] and k[\"connectors\"] is True, k
+d = json.load(open(\".claude/settings.local.json\"))
+assert d[\"enabledPlugins\"] == {\"b@m\": False, \"c@m\": False} and \"foo\" not in d[\"skillOverrides\"] and d[\"skillOverrides\"][\"b\"] == \"off\", d
+assert d[\"deniedMcpServers\"] == [{\"serverName\": \"keepme\"}] and \"disableClaudeAiConnectors\" not in d, d"' "$o" "$rc"
+echo '{"enabledPlugins": {"a@m": true, "b@m": true, "c@m": true, "new@m": true}}' > "$HH/settings.json"
+o=$(KIT_HARNESS_HOMES="$HH" python3 $T/harness.py --apply 2>&1); rc=$?
+check "harness --apply: 나중에 깔린 것은 정하기 전에는 끄지 않고 알린다 — 정해 둔 것은 그대로 적용" bash -c 'test "$1" = 0 && grep -q "하네스: lean" <<<"$0" && grep -q "새로 생긴 끌 후보 1개" <<<"$0" && grep -q -- "- plugin:new@m" <<<"$0" && python3 -c "
+import json; d = json.load(open(\".claude/settings.local.json\")); assert d[\"enabledPlugins\"] == {\"b@m\": False, \"c@m\": False}, d"' "$o" "$rc"
+KIT_HARNESS_HOMES="$HH" python3 $T/harness.py --keep none >/dev/null 2>&1
+python3 - <<'PY'
+import json
+p = ".git/orca-kit/harness.json"; d = json.load(open(p)); d.pop("decided"); json.dump(d, open(p, "w"))   # 결정 기록이 생기기 전 판이 남긴 상태
+PY
+cp .claude/settings.local.json "$W/kf4-set.pre"
+o=$(KIT_HARNESS_HOMES="$HH" python3 $T/harness.py --apply 2>&1); rc=$?
+check "harness: 이미 lean으로 쓰던 설치본은 꺼 둔 것을 정한 것으로 본다(다시 켜지도, 다시 묻지도 않는다)" bash -c 'test "$1" = 0 && ! grep -q "끌 후보" <<<"$0" && cmp -s .claude/settings.local.json "$2" && grep -q "\"plugin:new@m\"" .git/orca-kit/harness.json' "$o" "$rc" "$W/kf4-set.pre"
+cp "$W/kf4-kit.dec" orchestration/kit.yaml
+rm -f .claude/settings.local.json .git/orca-kit/harness.json; python3 $T/harness.py --keep none >/dev/null 2>&1
 
 # ── 명세 다이어트 · 절차 문서 조회
 check "MANAGER.md는 핵심만(8천 자 이하) — 도구 표·운영 규칙·정지 점검 풀이·기동 절차는 절차 문서로" bash -c 'n=$(python3 -c "print(len(open(\"orchestration/sessions/MANAGER.md\", encoding=\"utf-8\").read()))"); test "$n" -le 8000 && for f in manager-start manager-ops stall; do test -s orchestration/sessions/procedures/$f.md || exit 1; done; grep -q "howto.py" orchestration/sessions/MANAGER.md && grep -q "mail.py <msg_id>" orchestration/sessions/MANAGER.md && grep -q "look.py" orchestration/sessions/MANAGER.md && ! grep -q "{{[A-Z_]*}}" orchestration/sessions/procedures/manager-ops.md orchestration/sessions/procedures/stall.md orchestration/sessions/procedures/manager-start.md'
@@ -5094,7 +5135,7 @@ rows = [{"type": "attachment", "attachment": {"type": "hook_success", "hookEvent
         {"type": "user", "message": {"role": "user", "content": "reply ok"}}]
 open(f"{h}/projects/p1/sess-kf5-0001.jsonl", "w").write("\n".join(json.dumps(r) for r in rows) + "\n")
 PY
-o=$(KIT_HARNESS_HOMES="$HH" KIT_HARNESS_MEASURE_CMD="echo '{\"session_id\": \"sess-kf5-0001\", \"usage\": {\"input_tokens\": 100, \"cache_creation_input_tokens\": 21000}}'" python3 $T/harness.py --apply --measure 2>&1); rc=$?
+o=$(KIT_HARNESS_HOMES="$HH" KIT_HARNESS_MEASURE_CMD="echo '{\"session_id\": \"sess-kf5-0001\", \"usage\": {\"input_tokens\": 100, \"cache_creation_input_tokens\": 21000}}'" python3 $T/harness.py --keep none --measure 2>&1); rc=$?
 check "harness --apply: 매니저 지킴이 훅을 건다(절대 경로 · --mode warn) — 사용자가 적은 훅은 그대로" bash -c 'test "$1" = 0 && grep -q "매니저 지킴이: warn" <<<"$0" && python3 -c "
 import json, os
 h = json.load(open(\".claude/settings.local.json\"))[\"hooks\"]
@@ -5119,7 +5160,7 @@ check "harness --off: 표식·지킴이를 걷는다(사용자 표식·사용자
 import json; d = json.load(open(\".claude/settings.local.json\")); assert list(d) == [\"hooks\"] and len(d[\"hooks\"][\"PreToolUse\"]) == 1, d"' "$W"
 rm -f .ai-memory.toml .claude/settings.local.json .git/orca-kit/harness.json
 git worktree remove --force "$W/kf5-wts/w1" 2>/dev/null; git worktree remove --force "$W/kf5-mixed/w2" 2>/dev/null; git branch -q -D kf5-w1 kf5-w2 2>/dev/null
-python3 $T/harness.py --apply >/dev/null 2>&1
+python3 $T/harness.py --keep none >/dev/null 2>&1
 
 # ── 회귀 신호: 직접 읽은 양 · 손으로 쓴 명세
 KU5="$W/kf5-tr"; rm -rf "$KU5"; PD="$KU5/projects/$(python3 -c "import re,sys;print(re.sub(r'[^A-Za-z0-9]', '-', sys.argv[1]))" "$G")"; mkdir -p "$PD"
@@ -5899,9 +5940,9 @@ now = time.time()
 snap = {"items": [{"key": "check:X:d", "kind": "check", "tid": "X", "state": "queued", "queued": now - 2400},
                   {"key": "gate:Y", "kind": "gate", "tid": "Y", "state": "running", "started": now - 300}], "runner": True, "cap": 3, "eff": 1, "why": "load 40 > 코어 24 × 1.5"}
 ln = [x for x in jobs.stall_lines(snap, {}, now) if x.startswith("배경 작업 대기")]
-assert len(ln) == 1 and "사전 시험 X(40분): 동시 실행 1/3(load 40 > 코어 24 × 1.5)" in ln[0], ln
+assert len(ln) == 1 and "사전 시험 X(40분): 동시 실행 상한 1/3(load 40 > 코어 24 × 1.5)" in ln[0], ln
 assert not [x for x in jobs.stall_lines(snap, {"flow": {"jobs": {"wait_warn_minutes": 0}}}, now) if x.startswith("배경 작업 대기")]
-assert jobs.brief(snap, now).endswith("동시 실행 1/3(load 40 > 코어 24 × 1.5)"), jobs.brief(snap, now)
+assert jobs.brief(snap, now).endswith("동시 실행 상한 1/3(load 40 > 코어 24 × 1.5)"), jobs.brief(snap, now)
 PY
 
 # ── KF-54: 한도 문구
@@ -6316,7 +6357,7 @@ python3 - "$W" <<'PY'
 import json, sys; sys.path.insert(0, "orchestration/tools")
 import kitlib, store
 W = sys.argv[1]
-json.dump({"run_w3": [{"id": "msg_zc1", "type": "worker_done", "subject": "Z-C1", "body": "result: pass\nreport docs/06_evidence/Z-C1/report.md", "read": 0, "created_at": "NOW",
+json.dump({"run_w3": [{"id": "msg_zc1", "type": "worker_done", "subject": "Z-C1", "body": "result: partial\nreport docs/06_evidence/Z-C1/report.md", "read": 0, "created_at": "NOW",
                        "payload": json.dumps({"dispatchId": "ctx_zc1_new", "outcome": "succeeded"})}]}, open(f"{W}/kf3-inbox.json", "w"))
 json.dump([], open(f"{W}/kf3-workers.json", "w"))
 repo = kitlib.repo_root()
@@ -6347,7 +6388,7 @@ pr=$(python3 -c "import json; print('msg_zc1' in json.load(open('orchestration/s
 e1=$($K8 python3 $T/jobs.py --requeue X-B3 2>&1); x1=$?; e2=$($K8 python3 $T/jobs.py --requeue X-E2c 2>&1); x2=$?; e3=$($K8 python3 $T/jobs.py --requeue Z-G1 check 2>&1); x3=$?; e4=$($K8 python3 $T/jobs.py --requeue Z-G1 nope 2>&1); x4=$?
 wait8
 oa=$($K8 python3 $T/advance.py 2>&1); ra=$?
-check "jobs --requeue: 병합 관문·사전 시험을 배경 줄에 다시 세운다(매니저가 gate.py를 붙잡고 돌리지 않는다) — 다음 바퀴가 결과를 받아 잇는다(관문 통과 → merged · 사전 시험 통과 → 검토 투입)" bash -c 'test "$1$3" = 00 && grep -q "^\[자동\] Z-G1: 관문을 배경 줄에 다시 세웠다" <<<"$0" && grep -q "^\[자동\] Z-C1: 사전 시험을 배경 줄에 다시 세웠다" <<<"$2" && test "$4" = False && test "$6" = 0 && grep -q "^\[자동\] Z-G1: 다시 돌림(--requeue) → 병합 관문 통과 · status merged" <<<"$5" && grep -q "^\[자동\] Z-C1: 구현 통과 → status review · 검토 투입" <<<"$5" && git merge-base --is-ancestor req/Z-G1 int/api && grep -qx -- "--review Z-C1" "$7" && grep -q "jobs:requeue" orchestration/state/events.jsonl && python3 orchestration/tools/jobs.py | grep -q "^배경 작업 없음"' "$o1" "$r1" "$o2" "$r2" "$pr" "$oa" "$ra" "$W/kf3-launch.log"
+check "jobs --requeue: 병합 관문·사전 시험을 배경 줄에 다시 세운다(매니저가 gate.py를 붙잡고 돌리지 않는다) — 다음 바퀴가 결과를 받아 잇는다(관문 통과 → merged · 사전 시험 통과 → 검토 투입. '부분' 보고여도 같은 [판단]을 되풀이하지 않는다)" bash -c 'test "$1$3" = 00 && grep -q "^\[자동\] Z-G1: 관문을 배경 줄에 다시 세웠다" <<<"$0" && grep -q "^\[자동\] Z-C1: 사전 시험을 배경 줄에 다시 세웠다" <<<"$2" && test "$4" = False && test "$6" = 0 && grep -q "^\[자동\] Z-G1: 다시 돌림(--requeue) → 병합 관문 통과 · status merged" <<<"$5" && ! grep -q "Z-C1: 부분 완료" <<<"$5" && grep -q "^\[자동\] Z-C1: 부분 보고 · 손으로 세운 사전 시험 통과 → status review · 검토 투입" <<<"$5" && git merge-base --is-ancestor req/Z-G1 int/api && grep -qx -- "--review Z-C1" "$7" && grep -q "jobs:requeue" orchestration/state/events.jsonl && python3 orchestration/tools/jobs.py | grep -q "^배경 작업 없음"' "$o1" "$r1" "$o2" "$r2" "$pr" "$oa" "$ra" "$W/kf3-launch.log"
 check "jobs --requeue: 끝난 작업 · 보류 중인 작업 · 마지막 투입이 검토인 작업의 사전 시험 · 모르는 종류는 거부한다" bash -c 'test "$1$3$5" = 222 && test "$7" != 0 && grep -q "이미 merged다" <<<"$0" && grep -q "보류 중이다(hold: 회차 상한" <<<"$2" && grep -q "마지막 투입이 구현 쪽이 아니다(review)" <<<"$4" && grep -q -- "--requeue <ID> \[gate|check\]" <<<"$6"' "$e1" "$x1" "$e2" "$x2" "$e3" "$x3" "$e4" "$x4"
 
 # ── KF-59: 결정이 난 작업은 '검토 반복'·'범위 결정 필요'에서 뺀다
@@ -6447,7 +6488,7 @@ finally:
     gate.T = real
 assert rc == 127 and out.startswith(gate.NO_RUNNER), (rc, out)
 src = Path("orchestration/tools/gate.py").read_text(encoding="utf-8")
-assert "if rc == 127 and out.startswith(NO_RUNNER)" in src and src.index("out.startswith(NO_RUNNER)") < src.index('return stop(1, f"{name} 실패(rc {rc}')
+assert "if rc == 127 and out.startswith(NO_RUNNER)" in src and src.index("out.startswith(NO_RUNNER)") < src.index('return stop(1, f"{name} 실패(rc {rc}{')
 PY
 check "jobs: 파일 잠금(fcntl)이 없는 장비에서는 배경 줄을 쓰지 않는다 — 꺼진 것으로 보고 한 줄로 알리며, 실행기를 띄웠다고 하지 않는다" python3 - <<'PY'
 import contextlib, io, os, sys; sys.path.insert(0, "orchestration/tools")
@@ -6503,6 +6544,157 @@ assert len(ln) == 1 and ln[0].startswith("마스터 메일 미처리 1건") and 
 ln = L({"매니저(작업 Run)": {"run": "run_w", "error": "'cp949' codec can't decode byte 0xe2", "unhandled": []}})
 assert len(ln) == 1 and ln[0].startswith("매니저(작업 Run) 메일함 조회 실패: 'cp949' codec") and "run:run_w" in ln[0], ln
 PY
+
+echo "[kf10] v0.33.0 시험 자리의 차례 · 떠 있는 실행기의 설정 · 일하는 작업만 세기 · 떨어진 시험만 기준과 견주기"
+K10="$W/kf10"; rm -rf "${K10:?}"; mkdir -p "$K10/r/orchestration"
+(cd "$K10/r" && git init -q . && cp -R "$K/tools" orchestration/tools && printf 'slots:\n  test: 1\n' > orchestration/kit.yaml && git add -A && git commit -qm i && git worktree add -q "$K10/wt" -b old)
+ST="$K10/r/orchestration/tools/slot.sh"; SD="$K10/r/.git/orca-kit/slots"
+waits10() { for _ in $(seq 1 60); do [ "$(ls "$SD" 2>/dev/null | grep -c '\.wait\.')" -ge "$1" ] && return 0; sleep 0.1; done; return 1; }
+if command -v flock >/dev/null; then
+(cd "$K10/r"; export KIT_SLOT_POLL=0.3; L="$K10/order"; : > "$L"
+ "$ST" test -- sleep 4 2>/dev/null & sleep 0.6
+ "$ST" test -- sh -c "echo worker >> $L" 2>/dev/null & waits10 1
+ KIT_SLOT_CLASS=check "$ST" test -- sh -c "echo check >> $L" 2>/dev/null & waits10 2
+ KIT_SLOT_CLASS=gate KIT_SLOT_TAG=gate:Q-1 "$ST" test -- sh -c "echo gate\${KIT_SLOT_CLASS:-} >> $L" 2>/dev/null & waits10 3
+ python3 - "$K10/r" > "$K10/state" <<'PY'
+import sys; sys.path.insert(0, "orchestration/tools")
+from pathlib import Path
+import kitlib, status, jobs
+r = Path(sys.argv[1]); g = status.slot_state(r, kitlib.load_config(r))["test"]
+print(len(g["holders"]), len(g["waiters"]), status.slot_waits(g), [w.get("who") for w in g["waiters"] if w["tag"]], jobs.slot_waiting(r))
+PY
+ wait)
+check "slot.sh: 빈자리는 병합 관문 → 사전 시험 → 워커 순으로 받는다(늦게 온 관문이 먼저) · 현황은 부류별 대기 수와 무엇의 관문인지 보인다 · 감싼 명령에는 부류를 물려주지 않는다" bash -c 'test "$(tr "\n" " " < "$0/order")" = "gate check worker " && grep -qF "1 3 (관문 1 · 사전 시험 1 · 워커 1) ['"'관문 Q-1'"'] {'"'gate:Q-1'"'}" "$0/state"' "$K10"
+(cd "$K10/r"; export KIT_SLOT_POLL=0.3
+ "$ST" test -- sleep 6 2>/dev/null & sleep 0.6
+ (cd "$K10/wt" && exec "$ST" test -- sh -c "date +%s > $K10/up" 2>/dev/null) & p=$!; waits10 1
+ printf 'slots:\n  test: 2\n' > orchestration/kit.yaml
+ for _ in $(seq 1 30); do [ -s "$K10/up" ] && break; sleep 0.1; done
+ ls "$SD" | grep -c 'test.1.holder' > "$K10/up.held"; wait $p
+ "$ST" test -- sleep 3 2>/dev/null & sleep 0.5      # 자리 2개에 둘이 돈다 → 1로 줄이면 새로 오는 쪽은 둘 다 끝나야 한다
+ printf 'slots:\n  test: 1\n' > orchestration/kit.yaml
+ "$ST" test -- sh -c "ls $SD | grep -c holder > $K10/down" 2>/dev/null; wait)
+check "slot.sh: 자리 수를 기다리는 동안 다시 읽는다 — 올리면 이미 선 줄이 앞 실행이 끝나기 전에 받고(다른 워크트리에서도 메인 체크아웃의 값), 내리면 새로 잡는 쪽부터 지킨다(번호가 아니라 지금 잡힌 수)" bash -c 'test -s "$0/up" && test "$(cat "$0/up.held")" = 1 && test "$(cat "$0/down")" = 1' "$K10"
+sleep 60 & alien=$!
+(cd "$K10/r"
+ printf '%s\t%s\t%s\t%s\n' 1000 "$alien" "$K10/r" "옛 판의 찌꺼기(다른 프로세스가 된 pid)" > "$SD/test.wait.$alien"
+ printf '%s\t%s\t%s\t%s\n#\tgate\t%s\t%s\t-\n' 1000 "$$" "$K10/r" "시작 표식이 다르다" "$(( $(date +%s) - 900 ))" 12345 > "$SD/test.wait.$$"
+ python3 -c 'import sys; sys.path.insert(0, "orchestration/tools"); import kitlib; print(len(kitlib.slot_entries(".")))' > "$K10/stale"
+ KIT_SLOT_POLL=0.3 "$ST" test -- true 2>/dev/null; ls "$SD" | grep -c '\.wait\.' >> "$K10/stale")
+kill $alien 2>/dev/null; wait $alien 2>/dev/null
+check "slot.sh: 주인이 죽고 pid가 다른 프로세스에 쓰인 대기는 세지 않고(옛 판 · 시작 표식이 다른 것), 남의 차례를 막지 않으며 치운다" bash -c 'test "$(tr "\n" " " < "$0/stale")" = "0 0 "' "$K10"
+(cd "$K10/r"; export KIT_SLOT_POLL=0.3; L="$K10/age"; : > "$L"; printf 'slots:\n  test: 1\nflow:\n  slot_age_min: 1\n' > orchestration/kit.yaml
+ cat > "$K10/rank.sh" <<'SH'
+eval "$(sed -n '/^rank() {/,/^}/p' "$1")"
+age=1; printf '%s%s%s' "$(rank worker 0 61)" "$(rank worker 0 59)" "$(rank check 0 59)"; age=0; printf '%s%s' "$(rank worker 0 99999)" "$(rank gate 5 5)"
+SH
+ /bin/bash "$K10/rank.sh" "$ST" > "$L")
+check "slot.sh: slot_age_min을 넘겨 기다린 워커는 관문과 같은 순위가 된다 · 0이면 올리지 않는다" test "$(cat "$K10/age")" = 02120
+else echo "  skip slot.sh 차례·자리 수: flock 없음"; fi
+
+# 떠 있는 실행기: 설정 다시 읽기 · 자리만 기다리는 사전 시험은 관문을 막지 않는다
+check "배경 실행기: 떠 있는 동안 kit.yaml이 바뀌면 다음 바퀴부터 그 값으로 돈다(고치는 중이라 못 읽으면 앞의 값) · 사전 시험이 시험 자리만 기다리고 있으면 병합 관문을 더 띄운다" python3 - "$K10" <<'PY'
+import json, os, sys, threading, time; sys.path.insert(0, "orchestration/tools")
+from pathlib import Path
+from unittest.mock import patch
+import jobs, kitlib
+os.environ.update(KIT_JOBS_POLL="0.05"); os.environ.pop("KIT_GATE_PARALLEL", None)
+r = Path(sys.argv[1]) / "r"; cy = r / "orchestration/kit.yaml"
+cy.write_text("slots: {test: 1}\nflow: {gate: {load: {soft: 0}}}\n", encoding="utf-8")
+live, seen, sw = {}, [], set()
+class P:
+    def __init__(self, cmd, **k):
+        self.k = ("check:" if "--check" in cmd else "gate:") + cmd[-1]; live[self.k] = None; seen.append(self.k)
+    def poll(self):
+        return live[self.k]
+def until(f):
+    for _ in range(200):
+        if f(): return
+        time.sleep(0.05)
+    raise AssertionError((seen, live, jobs._load(jobs.jobs_dir(r))))
+tasks = {i: {"id": i, "base": b} for i, b in (("C1", "a"), ("C2", "a"), ("C3", "a"), ("G1", "a"), ("G2", "a"))}
+with patch.object(jobs.subprocess, "Popen", P), patch.object(jobs, "_notify", lambda *a: True), patch.object(kitlib, "all_tasks", lambda *a: ({}, tasks)), \
+        patch.object(jobs, "slot_waiting", lambda repo: sw), patch.object(jobs.kitlib, "slots_dir", lambda repo: r / ".git/orca-kit/slots"):
+    for i in ("C1", "C2", "C3"):
+        jobs.enqueue(r, "check", i, did="d")
+    th = threading.Thread(target=jobs.run, args=(r, kitlib.load_config(r)), daemon=True); th.start()
+    until(lambda: len(seen) == 1); time.sleep(0.3); assert seen == ["check:C1"], seen
+    cy.write_text("slots: {test: [\n", encoding="utf-8"); time.sleep(0.3); assert seen == ["check:C1"] and th.is_alive(), seen
+    cy.write_text("slots: {test: 2}\nflow: {gate: {load: {soft: 0}}}\n", encoding="utf-8")
+    until(lambda: len(seen) == 2)
+    jobs.enqueue(r, "gate", "G1"); jobs.enqueue(r, "gate", "G2"); time.sleep(0.3); assert seen == ["check:C1", "check:C2"], seen
+    sw.update({"check:C1", "check:C2"})          # 둘 다 시험 자리를 기다린다
+    until(lambda: "gate:G1" in seen); time.sleep(0.3)
+    assert seen == ["check:C1", "check:C2", "gate:G1"], seen      # 사전 시험은 더 띄우지 않고, 같은 통합 브랜치의 관문은 차례로
+    assert json.loads((jobs.jobs_dir(r) / "runner.json").read_text())["cap"] == 2
+    for _ in range(60):
+        for k in list(live): live[k] = 0
+        if not th.is_alive(): break
+        time.sleep(0.1)
+    assert not th.is_alive() and len(seen) == 5, seen
+PY
+check "투입 상한은 일하는 작업만 센다: 관문·사전 시험만 기다리는 작업과 보류는 빼고, 줄을 못 읽으면 모두 센다" python3 - <<'PY'
+import sys; sys.path.insert(0, "orchestration/tools")
+from unittest.mock import patch
+import jobs, kitlib
+ts = [{"id": "A", "status": "running"}, {"id": "B", "status": "review"}, {"id": "C", "status": "running"}, {"id": "D", "status": "running", "hold": "x"}, {"id": "E", "status": "todo"}]
+with patch.object(jobs, "snapshot", lambda r: {"items": [{"tid": "B", "state": "queued"}, {"tid": "E", "state": "queued"}]}):
+    assert kitlib.seats_used(".", ts) == (2, 1)
+with patch.object(jobs, "snapshot", side_effect=ValueError):
+    assert kitlib.seats_used(".", ts) == (3, 0)
+assert "kitlib.seats_used(repo, live)" in open("orchestration/tools/advance.py").read() and "kitlib.seats_used(repo, live)" in open("orchestration/tools/drive.py").read()
+PY
+check "배경 줄: 손으로 세운 사전 시험(--requeue check)은 이번 바퀴가 찾지 않아도 대기 중이면 지우지 않는다 · 끝난 지 오래면 뺀다" python3 - <<'PY'
+import sys, time; sys.path.insert(0, "orchestration/tools")
+import jobs, kitlib
+r = kitlib.repo_root(None); d = jobs.jobs_dir(r); keep = jobs._load(d)
+try:
+    d.mkdir(parents=True, exist_ok=True); jobs._save(d, [])
+    jobs.enqueue(r, "check", "H-1", did="d1", mid="m", hand=True); jobs.enqueue(r, "check", "H-2", did="d2", mid="m")
+    assert jobs.prune(r) == 1 and [j["tid"] for j in jobs._load(d)] == ["H-1"]
+    assert jobs.by_hand(r, "H-1", "d1") and not jobs.by_hand(r, "H-1", "d9") and jobs.pending(r, "check", "H-1") and not jobs.pending(r, "gate", "H-1")
+    with jobs._open(r) as o:
+        o.q[0].update(state="done", rc=0, ended=time.time() - 3600); o.dirty = True
+    assert jobs.prune(r) == 1 and jobs._load(d) == []
+finally:
+    jobs._save(d, keep)
+PY
+
+# 떨어진 시험만 기준과 견준다: 가짜 pytest(파일에 적힌 시험 이름을 '통과/실패'로 낸다)
+cat > "$K10/fakepytest.py" <<'PY'
+import os, re, sys
+args, log = sys.argv[1:], os.environ["KF10_LOG"]
+open(log, "a").write(os.path.basename(os.getcwd()) + " " + " ".join(args) + "\n")
+ids = [a for a in args if "::" in a]
+files = sorted({a.split("::")[0] for a in ids} or {"tests/" + f for f in os.listdir("tests") if f.endswith(".py")})
+have = {f"{f}::{n}": v for f in files for n, v in re.findall(r"def (\w+)\(\): (\w+)", open(f).read())}
+miss = [i for i in ids if i not in have]
+if miss:
+    print("\n".join(f"ERROR: not found: {os.getcwd()}/{i}" for i in miss)); sys.exit(4)
+if os.path.exists("KILL"):
+    os.kill(os.getpid(), 15)
+bad = [i for i in (ids or have) if have[i] == "bad"]
+print("\n".join(f"FAILED {i} - assert 0" for i in bad)); print(f"{len(bad)} failed, {len(ids or have) - len(bad)} passed in 0.1s"); sys.exit(1 if bad else 0)
+PY
+(cd "$K10" && rm -rf g && mkdir -p g/orchestration/state g/tests && cd g && git init -q -b main . && cp -R "$K/tools" orchestration/tools
+ cat > orchestration/kit.yaml <<YAML
+project: {name: k, test_cmd: "python3 $K10/fakepytest.py", main_branch: main, push_remote: ""}
+modules: [{key: api}]
+slots: {test: 1}
+flow: {pretest: {scope: full, cmd: "python3 $K10/fakepytest.py {tests}"}, gate: {timeout_s: 60, flaky_rerun: 0}}
+YAML
+ { echo "tasks:"; for i in B-1 B-2 B-3 B-4; do printf -- '- {id: %s, title: t, layer: L2, module: api, branch: req/%s, base: int/api, status: running, deps: [], write_scope: ["**"]}\n' $i $i; done; } > orchestration/tasks.yaml
+ printf 'def a(): ok\ndef b(): bad\n' > tests/test_x.py; git add -A; git commit -qm i; git branch int/api
+ br() { git checkout -q -B "req/$1" int/api; eval "$2"; git add -A; git commit -qm "[$1] x"; git checkout -q main; }
+ br B-1 'echo 1 > n1'; br B-2 'printf "def a(): bad\ndef b(): bad\n" > tests/test_x.py'; br B-3 'printf "def a(): ok\ndef b(): bad\ndef c(): bad\n" > tests/test_x.py'; br B-4 'echo 1 > KILL')
+export KF10_LOG="$K10/pt.log"
+g10() { : > "$KF10_LOG"; (cd "$K10/g" && KIT_GATE_ROOT="$K10/gr" python3 orchestration/tools/gate.py --check "$1" 2>&1; echo "rc=$?"); }
+o1=$(g10 B-1); l1=$(cat "$KF10_LOG"); o2=$(g10 B-1); l2=$(cat "$KF10_LOG"); o3=$(g10 B-2); l3=$(cat "$KF10_LOG"); o4=$(g10 B-3); o5=$(g10 B-4); l5=$(cat "$KF10_LOG")
+check "gate --check: 떨어진 시험만 통합 브랜치 단독으로 돌려 가른다 — 기준에서도 떨어지면 rc 5, 전체를 다시 돌리지 않고 같은 커밋의 결과는 다시 쓴다" bash -c 'grep -q "^rc=5$" <<<"$0" && grep -q "떨어진 시험 1개가 기준에서도 모두 떨어진다(tests/test_x.py::b)" <<<"$0" && test "$(sed -n 2p <<<"$1")" = "int-api.base tests/test_x.py::b" && test "$(wc -l <<<"$1" | tr -d " ")" = 2 && grep -q "^rc=5$" <<<"$2" && test "$(wc -l <<<"$3" | tr -d " ")" = 1' "$o1" "$l1" "$o2" "$l2"
+check "gate --check: 새로 떨어진 시험이 섞이면 구현 실패(rc 1)이고 원래 떨어지던 것을 따로 적는다 · 기준에 없는 새 시험이 떨어져도 구현 실패" bash -c 'grep -q "^rc=1$" <<<"$0" && grep -q "그 가운데 1개는 통합 브랜치 단독으로도 실패(구현 탓 아님): tests/test_x.py::b" <<<"$0" && test "$(sed -n 2p <<<"$1")" = "int-api.base tests/test_x.py::a" && grep -q "^rc=1$" <<<"$2" && ! grep -q "^rc=5" <<<"$2"' "$o3" "$l3" "$o4"
+check "gate --check: 신호로 끝난 시험(손으로 멈춤·메모리 부족)은 시험 결과로 보지 않는다 — 다시 돌리거나 기준과 견주지 않고, 기준 결과로 남기지 않는다" bash -c 'grep -q "신호로 끝남" <<<"$0" && test "$(wc -l <<<"$1" | tr -d " ")" = 1 && ! test -e "$2/g/.git/orca-kit/gate/baseline.json" && grep -q "not 0 <= int(crc.group(1)) <= 128" orchestration/tools/advance.py' "$o5" "$l5" "$K10"
+unset KF10_LOG
+
 cp "$W/kf5-launch.real" orchestration/tools/launch.sh
 cd "$W"
 

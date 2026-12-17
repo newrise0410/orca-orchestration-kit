@@ -2,9 +2,13 @@
 """에이전트 세션이 일을 시작하기 전에 깔리는 문맥(하네스)을 줄인다 — Claude Code 설정으로.
 
   python3 orchestration/tools/harness.py              # 지금 상태와 끌 것·남길 것(바꾸지 않는다)
-  python3 orchestration/tools/harness.py --apply      # 메인 체크아웃의 .claude/settings.local.json에 반영(kit.yaml harness.mode: lean일 때)
+  python3 orchestration/tools/harness.py --keep 'a,b'  # 결정: 이것만 남기고 나머지는 끈다(--keep none = 모두 끈다) → kit.yaml harness.keep에 적고 바로 적용
+  python3 orchestration/tools/harness.py --apply      # 메인 체크아웃의 .claude/settings.local.json에 반영(kit.yaml harness.mode: lean일 때. 결정된 것만)
   python3 orchestration/tools/harness.py --off        # 이 도구가 넣은 항목만 걷어 낸다(mode: full과 같다)
   python3 orchestration/tools/harness.py --measure    # 첫 호출 문맥을 한 번 잰다(작은 모델로 한 번 호출. 구독 사용량이 조금 든다)
+
+결정이 먼저다: 설치가 알아서 끄지 않는다. 마스터가 끌 후보(설명 · 이 저장소의 세션이 최근에 실제로 쓴 횟수)를 보고 남길 것을 정해
+  --keep으로 적은 뒤에야 켜진다. 그 뒤에 새로 깔린 플러그인·스킬·MCP도 결정하기 전에는 끄지 않는다. 결정은 장비마다(공용 git 폴더) 남는다.
 
 무엇을 끄나(kit.yaml harness.keep에 적은 것은 남긴다):
   플러그인(enabledPlugins: false) · 사용자 스킬과 claude.ai 동기화 스킬(skillOverrides: off) · 사용자 MCP 서버(deniedMcpServers)
@@ -142,11 +146,217 @@ def marker_dirs(root):
     return out
 
 
+# ───────────────────────── 결정(무엇을 남길지)
+KINDS = {"plugin": "플러그인", "skill": "스킬", "mcp": "MCP 서버", "hook": "시작 훅", "connectors": "커넥터"}
+KEEP_KEY = {"plugin": "plugins", "skill": "skills", "mcp": "mcp", "hook": "hooks"}
+CONNECTORS = "connectors"
+
+
+def off_items(cfg, found, hs=None, own=None):
+    """keep에 없어 끌 대상인 것 → 'plugin:a@m' · 'skill:foo' · 'mcp:mem' · 'hook:ai-memory' · 'connectors'의 정렬된 목록.
+    own: 지금 설정 파일에서 이 도구가 넣지 않은 내용. 사용자가 거기 직접 적은 것은 이미 정한 것이라 뺀다."""
+    keep, own = keep_of(cfg), own or {}
+    kp = set(keep["plugins"])
+    denied = {x.get("serverName") for x in own.get("deniedMcpServers") or [] if isinstance(x, dict)}
+    out = {f"plugin:{p}" for p in found["plugins"] if p not in kp and p.split("@")[0] not in kp and p not in (own.get("enabledPlugins") or {})}
+    out |= {f"skill:{s}" for s in found["skills"] + found["synced"] if s not in keep["skills"] and s not in (own.get("skillOverrides") or {})}
+    out |= {f"mcp:{m}" for m in found["mcp"] if m not in keep["mcp"] and m not in denied}
+    out |= {f"hook:{h}" for h in hook_providers(hs) if h not in keep["hooks"]}
+    if not keep["connectors"] and "disableClaudeAiConnectors" not in own:
+        out.add(CONNECTORS)
+    return sorted(out)
+
+
+def decided_of(state):
+    """끄기로(또는 남기기로) 정한 것의 집합. 결정 기록이 생기기 전에 lean을 켠 설치본은 지금 꺼 둔 것을 정한 것으로 본다(다시 켜지 않는다)."""
+    if isinstance(state.get("decided"), list):
+        return {str(x) for x in state["decided"]}
+    if state.get("mode") != "lean":
+        return set()
+    put = state.get("put") or {}
+    out = {f"plugin:{p}" for p in put.get("enabledPlugins") or {}} | {f"skill:{s}" for s in put.get("skillOverrides") or {} if ":" not in s}
+    out |= {f"mcp:{x.get('serverName')}" for x in put.get("deniedMcpServers") or [] if isinstance(x, dict)}
+    return out | {f"hook:{h}" for h in PROVIDERS} | {CONNECTORS}
+
+
+def pending(root, cfg, state=None, hs=None):
+    """아직 정하지 않은 끌 후보(lean이 아니면 빈 목록)."""
+    if str(kitlib.cfg_get(cfg, "harness.mode", "lean") or "lean").lower() != "lean":
+        return []
+    if state is None:
+        rec = record_path(root)
+        state = _json(rec) if rec else {}
+    own, _ = _merge(_json(Path(root) / SETTINGS), {}, state.get("put") or {})
+    done = decided_of(state)
+    return [x for x in off_items(cfg, scan(hs), hs, own) if x not in done]
+
+
+def _desc(md):
+    """SKILL.md 머리의 description 한 줄."""
+    try:
+        head = Path(md).read_text(encoding="utf-8", errors="replace")[:6000]
+    except OSError:
+        return ""
+    m = re.search(r"^description:[ \t]*(?:[>|][-+]?[ \t]*\n)?[ \t]*(.+)$", head, re.M)
+    return m.group(1).strip().strip("\"'") if m else ""
+
+
+def describe(hs=None):
+    """끌 후보의 설명 → {항목: 한 줄}. 못 찾으면 빠진다."""
+    out = {}
+    for h in hs if hs is not None else homes():
+        sk = h / "skills"
+        for md in list(sk.glob("*/SKILL.md")) + list(sk.glob("synced/*/*/SKILL.md")):
+            out.setdefault(f"skill:{md.parent.name}", _desc(md))
+        for p, rows in (_json(h / "plugins" / "installed_plugins.json").get("plugins") or {}).items():
+            for r in rows if isinstance(rows, list) else [rows]:
+                d = _json(Path(str((r or {}).get("installPath") or "/nonexistent")) / ".claude-plugin" / "plugin.json") if isinstance(r, dict) else {}
+                if d.get("description"):
+                    out.setdefault(f"plugin:{p}", str(d["description"]))
+    out[CONNECTORS] = "claude.ai에 연결한 서비스(메일·일정·문서 등)의 도구"
+    out["hook:ai-memory"] = "세션 시작 때 넣는 프로필·브리핑 글(수집은 그대로 둔다)"
+    return {k: re.sub(r"\s+", " ", v) for k, v in out.items() if v}
+
+
+USE_RX = re.compile(rb'"type":\s*"tool_use"[^{}]{0,200}?"name":\s*"(mcp__[^"]+|Skill|Agent|Task)"(?:,\s*"input":\s*\{([^{}]{0,4000}))?')
+ARG_RX = re.compile(rb'"(?:skill|subagent_type)":\s*"([^"\\]+)"')
+CMD_RX = re.compile(rb"<command-name>/?([\w:.@-]+)</command-name>")
+
+
+def recent_use(root, days=14, cap_mb=300):
+    """이 저장소와 워크트리의 Claude 세션이 실제로 부른 것 → (Counter{항목의 이름꼴: 횟수}, 본 기록 수, 다 봤는가).
+    이름꼴: 'plugin:<이름>' · 'skill:<이름>' · 'mcp:<서버>' · 'connectors'. 기록은 새것부터 cap_mb까지만 읽는다."""
+    from collections import Counter
+    c, files = Counter(), []
+    try:
+        import usage
+        since, seen = time.time() - days * 86400, set()
+        me = usage.slug(Path(root).resolve())
+        pats = [me] + [usage.slug(d) + "-*" for d in marker_dirs(root)[1:]]   # 지운 워크트리의 기록도 본다(부모 폴더 이름으로)
+        for h in homes():
+            for pat in pats:
+                for f in (h / "projects").glob(pat + "/*.jsonl"):
+                    r = os.path.realpath(f)
+                    if r not in seen and f.stat().st_mtime >= since:
+                        seen.add(r)
+                        files.append((f.stat().st_mtime, f.stat().st_size, f))
+    except Exception:  # noqa: BLE001
+        return c, 0, False
+    left, n = cap_mb * 1024 * 1024, 0
+
+    def named(s):
+        if s.startswith("anthropic-skills:"):
+            c["skill:" + s.split(":", 1)[1]] += 1
+        elif ":" in s:
+            c["plugin:" + s.split(":", 1)[0]] += 1
+        else:
+            c["skill:" + s] += 1
+
+    for _, size, f in sorted(files, key=lambda x: -x[0]):
+        if size > left:
+            break
+        left -= size
+        n += 1
+        try:
+            with open(f, "rb") as fh:
+                for ln in fh:
+                    for m in USE_RX.finditer(ln):
+                        t = m.group(1).decode("utf-8", "replace")
+                        if t.startswith("mcp__"):
+                            srv = t[5:].split("__")[0]
+                            if srv.startswith("claude_ai_"):
+                                c[CONNECTORS] += 1
+                            elif srv.startswith("plugin_"):
+                                c["plugin:" + srv[7:].split("_")[0]] += 1
+                            else:
+                                c["mcp:" + srv] += 1
+                        else:
+                            a = ARG_RX.search(m.group(2) or b"")
+                            s = a.group(1).decode("utf-8", "replace") if a else ""
+                            if s and (t == "Skill" or ":" in s):
+                                named(s)
+                    for m in CMD_RX.finditer(ln):
+                        named(m.group(1).decode("utf-8", "replace"))
+        except OSError:
+            continue
+    return c, n, n == len(files)
+
+
+def used(item, c):
+    if item.startswith("plugin:"):
+        return c.get(item.split("@")[0], 0)
+    if item.startswith("mcp:"):          # 도구 이름에서는 글자·숫자·_·- 말고는 _로 바뀐다
+        return c.get("mcp:" + re.sub(r"[^A-Za-z0-9_-]", "_", item[4:]), 0)
+    return c.get(item, 0)
+
+
+def ask_lines(root, cfg, items, first, hs=None):
+    """마스터가 판단할 목록."""
+    c, n, full = recent_use(root)
+    desc = describe(hs)
+    out = [(f"하네스: 결정 전 — 아직 아무것도 끄지 않았다. 끌 후보 {len(items)}개 가운데 남길 것을 마스터가 정한다" if first
+            else f"하네스: 새로 생긴 끌 후보 {len(items)}개 — 정하기 전에는 끄지 않는다. 남길 것을 마스터가 정한다"),
+           f"  쓴 횟수 = 최근 14일 이 저장소의 Claude 세션 기록 {n}개" + ("" if full else "(기록이 커서 새것부터 일부만)") + " · 사용한 적이 없어도 앞으로의 작업에 필요하면 남긴다"]
+    for k in KINDS:
+        xs = [x for x in items if x.split(":")[0] == k]
+        for x in sorted(xs, key=lambda x: (-used(x, c), x)):
+            d = desc.get(x, "")
+            u = used(x, c)
+            out.append(f"  - {x}" + (f" · {u}회" if u else "") + (f" — {d[:90]}{'…' if len(d) > 90 else ''}" if d else ""))
+    out += ["  판단 기준: 이 저장소의 남은 작업(tasks.yaml)과 마스터·매니저·워커·검토, 사용자가 여기서 직접 여는 세션에 필요한가. 설정은 세션을 가리지 못한다",
+            "  → python3 orchestration/tools/harness.py --keep '<남길 것,…>'   (예: --keep 'plugin:a,mcp:b,connectors' · 모두 끄기: --keep none · 줄이지 않기: kit.yaml harness.mode: full)"]
+    return out
+
+
+def decide(root, cfg, spec, hs=None, config=None):
+    """남길 것을 kit.yaml harness.keep에 더하고 지금 후보를 모두 '정함'으로 적는다 → (rc, 줄들, 새 cfg). 모르는 이름이 하나라도 있으면 아무것도 바꾸지 않는다."""
+    rec = record_path(root)
+    if rec is None:
+        return 1, ["git 저장소가 아니다"], cfg
+    names = [x.strip() for x in str(spec).split(",") if x.strip()]
+    if not names:
+        return 2, ["--keep: 남길 것을 적는다(모두 끄려면 --keep none)"], cfg
+    if names == ["none"]:
+        names = []
+    found = scan(hs)
+    have = ([f"plugin:{x}" for x in found["plugins"]] + sorted({f"skill:{x}" for x in found["skills"] + found["synced"]})
+            + [f"mcp:{x}" for x in found["mcp"]] + [f"hook:{x}" for x in hook_providers(hs)] + [CONNECTORS])
+    keep, bad = [], []
+    for s in names:
+        hit = [x for x in have if s in (x, x.split("@")[0]) or (":" not in s and s in (x.split(":", 1)[-1], x.split(":", 1)[-1].split("@")[0]))]
+        if len(hit) == 1:
+            keep.append(hit[0])
+        else:
+            bad.append(f"{s}: " + (f"여럿과 맞는다({', '.join(hit)}) — 종류까지 적는다" if hit else "깔려 있지 않다"))
+    if bad:
+        return 2, ["--keep: 바꾸지 않았다"] + [f"  {b}" for b in bad], cfg
+    cur, ch = keep_of(cfg), []
+    for kind, key in KEEP_KEY.items():
+        add = [x.split(":", 1)[1] for x in keep if x.startswith(kind + ":")]
+        add = [a for a in add if a not in cur[key] and a.split("@")[0] not in (cur[key] if kind == "plugin" else [])]
+        if add:
+            ch.append((["harness", "keep", key], cur[key] + add))
+    if CONNECTORS in keep and not cur["connectors"]:
+        ch.append((["harness", "keep", "connectors"], True))
+    if ch:
+        import setup
+        p = Path(config) if config else Path(root) / kitlib.CONFIG_REL
+        setup.edit_file(p, ch, False)
+        cfg = kitlib.load_config(root, config)
+    state = _json(rec)
+    state["decided"] = sorted(decided_of(state) | set(have))
+    rec.parent.mkdir(parents=True, exist_ok=True)
+    rec.write_text(json.dumps(state, ensure_ascii=False, indent=1), encoding="utf-8")
+    return 0, ["하네스 결정: 남김 " + (", ".join(keep) or "없음(기본으로 남기는 것만)")
+               + (f" → {kitlib.CONFIG_REL} harness.keep에 적었다(커밋은 매니저가 한다)" if ch else "")], cfg
+
+
 def apply_markers(root, cfg, state, lean, hs=None):
     """아는 훅 주인의 끄기 표식을 쓴다/걷는다 → 줄들. 이 도구가 만든 파일만 지운다(있던 파일은 건드리지 않는다)."""
     lines, made = [], dict(state.get("markers") or {})
     keep = set(keep_of(cfg)["hooks"])
-    want = [n for n in (hook_providers(hs) if lean else []) if n not in keep]
+    done = decided_of(state)
+    want = [n for n in (hook_providers(hs) if lean else []) if n not in keep and f"hook:{n}" in done]
     dirs = marker_dirs(root) if (want or made) else []
     for path, name in list(made.items()):          # 걷기: 더는 원하지 않거나 폴더가 대상에서 빠진 것
         f, p = Path(path), PROVIDERS.get(name)
@@ -209,6 +419,12 @@ def _merge_guard(cur, entry):
     else:
         out.pop("hooks", None)
     return out
+
+
+def settled(found, done):
+    """깔린 것 가운데 정한 것만 → scan()과 같은 꼴."""
+    kind = {"plugins": "plugin:", "skills": "skill:", "synced": "skill:", "mcp": "mcp:"}
+    return {k: [x for x in v if kind[k] + x in done] for k, v in found.items()}
 
 
 def plan(cfg, found):
@@ -274,7 +490,9 @@ def _merge(cur, mine, prev):
 
 
 def apply(repo, cfg, off=False, hs=None):
-    """메인 체크아웃의 settings.local.json에 반영 → (rc, 줄들). mode: full이거나 off면 넣은 것만 걷는다."""
+    """메인 체크아웃의 settings.local.json에 반영 → (rc, 줄들). mode: full이거나 off면 넣은 것만 걷는다.
+    lean은 마스터가 남길 것을 정한 뒤에만 켠다: 한 번도 정하지 않았으면 아무것도 바꾸지 않고 후보를 보인다(rc 3).
+    켠 뒤에 새로 생긴 후보는 그대로 두고 알린다."""
     root = kitlib.main_repo_root(repo) or repo
     rec = record_path(root)
     if rec is None:
@@ -292,8 +510,14 @@ def apply(repo, cfg, off=False, hs=None):
     prev = state.get("put") or {}
     mode = str(kitlib.cfg_get(cfg, "harness.mode", "lean") or "lean").lower()
     lean = mode == "lean" and not off
-    found = scan(hs) if lean else {}
-    new, put = _merge(cur, plan(cfg, found) if lean else {}, prev)
+    done = decided_of(state)
+    wait = pending(root, cfg, state, hs) if lean else []
+    if wait and not done:
+        return 3, ask_lines(root, cfg, wait, True, hs)
+    frag = plan(cfg, settled(scan(hs), done)) if lean else {}
+    if CONNECTORS not in done:
+        frag.pop("disableClaudeAiConnectors", None)
+    new, put = _merge(cur, frag, prev)
     gm = guard_mode(cfg) if lean and (Path(root) / GUARD_MARK).is_file() else "off"
     new = _merge_guard(new, _guard_entry(root, gm) if gm != "off" else None)
     if new != cur:
@@ -304,6 +528,8 @@ def apply(repo, cfg, off=False, hs=None):
             f.unlink()
     rec.parent.mkdir(parents=True, exist_ok=True)
     mlines = apply_markers(root, cfg, state, lean, hs)
+    if lean:
+        state["decided"] = sorted(done)
     state.update({"put": put, "mode": "lean" if lean else "full", "ts": int(time.time()), "guard": gm})
     rec.write_text(json.dumps(state, ensure_ascii=False, indent=1), encoding="utf-8")
     _exclude(root)
@@ -313,11 +539,11 @@ def apply(repo, cfg, off=False, hs=None):
     lines = [f"하네스: lean — 플러그인 {n('enabledPlugins')} · 스킬 {n('skillOverrides')} · MCP 서버 {n('deniedMcpServers')}개를 끄고"
              + (" claude.ai 커넥터도 껐다" if put.get("disableClaudeAiConnectors") else "") + f" ({SETTINGS}, 커밋되지 않는다)",
              "  이 저장소와 워크트리에서 이 장비로 여는 모든 Claude 세션에 적용된다(마스터·직접 여는 세션 포함). 새로 뜨는 세션부터다. "
-             "남길 것은 kit.yaml harness.keep, 끄려면 harness.mode: full 뒤 다시 --apply"]
+             "더 남기려면 harness.py --keep '<이름,…>', 전부 되돌리려면 harness.mode: full 뒤 다시 --apply"]
     if gm != "off":
         lines.append(f"  매니저 지킴이: {gm} — 매니저 세션이 소스·시험 로그·보고서 전문을 직접 읽으려 하면 "
                      + ("막는다" if gm == "block" else "대신 쓸 명령을 알린다") + "(다른 세션에는 아무것도 하지 않는다. 끄려면 harness.guard: off)")
-    return 0, lines + mlines
+    return 0, lines + mlines + (ask_lines(root, cfg, wait, False, hs) if wait else [])
 
 
 def ensure_markers(repo, cfg):
@@ -402,7 +628,10 @@ def show(repo, cfg):
     m = state.get("measured") or {}
     if m:
         out.append("- 첫 호출 문맥 실측: " + " → ".join(f"{v.get('mode')} {v.get('tokens', 0) / 1000:.1f}k" for v in m.get("log", [])[-3:]))
-    if state.get("mode") != mode:
+    wait = pending(root, cfg, state)
+    if wait:
+        out += ask_lines(root, cfg, wait, not decided_of(state))
+    elif state.get("mode") != mode:
         out.append("→ python3 orchestration/tools/harness.py --apply")
     return out
 
@@ -410,6 +639,7 @@ def show(repo, cfg):
 def main(argv=None):
     ap = argparse.ArgumentParser(description="에이전트 세션의 깔린 문맥(하네스) 줄이기")
     ap.add_argument("--apply", action="store_true"), ap.add_argument("--off", action="store_true")
+    ap.add_argument("--keep", metavar="이름,…", help="남길 것을 정하고 적용한다(none: 모두 끈다)")
     ap.add_argument("--measure", action="store_true", help="첫 호출 문맥을 잰다(--apply와 같이 주면 적용 전후)")
     ap.add_argument("--json", action="store_true"), ap.add_argument("--repo"), ap.add_argument("--config")
     a = ap.parse_args(argv)
@@ -433,9 +663,17 @@ def main(argv=None):
         return n
 
     if a.json:
-        print(json.dumps({"found": scan(), "plan": plan(cfg, scan()), "state": _json(rec) if rec else {}}, ensure_ascii=False, indent=1))
+        print(json.dumps({"found": scan(), "plan": plan(cfg, scan()), "pending": pending(root, cfg), "state": _json(rec) if rec else {}}, ensure_ascii=False, indent=1))
         return 0
-    if a.apply or a.off:
+    if a.keep is not None:
+        if a.off:
+            ap.error("--keep과 --off는 함께 쓰지 않는다")
+        cfg = kitlib.load_config(root, a.config)   # 워크트리에서 불러도 메인 체크아웃의 kit.yaml을 고친다
+        rc, lines, cfg = decide(root, cfg, a.keep, config=a.config)
+        print("\n".join(lines))
+        if rc:
+            return rc
+    if a.apply or a.off or a.keep is not None:
         before = note_measure("적용 전") if a.measure else None
         rc, lines = apply(repo, cfg, off=a.off)
         print("\n".join(lines))

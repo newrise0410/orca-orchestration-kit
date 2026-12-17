@@ -62,6 +62,8 @@ def conc_value(name, val):
 def _scalar(v):
     if isinstance(v, int) and not isinstance(v, bool):
         return str(v)
+    if isinstance(v, (bool, list)):
+        return _flow(v).split("\n")[0]
     s = "" if v is None else str(v)
     if re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]*", s) and yaml.compose(s).tag == "tag:yaml.org,2002:str":
         return s
@@ -125,7 +127,8 @@ def _edit(text, path, value, delete=False):
         if child.start_mark.index < k.end_mark.index:
             raise SystemExit(f"{'.'.join(path)}: 별칭은 직접 고친다")
         if len(rest) == 1:
-            if not isinstance(child, yaml.ScalarNode) or child.start_mark.line != k.start_mark.line:
+            row = isinstance(value, list) and isinstance(child, yaml.SequenceNode) and child.flow_style   # 한 줄 목록은 통째로 바꾼다
+            if not (isinstance(child, yaml.ScalarNode) or row) or child.start_mark.line != k.start_mark.line:
                 raise SystemExit(f"{'.'.join(path)}: 하위 값이 있는 자리는 직접 고친다")
             if not delete:
                 space = " " if child.start_mark.index == child.end_mark.index else ""

@@ -244,20 +244,23 @@ TICK_PATHS = ("orchestration/tasks.yaml", "orchestration/tasks.archive.yaml", "o
 TICK_SKIP = ("orchestration/state/drive.json", "orchestration/state/drive", "orchestration/state/handoff")
 
 
+GATE_QUEUED = (-1, "")     # pretest_run: 병합 관문이 이미 줄에 있어 사전 시험을 세우지 않았다
+
+
 def tick_launch(repo, cfg, dry):
     """투입 가능한 작업(선행 충족·hold 없음, 게이트·L1 제외)을 상한까지 낸다 → 출력 줄들."""
     cap = kitlib.cfg_get(cfg, "flow.tick.max_running", None)
     cap = int(cap if cap not in (None, "") else (kitlib.cfg_get(cfg, "drive.max_running", 4) or 4))
     _, tasks = kitlib.all_tasks(repo, cfg)
     live = [t for t in tasks.values() if not kitlib.is_gate(t, cfg) and str(t.get("layer")) != "L1"]
-    busy = sum(1 for t in live if str(t.get("status", "")).lower() in ("running", "review") and not t.get("hold"))
+    busy, parked = kitlib.seats_used(repo, live)
     # 모듈 통합(L1)은 gate 방식(기본)일 때만 스스로 낸다: 모듈의 req가 모두 merged가 된 뒤의 모듈 게이트다
     cands = live + ([] if kitlib.l1_standing(cfg) else [t for t in tasks.values() if str(t.get("layer")) == "L1" and not kitlib.is_gate(t, cfg)])
     ready = [str(t["id"]) for t in cands if kitlib.is_ready(t, tasks, cfg)]
     batch = ready[:max(0, cap - busy)]
     out = []
     if ready and not batch:
-        out.append(f"[참고] 투입 가능 {len(ready)}건({', '.join(ready[:6])}{' …' if len(ready) > 6 else ''})은 동시 상한 {cap}(진행 {busy})에 걸려 기다린다 — flow.tick.max_running")
+        out.append(f"[참고] 투입 가능 {len(ready)}건({', '.join(ready[:6])}{' …' if len(ready) > 6 else ''})은 동시 상한 {cap}(일하는 작업 {busy}{f' · 관문·사전 시험만 기다리는 {parked}건은 세지 않음' if parked else ''})에 걸려 기다린다 — flow.tick.max_running")
     if not batch:
         return out
     if dry:
@@ -966,6 +969,9 @@ def _run_advance(repo, cfg, wr, flow, max_age, lim, a, heads=None):
             finally:
                 kitlib.run_phase(repo, "")
         key = jobs_mod.key_of("check", tid, did)
+        if jobs_mod.pending(repo, "gate", tid):      # 병합 관문이 이미 줄에 있다(--accept 등): 전체 시험은 그 관문이 돌린다 → 사전 시험을 또 세우지 않는다
+            note("참고", tid, "병합 관문이 이미 배경 줄에 있다 → 사전 시험·검토를 내지 않는다(관문 결과가 잇는다)", message=mid, did=did)
+            return GATE_QUEUED
         job_keys.add(key)
         j = jobs_mod.take(repo, key)
         if j:
@@ -1074,6 +1080,8 @@ def _run_advance(repo, cfg, wr, flow, max_age, lim, a, heads=None):
             deferred.add(mid)
             return True
         rc, o = got
+        if rc == GATE_QUEUED[0]:
+            return True
         if rc == 0:
             return False
         first = next((ln for ln in o.splitlines() if ln.startswith("사전 시험 ")), o.splitlines()[-1] if o else "?")
@@ -1091,7 +1099,7 @@ def _run_advance(repo, cfg, wr, flow, max_age, lim, a, heads=None):
             note("참고", tid, f"사전 시험을 돌리지 못해 건너뛴다(rc {rc}): {first}")
             return False
         kind = "통합 브랜치와 충돌" if rc == 3 else "사전 시험 실패"
-        crc = re.search(r"실패\(rc (\d+)", first)
+        crc = re.search(r"실패\(rc (-?\d+)", first)
         if rc == 1 and crc and crc.group(1) in ("126", "127"):
             # 시험 명령 자체를 실행하지 못했다(명령 없음·실행 권한): 구현 탓이 아니라 환경 문제 → 실적에 실패로 적지 않고 보완도 내지 않는다.
             # 검토는 막지 않는다: 빌드 스크립트가 아직 없는 초기 단계(문서·기반 작업)에서 여기에 걸려 검토가 멈춘 일이 있었다.
@@ -1101,6 +1109,11 @@ def _run_advance(repo, cfg, wr, flow, max_age, lim, a, heads=None):
         if rc == 1 and crc and crc.group(1) == "124":
             # 시간 제한: 구현이 멈춘 것인지(무한 대기) 기계가 느린 것인지 여기서는 모른다 → 실적에 적지 않고 보완도 내지 않고 판단으로 올린다
             note("판단", tid, f"사전 시험이 시간 제한에 걸렸다(구현 실패로 적지 않음) → 로그를 보고 구현이 멈춘 것이면 보완, 느린 것이면 시간 제한을 늘린다. "
+                 f"그동안 검토는 내지 않는다: {first}", message=mid, did=did)
+            return True
+        if rc == 1 and crc and not 0 <= int(crc.group(1)) <= 128:
+            # 신호로 끝났다(손으로 멈춤·메모리 부족): 시험 결과가 아니다 → 실적에 적지 않고 보완도 내지 않는다
+            note("판단", tid, f"사전 시험이 도중에 멈췄다(구현 실패로 적지 않음) → python3 orchestration/tools/jobs.py --requeue {tid} check 로 다시 세운다. "
                  f"그동안 검토는 내지 않는다: {first}", message=mid, did=did)
             return True
         if rc == 1:   # 충돌(rc 3)은 다른 작업이 먼저 합쳐져 생긴 것이라 모델 실적에 실패로 적지 않는다
@@ -1292,7 +1305,8 @@ def _run_advance(repo, cfg, wr, flow, max_age, lim, a, heads=None):
             note("판단", tid, f"L1·게이트 보고(결과 {p['result'] or '?'}) → 직접 처리", message=mid, did=did)
         elif stat != "running" and not (mode in ("retry", "handoff") and stat == "review"):
             note("건너뜀", tid, f"구현 보고인데 작업 status가 {stat or '?'}(running 아님)")
-        elif p["result"] == "통과" and str(p["outcome"] or "succeeded") != "failed":
+        elif (p["result"] == "통과" and str(p["outcome"] or "succeeded") != "failed") or (jobs_mod is not None and bg and jobs_mod.by_hand(repo, tid, did)):
+            # 뒤쪽: '부분' 보고인데 매니저가 jobs.py --requeue <ID> check로 전체 시험을 맡겼다 → 그 결과로 잇는다(같은 [판단]을 되풀이하지 않는다)
             if t.get("review") is False or not flow("auto_review", True):
                 if not gate(tid, "구현 통과(검토 없는 작업)", message=mid, did=did):
                     note("판단", tid, f"구현 통과 → 검토 없이 가는 작업(review: false 또는 flow.auto_review 꺼짐): 병합 관문(tools/gate.py {tid})", message=mid, did=did)
@@ -1315,7 +1329,7 @@ def _run_advance(repo, cfg, wr, flow, max_age, lim, a, heads=None):
                         store.set_status(repo, cfg, tid, "review")
                 why = (o.splitlines()[-1] if o else "?") if rc == 0 else launch_why(repo, tid, o)
                 if rc == 0:
-                    note("자동", tid, f"구현 통과 → status review · 검토 투입" + (f" {prior + 1}회차" if prior else ""), message=mid, did=did)
+                    note("자동", tid, ("구현 통과" if p["result"] == "통과" else "부분 보고 · 손으로 세운 사전 시험 통과") + " → status review · 검토 투입" + (f" {prior + 1}회차" if prior else ""), message=mid, did=did)
                 elif fresh:
                     note("판단", tid, f"구현 통과 → 검토 워커({fresh[-1]['did']})는 떴지만 launch가 실패로 끝났다(status review) → 워커 상태 확인: {why}",
                          message=mid, did=did)

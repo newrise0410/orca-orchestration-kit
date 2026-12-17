@@ -760,7 +760,7 @@ def tick(repo, cfg, dry=False, log=print, replay=False):
                         new_items.append(f"통합 작업 {tid}({t.get('title', '')}) 하위 L2 전부 merged → 모듈 통합 확인·머지")
     if dc("auto_launch", True) and wr and not st["active"]:
         cap = int(dc("max_running", 4) or 4)
-        busy = sum(1 for t in live if str(t.get("status", "")).lower() in ("running", "review") and not t.get("hold"))
+        busy, _parked = kitlib.seats_used(repo, live)
         cands = live + ([] if kitlib.l1_standing(cfg) else [t for t in tasks.values() if str(t.get("layer")) == "L1" and not kitlib.is_gate(t, cfg)])
         ready_batch = [str(t["id"]) for t in cands if kitlib.is_ready(t, tasks, cfg)][:max(0, cap - busy)]
         if dry:

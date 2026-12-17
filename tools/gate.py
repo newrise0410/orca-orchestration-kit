@@ -542,18 +542,104 @@ def flaky_text(rows, n=3):
 NO_RUNNER = "실행기를 띄우지 못했다"
 
 
+SLOT = {"cls": "gate", "tag": "-"}      # 지금 도는 것이 관문인지 사전 시험인지(run_one이 정한다)
+
+
+def killed(rc):
+    """신호로 끝났는가(사람이 멈췄다 143 · OOM 137 …) — 시험 결과가 아니다."""
+    return rc < 0 or rc > 128
+
+
 def stage(repo, wt, name, cmd, limit, logdir, slot):
     """명령 하나를 run_logged로. (rc, 초, 로그 경로, 출력 끝)"""
     log = logdir / f"{name}.log"
+    env = None
     args = [str(T / "run_logged.sh"), str(limit), str(log), "--", "bash", "-c", cmd]
     if slot:
         args = [str(T / "slot.sh"), "test", "--"] + args
+        env = dict(os.environ, KIT_SLOT_CLASS=SLOT["cls"], KIT_SLOT_TAG=SLOT["tag"])     # 시험 자리는 관문 → 사전 시험 → 워커 순으로 받는다
     t0 = time.time()
     try:
-        p = subprocess.run(args, cwd=str(wt), capture_output=True, text=True)
+        p = subprocess.run(args, cwd=str(wt), env=env, capture_output=True, text=True)
     except OSError as e:   # 실행기를 띄우지 못했다(Windows에서 bash를 못 찾음 등): 시험 실패(rc 1)가 아니라 중단(rc 2)으로 올린다
         return 127, time.time() - t0, log, f"{NO_RUNNER}({Path(str(args[0])).name}): {e}"
     return p.returncode, time.time() - t0, log, (p.stdout + p.stderr).strip()
+
+
+def base_worktree(repo, wt, slug, d, common):
+    """기준 확인용 워크트리(<브랜치>.base)를 통합 브랜치 끝(d)으로 맞춘다. 부르는 쪽이 wt-<브랜치>.base.lock을 쥔다."""
+    bwt = wt.with_name(slug + ".base")
+    if not (bwt / ".git").exists():
+        with kitlib.locked(repo, "gatewt", path=common / "gate" / ".wt.lock"):
+            git(repo, "worktree", "prune")
+            git(repo, "worktree", "add", "-q", "--detach", str(bwt), d)
+    else:
+        git(bwt, "checkout", "-q", "-f", "--detach", d)
+        git(bwt, "clean", "-fdq")
+    return bwt
+
+
+def baseline_tests(repo, wt, d, head, build, tmpl, ft, limit, logdir, common, light):
+    """떨어진 시험(ft)만 통합 브랜치(d) 단독으로 돌려 가른다 → {시험: 'fail' | 'pass' | 'absent'(기준에 없는 시험)} | None(이 길로는 모른다 → 전체로 잰다).
+    전체를 기준에서 다시 돌리면 시험 자리 하나를 한 시간 넘게 쥔다(현장: 실패 1건을 가르려고 25 ~ 80분). 결과는 기준 커밋별로 남겨 다음 작업이 바로 쓴다.
+    light: 몇 개뿐이면 시험 자리를 기다리지 않고 돈다(병렬 1)."""
+    if not ft or len(ft) > 200 or "{tests}" not in tmpl:
+        return None
+    out = {}
+    for x in ft:
+        f = x.split("::")[0]
+        if git(repo, "cat-file", "-e", f"{d}:{f}", check=False).returncode != 0:
+            if git(repo, "cat-file", "-e", f"{head}:{f}", check=False).returncode != 0:
+                return None          # 저장소 기준 경로가 아니다(시험 명령이 다른 폴더에서 돈다): 있는지 가릴 수 없다
+            out[x] = "absent"
+    cache = common / "gate" / "baseline-tests.json"
+    key = d + ":" + hashlib.sha256(json.dumps([build, tmpl, str(wt.parent)]).encode()).hexdigest()[:16]
+
+    def load():
+        try:
+            v = json.loads(cache.read_text(encoding="utf-8"))
+            return v if isinstance(v, dict) else {}
+        except (OSError, ValueError):
+            return {}
+
+    git(wt, "checkout", "-q", "-f", "--detach", d)   # 시험용 병합은 버린다
+    slug = re.sub(r"\.c\d+$", "", wt.name)
+    lk = _flock(common / "gate" / f"wt-{slug}.base.lock")
+    try:
+        seen = load().get(key) or {}
+        out.update({x: seen[x] for x in ft if x in seen and x not in out})
+        todo = [x for x in ft if x not in out]
+        if todo:
+            bwt = base_worktree(repo, wt, slug, d, common)
+            if build and stage(repo, bwt, "base-build", build, limit, logdir, False)[0] != 0:
+                return None
+            cmd = "export PYTEST_XDIST_AUTO_NUM_WORKERS=1; " + tmpl.replace("{tests}", " ".join(shlex.quote(x) for x in todo))
+            rc, _sec, log, _o = stage(repo, bwt, "base-test", cmd, limit, logdir, not light)
+            if rc in (124, 126, 127) or killed(rc):
+                return None
+            bad = set(failed_tests(log)) if rc else set()
+            if rc and not bad & set(todo):
+                try:
+                    miss = set(re.findall(r"not found: (?:\S*?/)?(\S+::\S+)", log.read_text(encoding="utf-8", errors="replace")))
+                except OSError:
+                    miss = set()
+                gone = [x for x in todo if any(x.endswith(m) or m.endswith(x) for m in miss)]
+                if not gone:
+                    return None
+                out.update({x: "absent" for x in gone})      # 기준에 없는 시험이 섞이면 pytest는 하나도 돌리지 않는다: 나머지는 모른다
+                return out
+            got = {x: "fail" if x in bad else "pass" for x in todo}
+            out.update(got)
+            with kitlib.locked(repo, "gatebase", path=common / "gate" / ".baseline.lock"):
+                allv = load()
+                allv[key] = dict(allv.pop(key, {}), **got)
+                tmp = cache.with_suffix(".tmp")
+                tmp.write_text(json.dumps(dict(list(allv.items())[-30:]), ensure_ascii=False), encoding="utf-8")
+                os.replace(tmp, cache)
+        return out
+    finally:
+        if lk is not None:
+            lk.close()
 
 
 def baseline_fails(repo, wt, d, stages, limit, logdir, common):
@@ -562,7 +648,7 @@ def baseline_fails(repo, wt, d, stages, limit, logdir, common):
     그리고 관문 워크트리의 증분 빌드 산출물을 지우지 않게.
     결과는 (커밋, 단계 이름·명령, 시간 제한)별로 <공용 git>/orca-kit/gate/baseline.json에 남겨, 깨진 통합 브랜치 위의 워커마다 전체 시험을
     다시 돌리지 않는다. 실패 로그는 그 결과와 함께 baseline-<키>.log로 남긴다(작업별 로그는 다음 실행이 덮어쓴다).
-    시간 제한(124)·명령 실행 불가(126·127)는 '원래 깨져 있다'의 근거로 쓰지 않는다(모름 → None, 저장하지 않음)."""
+    시간 제한(124)·명령 실행 불가(126·127)·신호로 끝난 것(128 초과: 손으로 멈춤·메모리 부족)·로그 없음은 '원래 깨져 있다'의 근거로 쓰지 않는다(모름 → None, 저장하지 않음)."""
     # 키에 돌린 자리도 넣는다: 워크트리 자리가 결과를 바꾼 일이 있다(.git 아래에서는 web 시험이 항상 떨어졌다) — 자리가 바뀌면 다시 잰다
     # 사전 시험 워크트리가 여럿이어도(<브랜치>.c1 …) 기준 워크트리는 통합 브랜치마다 하나다(<브랜치>.base). 자리는 모두 같은 폴더 아래라 폴더로 가른다
     slug = re.sub(r"\.c\d+$", "", wt.name)
@@ -588,22 +674,18 @@ def baseline_fails(repo, wt, d, stages, limit, logdir, common):
         seen = load()
         if key in seen:
             return hit(seen)
-        bwt = wt.with_name(slug + ".base")
-        if not (bwt / ".git").exists():
-            with kitlib.locked(repo, "gatewt", path=common / "gate" / ".wt.lock"):
-                git(repo, "worktree", "prune")
-                git(repo, "worktree", "add", "-q", "--detach", str(bwt), d)
-        else:
-            git(bwt, "checkout", "-q", "-f", "--detach", d)
-            git(bwt, "clean", "-fdq")
+        bwt = base_worktree(repo, wt, slug, d, common)
         found = None
         for name, cmd, slot in stages:
             rc, _sec, log, _out = stage(repo, bwt, f"base-{name}", cmd, limit, logdir, slot)
-            if rc in (124, 126, 127):
+            if rc in (124, 126, 127) or killed(rc):
                 return None
             if rc != 0:
                 evidence = cache.with_name(f"baseline-{key}.log")
-                os.replace(log, evidence)
+                try:
+                    os.replace(log, evidence)
+                except OSError:      # 로그가 없다: 돌지 못했다(자리를 기다리다 멈춤 등)
+                    return None
                 found = {"stage": name, "rc": rc, "log": str(evidence)}
                 break
         with kitlib.locked(repo, "gatebase", path=common / "gate" / ".baseline.lock"):   # 다른 통합 브랜치의 결과와 섞어 쓴다
@@ -652,6 +734,7 @@ def run_one(repo, cfg, tasks, tid, a):
 
     check = bool(getattr(a, "check", False))   # 사전 시험: 합쳐서 build·test만 돌려 보고 아무것도 반영하지 않는다(검토 전에 쓴다)
     what = "사전 시험" if check else "관문"
+    SLOT.update(cls="check" if check else "gate", tag=f"{'check' if check else 'gate'}:{tid}")
 
     def stop(code, msg):
         print(f"{what} {'실패' if code == 1 else '중단'}({tid}): {msg}", file=sys.stderr if code else sys.stdout)
@@ -811,6 +894,8 @@ def run_one(repo, cfg, tasks, tid, a):
                 print(f"[참고] {tid}: 고른 경로에 시험이 없다(모은 시험 0건) → 전체 시험으로 다시 돌린다 · 앞 로그 {log}")
                 sc = dict(sc, full=True, cmd=test, tests=[], why="고른 경로에 시험이 없다")
                 rc, sec, log, out = stage(repo, wt, name, test, limit, logdir, slot)
+            if killed(rc):   # 사람이 멈췄거나 메모리가 모자라 죽었다: 시험 결과가 아니다 → 다시 돌리거나 기준과 견주지 않고 알린다
+                return stop(1, f"{name} 실패(rc {rc}, 신호로 끝남, {sec:.0f}초) · HEAD {head[:9]} · 로그 {log} — 시험 결과가 아니다(손으로 멈춤·메모리 부족)")
             if rc not in (0, 124, 126, 127) and name == "test" and tmp_vanished(log):
                 # 실패는 없고 오류뿐인데 사유가 '시험 임시 폴더가 사라짐'이다: 다른 세션이 공용 임시 폴더를 지운 것이지 구현 탓이 아니다 → 한 번 다시 돌린다
                 print(f"[참고] {tid}: 시험 임시 폴더가 도중에 사라졌다(실패 0·오류만, FileNotFoundError) → 한 번 다시 돌린다 · 앞 로그 {log}")
@@ -823,17 +908,18 @@ def run_one(repo, cfg, tasks, tid, a):
                 if rc not in (0, 124, 126, 127) and clean_tail(log):
                     return stop(6, f"시험 요약은 실패 0인데 종료 코드 {rc}(두 번 돌려 같다, {sec:.0f}초) — 구현 탓으로 보지 않는다 · HEAD {head[:9]} · 로그 {log}\n"
                                    + "\n".join(out.splitlines()[-4:]))
-            again = ""
+            again, ft, tmpl = "", [], ""
             if rc == 127 and out.startswith(NO_RUNNER):   # 구현 탓이 아니다: 보완을 내지 않게 실패(1)가 아니라 중단(2)으로
                 return stop(2, f"{name}: {out}" + (" — Git Bash가 필요하다(경로를 KIT_BASH에 적을 수 있다)" if os.name == "nt" else ""))
             if rc not in (0, 124, 126, 127) and name == "test" and flaky_n:
                 # 실패한 시험만 한 번 따로 다시 돌린다: 관문 여럿이 함께 도는 부하에서만 떨어지는 시험(시간 단정 등)이 있다(현장: 부하 27.6에서 1건 실패, 혼자서는 3/3 통과)
+                # 몇 개뿐이라 시험 자리를 기다리지 않는다(자리 줄이 길 때 1초짜리 확인에 한 시간을 기다렸다)
                 ft = failed_tests(log)
                 tmpl = str(kitlib.cfg_get(cfg, "flow.gate.flaky_cmd", "") or "").strip() or str(kitlib.cfg_get(cfg, "flow.pretest.cmd", "") or "").strip() \
                     or auto_pretest_cmd(test, FsTree(wt))
                 if ft and len(ft) <= flaky_max and "{tests}" in tmpl:
                     rcmd = "export PYTEST_XDIST_AUTO_NUM_WORKERS=1; " + tmpl.replace("{tests}", " ".join(shlex.quote(x) for x in ft))
-                    rc2, sec2, log2, _o2 = stage(repo, wt, "test-rerun", rcmd, limit, logdir, slot)
+                    rc2, sec2, log2, _o2 = stage(repo, wt, "test-rerun", rcmd, limit, logdir, False)
                     if rc2 == 0 and not no_tests_ran(log2):
                         flaky += ft
                         flaky_add(common, tid, "check" if check else "gate", ft)
@@ -845,7 +931,20 @@ def run_one(repo, cfg, tasks, tid, a):
             res.append((name, rc, sec))
             if rc != 0:
                 tail = "\n".join(out.splitlines()[-12:])
-                if baseline_check and rc not in (124, 126, 127):
+                bt = None
+                if baseline_check and name == "test" and rc not in (124, 126, 127):
+                    ft = ft or failed_tests(log)
+                    tmpl = tmpl or str(kitlib.cfg_get(cfg, "flow.pretest.cmd", "") or "").strip() or auto_pretest_cmd(test, FsTree(wt))
+                    bt = baseline_tests(repo, wt, d, head, build, tmpl, ft, limit, logdir, common, len(ft) <= flaky_max)
+                    if bt is not None:
+                        old = [x for x in ft if bt.get(x) == "fail"]
+                        if len(old) == len(ft):
+                            return stop(5, f"통합 브랜치 {dst}({d[:9]}) 단독으로도 test 실패 — 떨어진 시험 {len(ft)}개가 기준에서도 모두 떨어진다"
+                                           f"({', '.join(x[-60:] for x in ft[:3])}{' …' if len(ft) > 3 else ''}), 구현 탓이 아니다\n"
+                                           f"(합친 상태: test 실패(rc {rc}, {sec:.0f}초) · 로그 {log})\n{tail}")
+                        if old:
+                            again += f" · 그 가운데 {len(old)}개는 통합 브랜치 단독으로도 실패(구현 탓 아님): {', '.join(x[-60:] for x in old[:3])}{' …' if len(old) > 3 else ''}"
+                if baseline_check and bt is None and rc not in (124, 126, 127):
                     tbase = test
                     if sc and not sc["full"]:
                         # 통합 브랜치 단독에는 없는 시험 경로(이 작업이 새로 만든 것)는 뺀다: 없는 경로로 돌리면 '기준도 깨졌다'로 잘못 읽힌다

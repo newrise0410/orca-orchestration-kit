@@ -273,15 +273,27 @@ def stats_text(st):
                       + bad(g) + ")" for k, g in sorted(st.items(), key=lambda kv: kv[0] != "check"))
 
 
+def pending(repo, kind, tid):
+    """그 작업의 그 일이 줄에 있는가(대기·도는 중)."""
+    d = jobs_dir(repo)
+    return d is not None and any(j["kind"] == kind and j["tid"] == str(tid) and j.get("state") in ("queued", "running") for j in _load(d))
+
+
+def by_hand(repo, tid, did):
+    """그 보고의 사전 시험을 사람이 세웠는가(--requeue <ID> check. 대기·도는 중·받지 않은 결과)."""
+    d, key = jobs_dir(repo), key_of("check", tid, did)
+    return d is not None and any(j["key"] == key and (j.get("meta") or {}).get("hand") for j in _load(d))
+
+
 def prune(repo, keep=()):
-    """이번 실행이 찾지 않은 사전 시험을 뺀다: 대기 중이면 돌릴 까닭이 없어졌고(그 보고가 다른 길로 처리됐다), 끝난 지 10분 넘은 결과는 받을 곳이 없다.
+    """이번 실행이 찾지 않은 사전 시험을 뺀다(손으로 세운 것은 두고, 끝난 뒤 10분이 지나야 뺀다): 대기 중이면 돌릴 까닭이 없어졌고(그 보고가 다른 길로 처리됐다), 끝난 지 10분 넘은 결과는 받을 곳이 없다.
     메일함 전체를 끝까지 본 실행만 부른다."""
     with _open(repo) as o:
         if o.d is None:
             return 0
         now = time.time()
         drop = [j for j in o.q if j["kind"] == "check" and j["key"] not in keep
-                and (j.get("state") == "queued" or (j.get("state") == "done" and now - float(j.get("ended") or 0) > 600))]
+                and ((j.get("state") == "queued" and not (j.get("meta") or {}).get("hand")) or (j.get("state") == "done" and now - float(j.get("ended") or 0) > 600))]
         if drop:
             o.q[:] = [j for j in o.q if j not in drop]
             o.dirty = True
@@ -324,7 +336,7 @@ def brief(snap, now=None):
     if done:
         parts.append(f"받지 않은 결과 {len(done)}(" + ", ".join(name(j) for j in done[:4]) + (" …" if len(done) > 4 else "") + ")")
     if parts and snap.get("cap") and int(snap["cap"]) > 1 and (wait or snap.get("why")):
-        parts.append(f"동시 실행 {snap.get('eff') or snap['cap']}/{snap['cap']}" + (f"({snap['why']})" if snap.get("why") else ""))
+        parts.append(f"동시 실행 상한 {snap.get('eff') or snap['cap']}/{snap['cap']}" + (f"({snap['why']})" if snap.get("why") else ""))
     return " · ".join(parts)
 
 
@@ -346,7 +358,7 @@ def stall_lines(snap, cfg, now=None):
     slow = [j for j in wait if ww and snap.get("runner") and now - float(j.get("queued") or now) > ww]
     if slow:
         out.append("배경 작업 대기 " + ", ".join(f"{KIND.get(j['kind'], j['kind'])} {j['tid']}({int((now - float(j['queued'])) // 60)}분)" for j in slow[:5])
-                   + (f": 동시 실행 {snap.get('eff') or snap.get('cap') or 1}/{snap.get('cap') or 1}" + (f"({snap['why']})" if snap.get("why") else ""))
+                   + (f": 동시 실행 상한 {snap.get('eff') or snap.get('cap') or 1}/{snap.get('cap') or 1}" + (f"({snap['why']})" if snap.get("why") else ""))
                    + " → 줄이 줄지 않으면 kit.yaml slots.test(시험 자리)·flow.gate.parallel을 본다. 손으로 돌리지 않는다")
     old = [j for j in it if j.get("state") == "done" and now - float(j.get("ended") or now) > late]
     if old:
@@ -396,8 +408,26 @@ def _history_add(d, j, base):
         pass
 
 
-def run(repo, cfg):
+def slot_waiting(repo):
+    """시험 자리(slots.test)를 기다리는 배경 일의 키 {'check:<ID>', 'gate:<ID>'} — 떠 있지만 아직 시험을 돌리지 않는다."""
+    try:
+        return {e["tag"] for e in kitlib.slot_entries(repo) if e["slot"] is None and e["tag"]}
+    except Exception:  # noqa: BLE001
+        return set()
+
+
+def _cfg_sig(repo, path=None):
+    try:
+        st = (Path(path) if path else Path(repo) / kitlib.CONFIG_REL).stat()
+        return st.st_mtime_ns, st.st_size
+    except OSError:
+        return None
+
+
+def run(repo, cfg, path=None):
     """실행기: 줄이 빌 때까지 돌린다. 다른 실행기가 돌고 있으면 바로 끝난다.
+    kit.yaml이 바뀌면 다시 읽는다(현장: 아홉 시간 떠 있던 실행기가 밤새 올린 시험 자리를 모르고 옛 수로 돌렸다).
+    사전 시험이 자리를 모두 쥔 채 시험 자리만 기다리고 있으면 병합 관문은 그것을 세지 않고 더 띄운다(모두 합쳐 상한의 두 배까지).
     한 번에 kitlib.gate_cap(cfg)개까지: 병합 관문은 통합 브랜치마다 하나, 같은 작업의 일은 하나, 관문이 사전 시험보다 먼저."""
     d = jobs_dir(repo)
     if d is None:
@@ -417,11 +447,20 @@ def run(repo, cfg):
         except OSError:
             fh.close()
             return 0
+        sig = _cfg_sig(repo, path)
         procs, lanes, lanes_at, info_last = {}, {}, 0.0, None    # procs: {key: {"p", "lf", "log", "job", "base"}}
         pend, last_mail = [], 0.0                                    # 아직 알리지 않은 끝난 일(메일이 쏟아지지 않게 2분에 한 통으로 묶는다)
         try:
             while True:
                 now = time.time()
+                s2 = _cfg_sig(repo, path)
+                if s2 != sig:
+                    try:
+                        new = kitlib.load_config(repo, path)
+                        if isinstance(new, dict) and new:
+                            cfg, sig = new, s2
+                    except Exception:  # noqa: BLE001 — 고치는 중인 파일이면 앞의 설정으로 두고 다음에 다시 읽는다
+                        pass
                 cap, why = kitlib.gate_cap(cfg)
                 full = kitlib.gate_parallel(cfg)
                 info = {"pid": os.getpid(), "cap": full, "eff": cap, "why": why}
@@ -441,7 +480,11 @@ def run(repo, cfg):
                             j.update(state="done", rc=LOST_RC, ended=now, lost=True) if j["tries"] >= 2 else j.update(state="queued", started=None)
                             o.dirty = True
                     waiting = [j for j in o.q if j.get("state") == "queued"]
-                    if waiting and len(procs) < cap:
+                    idle = 0
+                    if full > 1 and cap <= len(procs) < 2 * full and any(j["kind"] == "gate" for j in waiting):
+                        sw = slot_waiting(repo)
+                        idle = sum(1 for x in procs.values() if x["job"]["kind"] == "check" and f"check:{x['job']['tid']}" in sw)
+                    if waiting and len(procs) - idle < cap:
                         if now - lanes_at > 30 or any(j["tid"] not in lanes for j in waiting):
                             try:
                                 lanes = {str(i): str((t or {}).get("base") or "") for i, t in kitlib.all_tasks(repo, cfg)[1].items()}
@@ -452,7 +495,7 @@ def run(repo, cfg):
                         bases = {x["base"] for x in procs.values() if x["job"]["kind"] == "gate"}
                         for kind in ("gate", "check"):
                             for j in waiting:
-                                if len(procs) + len(started) >= cap:
+                                if len(procs) + len(started) - (idle if kind == "gate" else 0) >= cap or len(procs) + len(started) >= 2 * full:
                                     break
                                 if j["kind"] != kind or j["tid"] in tids or float(j.get("not_before") or 0) > now:
                                     continue
@@ -578,7 +621,7 @@ def requeue(repo, cfg, tid, kind="gate"):
                 return 0, f"{name} {tid}: 이미 줄에 있다({'도는 중' if cur['state'] == 'running' else '대기'}) — 끝나면 메일이 오고 --tick이 결과를 받는다"
             if cur:      # 받지 않은 옛 결과: 다시 돌리기로 했으니 버린다
                 o.q.remove(cur)
-            o.q.append({"key": key, "kind": kind, "tid": str(tid), "did": did, "meta": {"lead": "다시 돌림(--requeue)", "ev": {}} if kind == "gate" else {"mid": mid},
+            o.q.append({"key": key, "kind": kind, "tid": str(tid), "did": did, "meta": {"lead": "다시 돌림(--requeue)", "ev": {}} if kind == "gate" else {"mid": mid, "hand": True},
                         "state": "queued", "queued": time.time(), "tries": 0})
             o.dirty = True
         if kind == "check":      # 그 보고를 다시 처리하게 한다(다음 --tick이 사전 시험 결과를 받아 잇는다)
@@ -601,7 +644,7 @@ def main(argv=None):
     repo = kitlib.repo_root(a.repo)
     cfg = kitlib.load_config(repo, a.config)
     if a.run:
-        return run(repo, cfg)
+        return run(repo, cfg, a.config)
     d = jobs_dir(repo)
     if a.requeue:
         kind = a.requeue[1] if len(a.requeue) > 1 else "gate"

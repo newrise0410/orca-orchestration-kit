@@ -218,6 +218,20 @@ def gate_parallel(cfg):
         return 1
 
 
+def seats_used(repo, tasks):
+    """동시 투입 상한(max_running)에 셀 작업 → (일하는 작업 수, 배경 줄만 기다리는 작업 수). running·review이고 보류가 아닌 작업 가운데,
+    배경 줄(jobs.py)에 관문·사전 시험이 서 있거나 그 결과가 아직 안 받아진 작업은 워커가 없다 → 자리를 쓰지 않는다(그 수는 시험 자리 slots.test가 묶는다).
+    현장: 상한 14에 15로 세었는데 일하는 워커는 9였고, 낼 수 있는 작업 셋이 22분을 기다렸다."""
+    ids = [str(t.get("id")) for t in tasks if str(t.get("status", "")).lower() in ("running", "review") and not t.get("hold")]
+    try:
+        import jobs
+        wait = {str(j.get("tid")) for j in jobs.snapshot(repo)["items"]}
+    except Exception:  # noqa: BLE001 — 줄을 못 읽으면 예전처럼 모두 센다
+        wait = set()
+    parked = sum(1 for i in ids if i in wait)
+    return len(ids) - parked, parked
+
+
 def load_now():
     """장비의 1분 load average | None(모름). 시험: KIT_LOADAVG_FILE(slot.sh와 같은 변수)."""
     f = os.environ.get("KIT_LOADAVG_FILE", "").strip()
@@ -617,6 +631,55 @@ def slots_dir(repo):
         return None
     gd = Path(out.stdout.strip())
     return (gd if gd.is_absolute() else Path(repo) / gd).resolve() / "orca-kit" / "slots"
+
+
+def pid_start(pid):
+    """프로세스 시작 표식(slot.sh pstart와 같은 값: Linux는 부팅 뒤 틱, 그 밖은 ps의 시작 시각). 모르면 '-'."""
+    st = Path(f"/proc/{int(pid)}/stat")
+    try:
+        return st.read_text(encoding="utf-8", errors="replace").rsplit(") ", 1)[1].split()[19]
+    except (OSError, IndexError, ValueError):
+        if Path("/proc/self/stat").exists():
+            return "-"
+    try:
+        out = subprocess.run(["ps", "-o", "lstart=", "-p", str(int(pid))], capture_output=True, text=True, timeout=5).stdout
+        return re.sub(r"[ \n]+", "_", out) or "-"
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return "-"
+
+
+def slot_entries(repo):
+    """slot.sh의 표시 → [{name, slot(잡은 번호 | None = 대기), since, pid, worktree, cmd, cls, tag}]. 죽은 것은 뺀다:
+    둘째 줄의 시작 표식이 지금 그 pid의 것과 다르면 pid가 다른 프로세스에 다시 쓰인 것이다(현장: 46시간 된 대기로 보였다).
+    둘째 줄이 없는 옛 판의 표시는 그 pid의 명령이 slot.sh일 때만 산 것으로 본다."""
+    d = slots_dir(repo)
+    out = []
+    for f in sorted(d.iterdir()) if d and d.is_dir() else []:
+        m = re.match(r"(.+)\.(?:(\d+)\.holder|wait\.(\d+))$", f.name)
+        if not m:
+            continue
+        try:
+            text, _, meta = f.read_text(encoding="utf-8", errors="replace").rstrip("\n").partition("\n#\t")
+            ts, pid, wt, cmd = (text.split("\t", 3) + ["", "", "", ""])[:4]
+            cls, _beat, start, tag = (meta.split("\t") + ["", "", "", ""])[:4]
+            e = {"name": m.group(1), "slot": int(m.group(2)) if m.group(2) else None, "since": float(ts), "pid": int(pid), "worktree": wt, "cmd": cmd,
+                 "cls": cls or "worker", "tag": "" if tag in ("", "-") else tag}
+        except (OSError, ValueError):
+            continue
+        if not _alive(e["pid"]):
+            continue
+        if meta:
+            if start not in ("", "-") and pid_start(e["pid"]) not in (start, "-"):
+                continue
+        else:
+            try:
+                args = subprocess.run(["ps", "-o", "args=", "-p", pid], capture_output=True, text=True, timeout=5).stdout
+            except (OSError, subprocess.TimeoutExpired):
+                args = "slot.sh"
+            if "slot.sh" not in args:
+                continue
+        out.append(e)
+    return out
 
 
 def gate_root(repo, cfg=None):
