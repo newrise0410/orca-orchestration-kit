@@ -1,0 +1,48 @@
+# 키트 시험: 회귀 시험의 모든 묶음(tests/smoke/<이름>.sh)과 이식성 점검. 저장소에 쓰지 않는다
+name: test
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: test-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  compat:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]      # macOS: /bin/bash 3.2로 셸 문법을 본다
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1        # v7.0.1 (태그는 옮겨질 수 있어 커밋으로 고정한다)
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0    # v7.1.0
+        with:
+          python-version: "3.9"      # 키트가 약속한 가장 낮은 판(kitlib.MIN_PYTHON)
+      - run: python -m pip install --quiet pyyaml
+      - run: KIT_MIN_PYTHON="$(command -v python)" python tests/compat.py --strict
+  smoke:
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [core, field1, field2, flow, trust, update]
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    continue-on-error: ${{ matrix.os == 'macos-latest' }}      # macOS 결과는 아직 참고로만 본다(한 번도 전부 통과한 것을 확인하지 못했다)
+    timeout-minutes: 40
+    env:
+      KIT_SMOKE_DIR: ${{ github.workspace }}/../smoke
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1        # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0    # v7.1.0
+        with:
+          python-version: "3.9"
+      - run: python -m pip install --quiet pyyaml
+      - if: matrix.os == 'macos-latest'
+        run: brew install --quiet flock
+      - run: git config --global init.defaultBranch main
+      - run: bash tests/smoke.sh -v ${{ matrix.part }}

@@ -34,6 +34,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import approval  # noqa: E402
 import kitlib  # noqa: E402
 import render_spec  # noqa: E402
 import routing  # noqa: E402
@@ -586,6 +587,11 @@ def main(argv=None):
                                agent=agent, model=str(model or ""), effort=str(effort or ""), key=rkey, difficulty=rdiff, jev=rjev)
             if mode == "new" and tid in active:
                 store.set_status(repo, cfg, tid, "running")
+            if mode == "review":      # 검토가 무엇을 보러 갔는가(보고서에 대상 커밋이 빠졌을 때 쓴다)
+                try:
+                    approval.seen(repo, tid, did, approval.tip(repo, kitlib.git_remote(cfg), str(tasks[tid].get("branch") or "")))
+                except Exception:  # noqa: BLE001 — 기록 때문에 투입이 실패로 끝나지 않게
+                    pass
             kitlib.log_event(repo, "dispatch", tid, mode=mode, did=did, title=title, agent=agent, model=str(model or ""),
                              effort=str(effort or ""), route=rkey)
             acct = (routing.read_accounts(repo).get(agent) or {}).get("active")   # 이 워커가 뜬 계정(Orca에서 고른 계정)

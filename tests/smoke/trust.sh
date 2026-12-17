@@ -1,0 +1,300 @@
+#!/usr/bin/env bash
+# 회귀 시험 묶음: trust (준비와 쓰는 법: lib.sh · 모두 돌리기: tests/smoke.sh)
+. "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+
+echo "[kf13] v0.35.0 병합 승인을 커밋에 묶는다 · 반영 직전의 경쟁 · 흔들림으로 넘기지 않는 시험 · 긴 관문 중의 키트 적용 · 시험 묶음과 CI"
+K13="$W/k13"; mkdir -p "$K13"
+cat > "$K13/t.py" <<'PY'
+import ast, contextlib, importlib.util, io, json, os, re, shutil, subprocess, sys, time
+from pathlib import Path
+import yaml
+W, SRC, KIT, NAME = Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3]), sys.argv[4]
+R = W / NAME
+shutil.rmtree(R, ignore_errors=True); shutil.copytree(SRC, R, symlinks=True)
+os.chdir(R)
+ENV = dict(os.environ, KIT_GATE_ROOT=str(W / (NAME + "-gr")), KIT_NO_SWEEP="1", KIT_NO_FETCH="1", KIT_NO_CLI_UPDATE="1", ORCA_CLI_COMMAND=str(W.parent / "fake-orca-kf2"),
+           FAKE2_INBOX=str(W / (NAME + "-inbox.json")), FAKE2_LOG=str(W / (NAME + "-orca.log")))
+T = "orchestration/tools/"
+
+
+def g(*a, ok=True):
+    p = subprocess.run(["git", *a], capture_output=True, text=True)
+    assert p.returncode == 0 or not ok, (a, p.stderr)
+    return p.stdout.strip()
+
+
+def tool(name, *a, **env):
+    p = subprocess.run([sys.executable, T + name, *a], capture_output=True, text=True, env=dict(ENV, **env))
+    return p.returncode, p.stdout + p.stderr
+
+
+def conf(**gate):
+    d = yaml.safe_load(open("orchestration/kit.yaml"))
+    d["project"].update(git_remote="", build_cmd="", test_cmd=gate.pop("test", "true")); d["orca"]["work_run"] = "run_t"
+    f = d.setdefault("flow", {}); f.update(auto_review=True, auto_gate=True, auto_retry=False); f.setdefault("gate", {}).update(gate)
+    f.setdefault("pretest", {})["cmd"] = ""
+    yaml.safe_dump(d, open("orchestration/kit.yaml", "w"), allow_unicode=True, sort_keys=False)
+
+
+def commit(branch, path, text, msg):
+    """브랜치에 커밋 하나(체크아웃하지 않는다)."""
+    wt = W / f"{NAME}-wt"
+    g("worktree", "add", "-q", "--force", str(wt), branch)
+    (wt / path).parent.mkdir(parents=True, exist_ok=True); (wt / path).write_text(text)
+    subprocess.run(["git", "-C", str(wt), "add", "-A"], check=True); subprocess.run(["git", "-C", str(wt), "commit", "-qm", msg], check=True)
+    g("worktree", "remove", "--force", str(wt))
+    return g("rev-parse", branch)
+
+
+def task(tid, **kw):
+    p = "orchestration/tasks.yaml"; d = yaml.safe_load(open(p))
+    d["tasks"].append({**{"id": tid, "title": tid, "layer": "L2", "module": "api", "branch": f"req/{tid}", "base": "int/api", "deps": [], "write_scope": ["api/"],
+                          "acceptance": "x", "guarantees": ["x"], "out_of_scope": ["y"], "status": "review"}, **kw})
+    yaml.safe_dump(d, open(p, "w"), allow_unicode=True, sort_keys=False)
+    g("branch", "-f", f"req/{tid}", "int/api")
+    return commit(f"req/{tid}", f"api/{tid}.txt", "1\n", f"[{tid}] 구현")
+
+
+def status(tid):
+    return next(t["status"] for t in yaml.safe_load(open("orchestration/tasks.yaml"))["tasks"] if t["id"] == tid)
+
+
+def dispatch(title, did):
+    with open("orchestration/state/dispatch.tsv", "a") as f:
+        f.write(f"{title}\ttask_{did}\t{did}\t{title.lower().replace(' ', '-')}\t{time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(time.time() - 60))}\tclaude\tclaude-opus-5-5\thigh\t\t3.0\t\n")
+
+
+BOX = []
+
+
+def mail(did, body, rep=""):
+    BOX.append({"id": f"msg_{len(BOX)}_{did}", "type": "worker_done", "handled": True, "createdAt": int(time.time() * 1000), "subject": "done", "body": body,
+                "payload": json.dumps({"taskId": "t", "dispatchId": did, "outcome": "succeeded", **({"reportPath": rep} if rep else {})})})
+    json.dump({"messages": BOX, "run_t": BOX}, open(ENV["FAKE2_INBOX"], "w"))
+    json.dump(BOX, open(str(W / (NAME + "-box.json")), "w"))
+
+
+def review(tid, did, verdict, target="", n=""):
+    """검토 투입 · 보고서(머리 칸의 target) · 보고 메일."""
+    rid = f"{tid}-RV{n}"; dispatch(rid, did)
+    g("branch", "-f", f"req/{rid}", "main")
+    head = f"---\nkit_report: 1\nid: {rid}\nkind: review\nverdict: {verdict}\n" + (f"target: {target}\n" if target else "") \
+        + ("findings:\n- {id: H1, sev: H, family: f, at: 'a:1', one: x}\n" if verdict == "block" else "findings: []\n") + "---\n"
+    rep = f"docs/06_evidence/{rid}/report.md"
+    commit(f"req/{rid}", rep, head, f"[{rid}] 보고")
+    mail(did, "verdict: pass · H 0 · M 0" if verdict == "pass" else "verdict: block · H 1 · M 0 · family: f", rep)
+
+
+def approvals():
+    p = Path("orchestration/state/approvals.json")
+    return json.loads(p.read_text()) if p.is_file() else {}
+
+
+def tip(b):
+    return g("rev-parse", b)
+
+
+sys.path.insert(0, str(R / "orchestration/tools"))
+g("branch", "-f", "int/api", "main"); conf()
+
+
+# ───────────────────────── 승인
+def t_review():
+    s = task("T-1"); review("T-1", "ctx_r1", "pass", s)
+    late = commit("req/T-1", "api/T-1.txt", "2\n", "[T-1] 검토 뒤의 수정")
+    base = tip("int/api")
+    rc, o = tool("advance.py")
+    assert "[판단] T-1: 검토 통과(실적 pass) → 병합 관문을 내지 않았다: 승인한 커밋 " + s[:9] in o and "검토하지 않은 커밋 1개: " + late[:9] + " [T-1] 검토 뒤의 수정" in o, o
+    e = approvals()["T-1"]; assert e["sha"] == s and e["by"] == "review" and e["did"] == "ctx_r1", e
+    rc, o = tool("gate.py", "T-1"); assert rc == 7 and "launch.sh --review" in o and "--accept T-1" in o and tip("int/api") == base and status("T-1") == "review", (rc, o)
+    rc, o = tool("gate.py", "--ready"); assert rc == 7 and tip("int/api") == base, (rc, o)
+    rc, o = tool("jobs.py", "--requeue", "T-1", KIT_GATE_SYNC=""); assert rc == 7 and "줄에 세우지 않았다" in o and "배경 작업 없음" in tool("jobs.py")[1], (rc, o)
+    rc, o = tool("approval.py", "T-1"); assert rc == 7 and "검토하지 않은 커밋 1개" in o, (rc, o)
+    # 새 커밋까지 다시 검토하면 병합된다. 관문 기록에 승인이 남는다
+    review("T-1", "ctx_r2", "pass", late, "-r2"); rc, o = tool("advance.py")
+    assert "[자동] T-1: 검토 통과(실적 pass) → 병합 관문 통과" in o and status("T-1") == "merged", o
+    rec = g("show", "int/api:docs/06_evidence/I-API/merge_T-1.md"); assert f"- 승인: 검토 통과 ctx_r2 · 커밋 {late[:9]}" in rec, rec
+    ev = [json.loads(x) for x in open("orchestration/state/events.jsonl")]; assert [x for x in ev if x["kind"] == "gate" and x.get("result") == "pass"][-1]["approved"] == late
+
+
+def t_base():
+    """통합 브랜치를 합친 커밋(손으로 푼 충돌 포함)과 증적 커밋은 받는다. 합치면서 들어온 남의 커밋은 세지 않는다."""
+    s = task("T-2"); import approval
+    commit("int/api", "api/T-2.txt", "base\n", "[I-API] 같은 파일"); commit("int/api", "api/o.txt", "o\n", "[I-API] 남의 구현")
+    approval.record(R, "T-2", s, "review", did="ctx_x")
+    wt = W / f"{NAME}-m"; g("worktree", "add", "-q", str(wt), "req/T-2")
+    subprocess.run(["git", "-C", str(wt), "merge", "-q", "int/api"], capture_output=True)
+    (wt / "api/T-2.txt").write_text("both\n"); subprocess.run(["git", "-C", str(wt), "add", "-A"]); subprocess.run(["git", "-C", str(wt), "commit", "-qm", "충돌 해결"], check=True)
+    g("worktree", "remove", "--force", str(wt))
+    commit("req/T-2", "docs/06_evidence/T-2/run.log", "ok\n", "[T-2] 증적")
+    rc, o = tool("gate.py", "T-2"); assert rc == 0 and status("T-2") == "merged", (rc, o)
+    rec = g("show", "int/api:docs/06_evidence/I-API/merge_T-2.md")
+    assert "그 뒤: 통합 브랜치 병합 1개(손으로 푼 파일: api/T-2.txt) · 증적 커밋 1개" in rec, rec
+    # 다른 작업 브랜치를 합쳤는데 그것이 아직 통합 브랜치에 없으면, 그 커밋은 검토하지 않은 것이다
+    s3 = task("T-3"); approval.record(R, "T-3", s3, "review"); task("T-4")
+    g("worktree", "add", "-q", str(wt), "req/T-3"); subprocess.run(["git", "-C", str(wt), "merge", "-q", "--no-edit", "req/T-4"], check=True, capture_output=True); g("worktree", "remove", "--force", str(wt))
+    rc, o = tool("gate.py", "T-3"); assert rc == 7 and "[T-4] 구현" in o, (rc, o)
+
+
+def t_accept():
+    """한계를 적고 병합하기로 한 결정은 그때의 커밋에 묶인다."""
+    s = task("T-5", hold="회차 상한: 검토 3회(상한 3)"); review("T-5", "ctx_b", "block", s)
+    conf(test="false"); rc, o = tool("advance.py", "--accept", "T-5", "--limits", "H1은 다음 작업에서")       # 관문의 시험이 떨어진다
+    assert approvals()["T-5"]["by"] == "accept" and approvals()["T-5"]["sha"] == s and status("T-5") == "review", o
+    late = commit("req/T-5", "api/T-5.txt", "2\n", "[T-5] 관문 실패 수정"); conf(test="true")
+    rc, o = tool("gate.py", "T-5"); assert rc == 7 and "마스터가 한계를 적고 병합하기로 함: H1은 다음 작업에서" in o, (rc, o)
+    rc, o = tool("advance.py", "--accept", "T-5", "--limits", "H1은 다음 작업에서 · 수정 확인"); assert rc == 0 and status("T-5") == "merged" and approvals()["T-5"]["sha"] == late, (rc, o)
+
+
+def t_revoke():
+    """검토가 차단하면 앞의 승인은 사라진다 · 검토 없는 작업의 관문은 승인을 보지 않는다 · warn·off · --approve."""
+    import approval
+    s = task("T-6"); approval.record(R, "T-6", s, "hand", why="봤다"); review("T-6", "ctx_b6", "block", s); tool("advance.py")
+    assert not approvals()["T-6"].get("by"), approvals()
+    rc, o = tool("gate.py", "T-6"); assert rc == 7 and "병합 승인이 없다(마지막 검토 판정이 차단)" in o, (rc, o)
+    rc, o = tool("gate.py", "--approve", " ", "T-6"); assert rc == 2 and "까닭과 함께" in o, (rc, o)
+    rc, o = tool("gate.py", "--dry-run", "--approve", "x", "T-6"); assert rc == 0 and "승인: (멈춘다)" in o and not approvals()["T-6"].get("by"), (rc, o)
+    rc, o = tool("gate.py", "--approve", "D-12 마스터가 직접 확인", "T-6"); assert rc == 0 and status("T-6") == "merged", (rc, o)
+    assert "직접 확인: D-12 마스터가 직접 확인" in g("show", "int/api:docs/06_evidence/I-API/merge_T-6.md")
+    task("T-7", review=False); assert tool("gate.py", "T-7")[0] == 0 and status("T-7") == "merged"
+    task("T-8"); rc, o = tool("gate.py", "T-8"); assert rc == 7 and "검토 투입 기록 없음" in o, (rc, o)
+    conf(approval="warn"); rc, o = tool("gate.py", "T-8"); assert rc == 0 and "[참고] T-8: 병합 승인이 없다" in o, (rc, o)
+    task("T-9"); conf(approval=False); rc, o = tool("gate.py", "T-9"); assert rc == 0 and "승인이 없다" not in o, (rc, o)
+
+
+def t_before():
+    """승인 기록을 남기지 않던 판에서 통과한 검토: 보고서의 target으로 견주고, 그것도 없으면 '견주지 못했다'고 적고 진행한다."""
+    s = task("T-10"); review("T-10", "ctx_o", "pass", s); assert tool("models.py", "feedback", "T-10", "pass", "--dispatch", "ctx_o")[0] == 0
+    commit("req/T-10", "api/T-10.txt", "2\n", "[T-10] 늦은 수정"); assert "T-10" not in approvals()
+    rc, o = tool("gate.py", "T-10"); assert rc == 7 and s[:9] in o, (rc, o)
+    task("T-11"); review("T-11", "ctx_o2", "pass"); tool("models.py", "feedback", "T-11", "pass", "--dispatch", "ctx_o2")
+    rc, o = tool("gate.py", "T-11"); assert rc == 0 and "승인한 커밋을 몰라 견주지 못했다" in g("show", "int/api:docs/06_evidence/I-API/merge_T-11.md"), (rc, o)
+    # 검토를 낼 때의 브랜치 끝: 보고서에 target이 없으면 그것으로 본다. 작업 브랜치 위에 없는 target은 믿지 않는다
+    import approval
+    s = task("T-12"); approval.seen(R, "T-12", "ctx_o3", s); review("T-12", "ctx_o3", "pass", tip("main")); commit("req/T-12", "api/T-12.txt", "2\n", "[T-12] 늦은 수정")
+    rc, o = tool("advance.py"); assert approvals()["T-12"]["sha"] == s and "검토하지 않은 커밋 1개" in o, o
+
+
+# ───────────────────────── 반영
+def t_race():
+    """마지막 확인과 반영 사이에 들어온 남의 커밋을 덮어쓰지 않는다 · 관문이 도는 동안 작업 브랜치에 붙은 커밋을 알린다."""
+    task("T-13"); conf(test=f"touch {W}/tested"); real = shutil.which("git"); b = W / "race-bin"; b.mkdir(exist_ok=True)
+    (b / "git").write_text(f'''#!/bin/sh
+case "$*" in
+  *"worktree list --porcelain"*)      # 마지막 확인 뒤, 반영 전에 부르는 첫 git
+    if [ -e "{W}/tested" ] && [ ! -e "{W}/raced" ]; then touch "{W}/raced"; c=$("{real}" -C "{R}" commit-tree -p int/api -m "남의 커밋" "int/api^{{tree}}"); "{real}" -C "{R}" update-ref refs/heads/int/api "$c"; fi ;;
+esac
+exec "{real}" "$@"
+'''); (b / "git").chmod(0o755)
+    rc, o = tool("gate.py", "--approve", "시험", "T-13", PATH=f"{b}:{os.environ['PATH']}")
+    assert rc == 4 and "반영 직전에 움직였다" in o and g("log", "-1", "--format=%s", "int/api") == "남의 커밋" and status("T-13") == "review", (rc, o)
+    rc, o = tool("gate.py", "T-13"); assert rc == 0 and "남의 커밋" in g("log", "--format=%s", "int/api"), (rc, o)
+    s = task("T-14"); conf(test=f"cd {R} && c=$(git commit-tree -p req/T-14 -m late 'req/T-14^{{tree}}') && git update-ref refs/heads/req/T-14 $c")
+    rc, o = tool("gate.py", "--approve", "시험", "T-14"); assert rc == 0 and "[주의] 관문이 도는 동안 req/T-14에 붙은 커밋 1개는 들어가지 않았다" in o, (rc, o)
+    assert g("rev-list", "--count", "int/api..req/T-14") == "1"
+
+
+def t_flaky():
+    """흔들림으로 넘기지 않는 시험: 따로 다시 돌려 통과해도 멈춘다(rc 6). 목록을 비우면 전처럼 넘긴다."""
+    fake = W / "flaky-pytest"
+    fake.write_text(f'''#!/bin/sh
+case "$*" in *::*) echo "1 passed in 0.1s"; exit 0;; esac
+echo "FAILED tests/api/test_q.py::$(cat {W}/which) - boom"; echo "1 failed, 3 passed in 0.2s"; exit 1
+'''); fake.chmod(0o755)
+    test = dict(test=f"{fake} tests", flaky_cmd=f"{fake} {{tests}}")
+    (W / "which").write_text("test_Concurrent_writes"); task("T-15"); conf(**test)
+    rc, o = tool("gate.py", "--approve", "시험", "T-15"); assert rc == 6 and "흔들림으로 넘기지 않는 시험이다(tests/api/test_q.py::test_Concurrent_writes" in o and status("T-15") == "review", (rc, o)
+    assert "test_Concurrent_writes" in tool("gate.py", "--flaky")[1]
+    (W / "which").write_text("test_plain"); rc, o = tool("gate.py", "T-15"); assert rc == 0 and "흔들림 1" in o, (rc, o)
+    (W / "which").write_text("test_Concurrent_writes"); task("T-16"); conf(flaky_never=[], **test); rc, o = tool("gate.py", "--approve", "시험", "T-16"); assert rc == 0, (rc, o)
+    import gate
+    c = lambda *p: {"flow": {"gate": {"flaky_never": list(p)}}}
+    assert gate.flaky_never({}, "tests/test_thread_safety_safe.py::t") and not gate.flaky_never({}, "tests/test_trace.py::test_block") and gate.flaky_never(c("*::test_mine*"), "a.py::test_MINE_1")
+
+
+# ───────────────────────── 업그레이드 잠금
+def t_lock():
+    """시험이 도는 동안에는 키트를 올릴 수 있다: 관문은 시작할 때 읽은 판으로 끝까지 간다. 차례를 기다리는 관문도 막지 않는다."""
+    spec = importlib.util.spec_from_file_location("kitpy", KIT); kitpy = importlib.util.module_from_spec(spec); spec.loader.exec_module(kitpy)
+    go, at = W / "go", W / "at"
+    task("T-17"); task("T-18"); conf(test=f"touch {at}; while [ ! -e {go} ]; do sleep 0.1; done")
+    run = lambda t: subprocess.Popen([sys.executable, T + "gate.py", "--approve", "시험", t], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=ENV)
+    p = run("T-17"); end = time.time() + 60
+    while not at.exists() and time.time() < end:
+        time.sleep(0.05)
+    assert at.exists() and p.poll() is None, p.communicate()[0] if p.poll() is not None else "시험이 시작되지 않았다"
+    q = run("T-18"); time.sleep(1.5); assert q.poll() is None      # 같은 통합 브랜치: 앞 관문을 기다린다
+    t0 = time.time(); lk = kitpy.upgrade_lock(R, 10); waited = time.time() - t0      # 전에는 두 관문이 끝날 때까지 쥘 수 없었다
+    assert lk and waited < 9, waited
+    keep = {f: f.read_bytes() for f in (R / "orchestration/tools").glob("*.py")}
+    for f in keep:      # 도구가 통째로 바뀌었다. 도는 관문이 디스크에서 다시 읽으면 여기서 터진다
+        kitpy.write_atomic_bytes(f, b"raise SystemExit('mixed versions')\n", 0o755)
+    go.touch(); time.sleep(1.5); assert p.poll() is None, p.communicate()[0]      # 적용이 끝날 때까지 병합·반영으로 넘어가지 않는다
+    kitpy.upgrade_unlock(lk)
+    out = p.communicate(timeout=60)[0]; assert p.returncode == 0 and "mixed versions" not in out, (p.returncode, out)
+    out = q.communicate(timeout=60)[0]; assert q.returncode == 0 and "mixed versions" not in out, (q.returncode, out)
+    for f, b in keep.items():
+        f.write_bytes(b)
+    assert status("T-17") == status("T-18") == "merged"
+    assert not list((Path(g("rev-parse", "--git-common-dir")) / "orca-kit/locks").glob("run.[0-9]*"))
+    # 다른 도구(advance 등)는 전처럼 끝날 때까지 쥔다 · 부모의 잠금 아래에서 돌면 놓지 않는다
+    import kitlib
+    with kitlib.run_guard(R, "advance"):
+        with contextlib.redirect_stdout(io.StringIO()):
+            try:
+                kitpy.upgrade_lock(R, 0); raise AssertionError("advance가 도는데 쥐었다")
+            except SystemExit as e:
+                assert "advance" in str(e), e
+        with kitlib.run_paused():
+            assert os.environ.get("KIT_RUN_LOCKED") == "1"
+
+
+def t_preload():
+    """관문이 늦게 읽는 모듈이 남아 있지 않다: 시험이 도는 사이 키트가 바뀌면 거기서 두 판이 섞인다."""
+    import gate
+    gate.preload(); tools = R / "orchestration/tools"; names = {p.stem for p in tools.glob("*.py")}
+    left, seen, todo = set(), set(), [n for n in names if n in sys.modules]
+    for m in todo:
+        for n in ast.walk(ast.parse((tools / f"{m}.py").read_text(encoding="utf-8"))):
+            for x in ([a.name for a in n.names] if isinstance(n, ast.Import) else [n.module] if isinstance(n, ast.ImportFrom) and n.module else []):
+                if x in names and x not in sys.modules:
+                    left.add(f"{m} → {x}")
+    assert len(todo) >= 8 and not left, left
+
+
+globals()["t_" + NAME]()
+PY
+t13="review base accept revoke before race flaky lock preload"
+for n in $t13; do python3 "$K13/t.py" "$K13" "$R" "$K/skills/orca-orchestration-kit/scripts/kit.py" "$n" > "$K13/$n.out" 2>&1 & eval "p13_$n=$!"; done
+w13() { eval "wait \$p13_$1" || { tail -c 2500 "$K13/$1.out" >&2; return 1; }; }
+c13() { if w13 "$1" 2> "$K13/$1.err"; then ok "$2"; else bad "$2"; sed 's/^/      /' "$K13/$1.err"; fi; }
+c13 review "승인은 커밋에 묶인다: 검토 통과 뒤에 새 구현 커밋이 붙으면 advance는 관문을 세우지 않고 [판단], gate.py·--ready·--requeue는 rc 7 — 다시 검토하면 병합되고 관문 기록에 승인한 커밋이 남는다"
+c13 base "승인 뒤에 통합 브랜치를 합친 커밋(손으로 푼 파일은 기록에)과 증적 커밋은 받는다 · 아직 통합 브랜치에 없는 다른 작업의 커밋이 딸려 오면 멈춘다"
+c13 accept "advance --accept(한계를 적고 병합)도 그때의 커밋에 묶인다: 뒤에 수정 커밋이 붙으면 멈추고, 다시 승인하면 병합된다"
+c13 revoke "검토가 차단하면 앞의 승인은 사라진다 · gate.py --approve '<까닭>'(까닭 없으면 거부, 미리 보기는 적지 않음) · review: false는 보지 않는다 · flow.gate.approval: warn·off"
+c13 before "승인 기록이 없던 판에서 통과한 검토: 보고서의 target으로 견준다 · 없으면 검토를 낼 때의 커밋 · 그것도 없으면 '견주지 못했다'고 적고 진행한다"
+c13 race "gate: 마지막 확인과 반영 사이에 들어온 남의 커밋을 덮어쓰지 않는다(rc 4) · 관문이 도는 동안 작업 브랜치에 붙은 커밋이 빠졌음을 알린다"
+c13 flaky "gate: flow.gate.flaky_never에 맞는 시험은 따로 다시 돌려 통과해도 넘기지 않고 멈춘다(rc 6, 목록에는 쌓인다) · 빈 목록이면 전처럼 넘긴다"
+c13 preload "gate: 시험이 끝난 뒤에 쓸 모듈을 먼저 읽어 둔다(늦게 읽는 것이 남아 있지 않다)"
+if python3 -c 'import fcntl' 2>/dev/null; then
+c13 lock "긴 시험이 도는 관문·차례를 기다리는 관문은 키트 적용을 막지 않는다 — 도는 동안 도구가 통째로 바뀌어도 시작한 판으로 병합을 마치고, 적용이 끝나기 전에는 반영하지 않는다 · advance는 전처럼 막는다"
+else echo "  skip 업그레이드 잠금: 파일 잠금 없음"; fi
+
+# 시험 묶음 실행기: 떨어진 것·도중에 끝난 묶음을 통과로 세지 않는다 · CI가 모든 묶음을 돌린다
+mkdir -p "$K13/run/smoke"; cp "$KITSRC/tests/smoke.sh" "$K13/run/"
+printf 'echo "  ok   a"; echo; echo "결과: 통과 3 · 실패 0  (x)"\n' > "$K13/run/smoke/a.sh"
+printf 'echo "  FAIL b1"; echo "결과: 통과 1 · 실패 1  (x)"; exit 1\n' > "$K13/run/smoke/b.sh"
+printf 'echo "  ok   c"; exit 0\n' > "$K13/run/smoke/c.sh"; : > "$K13/run/smoke/lib.sh"
+ra=$(bash "$K13/run/smoke.sh" a 2>&1); ca=$?; rb=$(bash "$K13/run/smoke.sh" a b 2>&1); cb=$?; rc_=$(bash "$K13/run/smoke.sh" -j 2 a c 2>&1); cc_=$?; bash "$K13/run/smoke.sh" lib >/dev/null 2>&1; cl=$?
+check "tests/smoke.sh: 묶음을 함께 돌려 더한다 · 떨어진 묶음은 rc 1과 FAIL 줄 · 결과 없이 끝난 묶음은 실패로 · 모르는 묶음은 rc 2" bash -c '
+test "$1$3$5$6" = 0112 && grep -q "^결과: 통과 3 · 실패 0 " <<<"$0" && grep -q "^  FAIL b1" <<<"$2" && grep -q "^결과: 통과 4 · 실패 1 " <<<"$2" && grep -q "^c: 도중에 끝났다" <<<"$4" && grep -q "끝까지 못 간 묶음 1" <<<"$4"' "$ra" "$ca" "$rb" "$cb" "$rc_" "$cc_" "$cl"
+check "CI(.github/workflows/test.yml): 모든 묶음과 이식성 점검을 돌린다 · 쓰기 권한이 없다" python3 - "$KITSRC" <<'PY'
+import sys, yaml
+from pathlib import Path
+k = Path(sys.argv[1]); d = yaml.safe_load((k / ".github/workflows/test.yml").read_text(encoding="utf-8"))
+parts = {p.stem for p in (k / "tests/smoke").glob("*.sh")} - {"lib"}
+assert set(d["jobs"]["smoke"]["strategy"]["matrix"]["part"]) == parts, parts
+assert d["permissions"] == {"contents": "read"} and "compat" in d["jobs"], d["jobs"].keys()
+PY
+
+finish

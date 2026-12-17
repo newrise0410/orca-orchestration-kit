@@ -711,7 +711,7 @@ def run(repo, cfg, path=None):
             return 0
 
 
-def requeue(repo, cfg, tid, kind="gate"):
+def requeue(repo, cfg, tid, kind="gate", approve=""):
     """병합 관문·사전 시험을 배경 줄에 다시 세운다 → (rc, 줄). 매니저가 gate.py를 자기 세션의 자식으로 돌리면 끝날 때까지 붙잡히고 교체도 밀린다(현장).
     관문: 줄에 넣고 실행기를 띄운다 — 결과는 다음 --tick이 받는다(통과 → merged, 실패 → [판단]).
     사전 시험: 그 작업의 마지막 구현 보고를 '아직 처리하지 않음'으로 되돌리고 줄에 넣는다 — 다음 --tick이 결과를 받아 검토를 내거나 보완을 낸다."""
@@ -731,6 +731,16 @@ def requeue(repo, cfg, tid, kind="gate"):
     if not enabled(cfg):
         return 2, f"배경 줄이 꺼져 있다(flow.gate_background: false) — orchestration/tools/gate.py {'--check ' if kind == 'check' else ''}{tid}"
     did = mid = ""
+    if kind == "gate":
+        import approval
+        try:
+            if approve:
+                approval.record(repo, tid, approval.tip(repo, kitlib.git_remote(cfg), str(t.get("branch") or "")), "hand", why=approve)
+            ap = approval.check(repo, cfg, tasks, tid)
+        except RuntimeError as e:
+            return 2, f"{tid}: {e}"
+        if ap["stop"]:
+            return approval.RC, f"{tid}: 줄에 세우지 않았다 — {ap['why']} → {approval.ways(tid)}"
     if kind == "check":
         rows = [r for r in routing.read_dispatch(repo, set(tasks)) if r["kit_id"] == tid]
         if not rows or rows[-1]["mode"] == "review":
@@ -776,6 +786,7 @@ def main(argv=None):
     ap.add_argument("--run", action="store_true", help="실행기(advance.py가 띄운다)")
     ap.add_argument("--drop", metavar="ID", help="그 작업의 대기 중인 것·끝난 결과를 뺀다")
     ap.add_argument("--requeue", nargs="+", metavar=("ID", "KIND"), help="<ID> [gate|check]: 병합 관문(기본)·사전 시험을 배경 줄에 다시 세운다")
+    ap.add_argument("--approve", metavar="까닭", help="--requeue <ID> gate: 작업 브랜치의 지금 커밋을 직접 확인했다고 적고 세운다(누가·왜)")
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--repo"), ap.add_argument("--config")
     a = ap.parse_args(argv)
@@ -786,9 +797,9 @@ def main(argv=None):
     d = jobs_dir(repo)
     if a.requeue:
         kind = a.requeue[1] if len(a.requeue) > 1 else "gate"
-        if len(a.requeue) > 2 or kind not in KIND:
-            ap.error("--requeue <ID> [gate|check]")
-        rc, line = requeue(repo, cfg, a.requeue[0], kind)
+        if len(a.requeue) > 2 or kind not in KIND or (a.approve is not None and (kind != "gate" or not a.approve.strip())):
+            ap.error("--requeue <ID> [gate|check] (--approve '<까닭>'은 gate에만)")
+        rc, line = requeue(repo, cfg, a.requeue[0], kind, a.approve or "")
         print(line, file=sys.stderr if rc else sys.stdout)
         return rc
     if a.drop:

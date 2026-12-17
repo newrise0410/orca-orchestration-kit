@@ -10,9 +10,10 @@ AI 에이전트 다중 세션으로 소프트웨어를 개발하는 **오케스�
 - 모델 자동 라우팅(`routing.py`): 구독 CLI(Claude·Codex·Antigravity·Grok)의 Terminal-Bench 품질·적정 배치(Right-sizing)·주간 여유 한도·동시 부하·실적·작업 폴더 신뢰 확인 창(`flow.auto_trust`)을 반영해 배정하고, 한도 정지·필터 중단 시 `quota_switch.py`로 진행분을 보존해 다른 구독으로 이어받기
 - 단일 HTML 대시보드(오프라인, 작업 보드), 실행 격리 모듈(선택), 검토 단계 모듈(선택), 10작업 대칭 A/B 실증 스위트(`benchmarks/ab_prove/`)
 - 배경 줄(`jobs.py`): 병합 관문과 사전 시험을 자율 루프 밖에서 돌린다. 통합 브랜치가 다른 병합은 함께 돌고, 시험 자리는 관문 → 사전 시험 → 워커 순으로 준다. 실행기가 바뀌어도 도는 일은 이어받는다
+- 커밋에 묶인 승인(`approval.py`): 검토한(또는 마스터가 받기로 한) 바로 그 커밋만 병합한다. 그 뒤에 검토하지 않은 구현 커밋이 붙었으면 관문이 멈추고 다시 묻는다
 - 배포: Claude Code 플러그인 마켓플레이스(자동 업데이트) 또는 심볼릭 링크. 프로젝트에 깔린 키트도 새 판을 스스로 받거나 알린다([2.4](#24-프로젝트에-깔린-키트의-자동-업데이트))
 
-버전: **v0.34.1** (2026-12-17) · 라이선스: [Apache-2.0](LICENSE) · 회귀 시험: `tests/smoke.sh` (747건 · macOS에서는 Linux /proc 전용 4건이 빠진다) · 이식성 점검: `tests/compat.py`
+버전: **v0.35.0** (2026-12-17) · 라이선스: [Apache-2.0](LICENSE) · 회귀 시험: `tests/smoke.sh` (758건 · macOS에서는 Linux /proc 전용 4건이 빠진다) · 이식성 점검: `tests/compat.py`
 
 ---
 
@@ -161,6 +162,7 @@ python3 orchestration/tools/task_status.py --new R-API-001b --from R-API-001 --t
 python3 orchestration/tools/advance.py --extend R-API-001 --only H1,M1 --limits '<남기는 지적>'   # 회차 상한: 지정한 지적만 한 회차 더(마스터 결정)
 python3 orchestration/tools/jobs.py --requeue R-API-001 [gate|check]   # 떨어진 병합 관문·사전 시험을 배경 줄에 다시 세운다
 python3 orchestration/tools/gate.py --flaky                  # 흔들린 시험(떨어졌다가 따로 다시 돌려 통과한 것. 최근 7일)
+python3 orchestration/tools/approval.py R-API-001             # 병합 승인: 승인한 커밋과 그 뒤에 붙은 것(관문 rc 7일 때)
 python3 orchestration/tools/advance.py --accept R-API-001b --limits '<한계>'   # 회차 상한에 걸린 작업을 한계를 적고 병합(마스터의 답대로)
 python3 orchestration/tools/archive_tasks.py                 # merged 작업을 tasks.archive.yaml로 분리
 orchestration/tools/sync_main.sh [--all] [--push]            # int/common → main (체크아웃을 바꾸지 않음, 원격은 --push일 때만)
@@ -192,7 +194,7 @@ python3 orchestration/tools/kit_update.py --mode auto        # 방식 바꾸기(
 - v0.34.0보다 옛 설치본에는 이 도구가 없다. 처음 한 번은 키트 저장소에서 `python3 tools/kit_update.py --apply --repo <프로젝트>` 또는 `kit.py upgrade --apply`로 올린다. 판마다 할 일은 [`docs/UPGRADE-NOTES.md`](docs/UPGRADE-NOTES.md)에 있다.
 - Windows는 파일 잠금이 없어 `auto`여도 알리기만 한다.
 
-키트 시험: `tests/smoke.sh`(임시 폴더에서 돌고 Orca는 필요 없다) · `tests/compat.py`.
+키트 시험: `tests/smoke.sh`(임시 폴더에서 돌고 Orca는 필요 없다. 여섯 묶음을 함께 돌린다 — 하나만: `tests/smoke.sh trust`, 모두 보이기: `-v`) · `tests/compat.py`. 푸시와 PR마다 GitHub Actions가 Linux·macOS에서 같은 것을 돌린다(`.github/workflows/test.yml`).
 
 ---
 
@@ -201,7 +203,7 @@ python3 orchestration/tools/kit_update.py --mode auto        # 방식 바꾸기(
 | 모듈 | 키트 경로 | 설치 위치 | 내용 |
 |---|---|---|---|
 | 세션 체계 | `templates/sessions/` | `orchestration/sessions/`, `orchestration/templates/` | `MASTER.md`, `MANAGER.md`(상시 핵심), `judge-spec.md`(예외 전담 판단 세션), `procedures/`(필요할 때 읽는 절차: 매니저 기동·운영, 검토, 병합 관문, 정지 점검, 멈춤, 채점), `worker-spec.md`(L2, 무인 세션 확인 창 금지·반례 시험 절), `integration-spec.md`(L1), `review-spec.md`(검토). 프로젝트 규칙은 `*.local.md` 덧붙임 |
-| 자율 루프·전이·관문 | `tools/drive.py`, `advance.py`, `gate.py` | `orchestration/tools/` | `drive.py`: 메일함 대기 루프·고아 워커 재조정(`_reconcile`)·내장 주기 감시(`watch_s`)·정형 요청(`requests.jsonl`) 검증 반영·판단 세션 시간 제한(`worker-stop`)·신뢰 확인 창 자동 우회. `advance.py`: 구현 통과 → 사전 시험(`gate.py --check`) → 검토 → 보완 → 병합 관문 자동 전이. `gate.py`: `git merge-tree` 사전 충돌 정렬(`--plan`)·검토 통과 일괄 병합(`--ready`)·사전 시험(`--check`)·관문 기록·반영 |
+| 자율 루프·전이·관문 | `tools/drive.py`, `advance.py`, `gate.py`, `approval.py` | `orchestration/tools/` | `drive.py`: 메일함 대기 루프·고아 워커 재조정(`_reconcile`)·내장 주기 감시(`watch_s`)·정형 요청(`requests.jsonl`) 검증 반영·판단 세션 시간 제한(`worker-stop`)·신뢰 확인 창 자동 우회. `advance.py`: 구현 통과 → 사전 시험(`gate.py --check`) → 검토 → 보완 → 병합 관문 자동 전이. `gate.py`: `git merge-tree` 사전 충돌 정렬(`--plan`)·검토 통과 일괄 병합(`--ready`)·사전 시험(`--check`)·관문 기록·반영. `approval.py`: 승인한 커밋과 합칠 커밋이 같은지 본다(`flow.gate.approval`) |
 | 배경 줄 | `tools/jobs.py`, `slot.sh` | `orchestration/tools/` | 병합 관문·사전 시험을 실행기 하나가 여럿 함께 돌린다: 같은 통합 브랜치의 병합은 차례로, 관문을 사전 시험보다 먼저, 장비 부하가 높으면 줄인다. 설정이 바뀌면 다시 읽고, 키트를 올리면 도는 일을 이어받은 새 실행기로 바뀐다 |
 | 키트 업데이트 | `tools/kit_update.py`, `scripts/kit.py` | `orchestration/tools/`, `.orca-kit/installed.json` | 새 판 확인과 `auto`·`notify`·`off`(2.4절). 프로젝트가 고친 파일은 3방향으로 합치고, 합치지 못하면 건드리지 않고 알린다 |
 | 세션 문맥 줄이기 | `tools/harness.py` | `orchestration/tools/`, `.claude/settings.local.json` | 세션마다 깔리는 플러그인·스킬·MCP를 끈다. 마스터가 남길 것을 정한 뒤에만 켜진다(`--keep`) |
@@ -277,12 +279,13 @@ python3 orchestration/tools/kit_update.py --mode auto        # 방식 바꾸기(
 - **상태 정본은 SQLite(`kit.db`) 한 트랜잭션으로, 텍스트는 내보내기·창구로.** 줄 단위 YAML/TSV 편집과 초 단위 시각 비교는 경합·파손을 만든다 → DB 트랜잭션 + 원자적 파일 교체 + `dispatch` ID 연결로 닫는다.
 - **무인 워커가 확인 창에 멈추지 않게 앞에서 거른다.** 새 저장소 신뢰 창(`flow.auto_trust`·신뢰 목록 조회·창 정지 감지)과 빈 변수 `rm` 확인 창(`auto_deny_rm`)을 자동 감지·우회한다.
 
-**문맥·처리량·스스로 바뀌기 (v0.24 ~ v0.34, L-26 ~ L-84에서 추림)**
+**문맥·처리량·스스로 바뀌기 (v0.24 ~ v0.35, L-26 ~ L-86에서 추림)**
 - **일을 시작하기 전에 깔리는 문맥이 가장 크다.** 재어 보고 끈다. 다만 무엇을 남길지는 쓰는 쪽이 정한 뒤에 켠다(L-52 · L-82).
 - **상시 세션은 읽은 만큼 계속 낸다.** 요약은 쓰는 쪽이 머리 칸에 한 번 쓰고, 읽는 쪽은 카드만 읽는다. 사실 확인은 조사 워커에게 맡긴다(L-38 · L-54 · L-59).
 - **긴 일은 한 바퀴 밖에서 돌린다.** 줄은 부딪치는 것끼리만 세우고, 좁은 자리는 온 순서가 아니라 무엇을 푸는지로 준다(L-63 · L-66 · L-78).
 - **고치기에는 상한이 있다.** 닿으면 한 번 더 고치지 말고 묻는다. 부하에서만 떨어지는 시험은 따로 한 번 더 돌려 가린다(L-65 · L-69).
 - **오래 떠 있는 것은 설정을 다시 읽고, 일을 잃지 않고 바뀔 수 있어야 한다.** 결과는 띄운 쪽의 메모리가 아니라 그 일이 스스로 파일에 남긴다(L-77 · L-84).
+- **승인은 작업이 아니라 커밋에 한다.** 확인한 것과 반영하는 것이 다르면 멈추고 다시 묻는다(L-85).
 - **스스로 바꾸는 도구는 조용할 때만, 되돌릴 수 있게 움직인다.** 도는 도중에는 판을 바꾸지 않는다(L-60 · L-83).
 - **받치지 못하는 기능은 켜진 척하지 않는다.** 꺼진 길로 돌리고 한 줄로 말한다(L-74).
 
@@ -299,7 +302,7 @@ templates/
   docs/           README.md  requirements/  evidence/  process/  review-stages/
 tools/
   kitlib.py kitcfg.py store.py validate_dag.py render_spec.py task_status.py launch.sh launch.py
-  status.py archive_tasks.py advance.py gate.py drive.py
+  status.py archive_tasks.py advance.py gate.py approval.py drive.py
   routing.py models.py bench.py model_catalog.yaml bench_scores.yaml quota_switch.py quota_watch.py stall_watch.py
   metrics.py usage.py digest.py hosts.py worktree_sweep.py cleanup_worker.sh sync_main.sh slot.sh run_logged.sh
   harness.py report.py mail.py look.py howto.py guard.py ask.py rec.py jobs.py kit_update.py
@@ -308,7 +311,8 @@ tools/
   dashboard/      build.py serve.sh snapshot.sh dashboard.example.yaml README.md systemd/
   run/            run.sh run.conf.example cleanup_hook.sh metrics.sh README.md profiles/ros2/
 skills/orca-orchestration-kit/   SKILL.md  references/{init,upgrade}.md  scripts/kit.py
-tests/                           smoke.sh (키트 회귀 시험) · compat.py (bash 3.2·Python 3.9 이식성 점검)
+tests/                           smoke.sh (회귀 시험: smoke/의 묶음을 함께 돌린다) · smoke/{lib,core,flow,field1,field2,update,trust}.sh · compat.py (bash 3.2·Python 3.9 이식성 점검)
+.github/workflows/test.yml       푸시·PR마다 compat와 smoke (Linux·macOS)
 benchmarks/ab_prove/             seed_project.py setup_ab.py hidden_eval.py compare_ab.py README.md RESULTS.md
 examples/demo-project/           answers.yaml tasks·RTM·TBD·증적, specs/, dashboard/index.html, make_demo.sh
 docs/                            VERIFY.md  DESIGN-NOTES.md  LESSONS.md  UPGRADE-NOTES.md
@@ -320,6 +324,7 @@ docs/                            VERIFY.md  DESIGN-NOTES.md  LESSONS.md  UPGRADE
 
 | 버전 | 일자 | 내용 |
 |---|---|---|
+| v0.35.0 | 2026-12-17 | **검토한 커밋만 병합한다(외부 검토 반영).** 병합 승인(검토 통과 · 마스터의 한계 병합 · 직접 확인)을 커밋에 묶는다: 그 뒤에 검토하지 않은 구현 커밋이 붙었으면 관문이 멈춘다(rc 7, `approval.py`, `flow.gate.approval`). 통합 브랜치를 합친 병합과 증적 커밋은 받는다. 통합 브랜치는 확인할 때 읽은 값 그대로일 때만 옮긴다 — 마지막 순간에 들어온 커밋을 덮어쓰던 틈을 닫았다. 동시성·보안·무결성 시험은 다시 돌려 통과해도 흔들림으로 넘기지 않는다(`flow.gate.flaky_never`). 긴 시험이 도는 동안 업그레이드 잠금을 놓아 키트 적용이 관문을 기다리지 않는다. 회귀 시험을 여섯 묶음으로 나눠 함께 돌리고, GitHub Actions로 Linux·macOS에서 돌린다. [LESSONS](docs/LESSONS.md) L-85 · L-86 |
 | v0.34.1 | 2026-12-17 | **배경 실행기를 바꿔도 도는 일을 잃지 않는다.** 관문·사전 시험이 pid와 종료 코드를 스스로 남기고, 새 실행기는 살아 있는 일을 이어받는다(종전에는 처음부터 다시 돌리고 두 번째에는 rc 97). 키트를 올려 실행기의 코드가 바뀌면 다음 바퀴가 실행기만 새로 띄운다 — 줄이 비기를 기다리지 않는다 |
 | v0.34.0 | 2026-12-17 | **키트 자동 업데이트.** `kit_update.py`가 키트 저장소의 main에 새 판이 나왔는지 보고(6시간에 한 번, 바퀴를 붙잡지 않는 배경 프로세스), `kit.yaml update.mode`대로 한다: `auto`(새 설치의 기본) = 도는 작업이 없고 손으로 합칠 파일이 없을 때 적용·점검하고 키트 경로만 로컬에 커밋한 뒤 마스터·매니저에게 알린다. 점검이 새로 떨어지면 모두 되돌리고 그 판은 다시 시도하지 않는다. `notify`(칸이 없는 설치본) = 새 판마다 한 번 알린다. `--apply`로 사람이 부를 수도 있다. 나온 지 하루가 지난 판만 적용하고(`delay_h`), 키트 쪽에서 `auto_update: false`로 멈출 수 있다. 커밋하지 않은 개발 중인 코드는 깔리지 않는다. [LESSONS](docs/LESSONS.md) L-83 |
 | v0.33.0 | 2026-12-17 | **시험 자리와 배경 줄의 처리량(실사용 프로젝트 피드백 첫 묶음) · 가벼운 하네스는 마스터가 정한 뒤에 켠다.** 시험 자리를 병합 관문 → 사전 시험 → 워커 순으로 준다(`flow.slot_age_min` 90분을 넘긴 대기는 관문과 같은 순위). 자리 수와 배경 실행기의 설정은 도는 중에도 다시 읽는다. `flow.tick.max_running`은 일하는 작업만 센다(관문·사전 시험만 기다리는 작업은 뺀다). 떨어진 시험은 그것만 통합 브랜치에서 돌려 가르고, 하나라도 새로 떨어졌으면 구현 실패다. 손으로 멈춘 시험은 결과로 남기지 않는다. 손으로 다시 세운 사전 시험은 지워지지 않고 '부분' 보고 뒤에도 검토로 이어진다. 설치·업그레이드는 플러그인·스킬·MCP·커넥터를 알아서 끄지 않고 후보(설명 · 최근에 쓴 횟수)를 보이며, 마스터가 `harness.py --keep '<남길 것>'`으로 정하면 켜진다(이미 쓰던 설치본은 그대로). [LESSONS](docs/LESSONS.md) L-77 ~ L-82 |

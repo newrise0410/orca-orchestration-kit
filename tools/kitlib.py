@@ -2,6 +2,7 @@
 
 표준 라이브러리 + PyYAML만 쓴다. 설치 위치는 <저장소>/orchestration/tools/ 이다.
 """
+import contextlib
 import hashlib
 import json
 import os
@@ -363,7 +364,7 @@ class run_guard:
     바뀌어 통과한 시험이 rc 2로 끝나는 일(현장: 585 passed인데 헛보완 투입)을 막는다. 자식 프로세스는 부모의 잠금 아래에서 돈다(KIT_RUN_LOCKED)."""
 
     def __init__(self, repo, name, wait=0):
-        self.repo, self.name, self.wait, self.fh, self.mark = repo, name, wait, None, None
+        self.repo, self.name, self.wait, self.fh, self.mark, self.since = repo, name, wait, None, None, time.time()
 
     def __enter__(self):
         if os.environ.get("KIT_RUN_LOCKED") or os.environ.get("KIT_NO_RUN_LOCK") or DRY or os.environ.get("KIT_DRY") == "1":
@@ -395,7 +396,7 @@ class run_guard:
             time.sleep(1)
         self.mark = d / f"run.{os.getpid()}"
         try:
-            self.mark.write_text(f"{self.name}\t{time.time():.0f}", encoding="utf-8")
+            self.mark.write_text(f"{self.name}\t{self.since:.0f}", encoding="utf-8")
         except OSError:
             self.mark = None
         os.environ["KIT_RUN_LOCKED"] = "1"
@@ -420,6 +421,28 @@ class run_guard:
         return False
 
 
+_GUARD = None      # 이 프로세스가 쥔 run_guard(guarded_main)
+
+
+@contextlib.contextmanager
+def run_paused(wait=1800):
+    """오래 기다리는 일(시험 · 시험 자리 · 앞 관문) 동안 업그레이드 잠금을 놓는다(교훈 L-86). 끝나면 다시 쥔다 — 업그레이드가 돌고 있으면 끝날 때까지.
+    부르는 쪽은 그 뒤에 쓸 모듈을 미리 읽어 두어야 한다(디스크의 도구가 새 판일 수 있다). 부모 도구의 잠금 아래에서 돌거나 잠금이 없으면 그냥 지나간다."""
+    g = _GUARD
+    if g is None or g.fh is None:
+        yield
+        return
+    g.__exit__(None, None, None)
+    try:
+        yield
+    finally:
+        g.wait = wait
+        try:
+            g.__enter__()
+        except KitBusy:      # 업그레이드가 멈춘 채 남았다: 한 시간 걸린 시험 결과를 버리지 않고, 읽어 둔 판으로 마친다
+            pass
+
+
 def guarded_main(main, name, wait=20, busy_rc=0):
     """도구의 진입점을 업그레이드 잠금 아래에서 돌린다(미리 보기는 잠그지 않는다). 업그레이드 중이면 한 줄 알리고 busy_rc."""
     argv = sys.argv[1:]
@@ -431,8 +454,10 @@ def guarded_main(main, name, wait=20, busy_rc=0):
     except ValueError:
         pass
     try:
+        global _GUARD
         guard = run_guard(repo, name, wait=wait)
         guard.__enter__()
+        _GUARD = guard
     except KitBusy as e:
         print(f"[참고] {e}. 판이 섞이지 않게 이번에는 돌리지 않는다 — 다음 바퀴에 다시 돈다" if busy_rc == 0 else f"{e} → 끝난 뒤 다시 돌린다",
               file=sys.stdout if busy_rc == 0 else sys.stderr)
@@ -440,6 +465,7 @@ def guarded_main(main, name, wait=20, busy_rc=0):
     try:
         return main()
     finally:
+        _GUARD = None
         guard.__exit__(None, None, None)
 
 
