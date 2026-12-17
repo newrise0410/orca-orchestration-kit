@@ -24,6 +24,10 @@
   다시 돌려 통과하면 관문은 통과로 보고 요약에 '흔들림'을 적는다. 흔들린 시험은 <공용 git>/orca-kit/gate/flaky.jsonl에 쌓인다(`gate.py --flaky`).
 - 종료 코드: 0 통과 · 1 관문 실패(build·test·smoke·범위) · 2 전제 불충족 · 3 충돌 · 4 통합 브랜치가 그 사이 움직임
   · 5 (사전 시험만) 통합 브랜치 단독으로도 같은 단계가 떨어진다 — 구현 탓이 아니다(flow.gate.baseline_check)
+  · 6 시험을 통과로도 실패로도 볼 수 없다(사람이 본다) · 7 병합 승인이 없거나 승인한 커밋 뒤에 검토하지 않은 커밋이 있다
+- 승인은 커밋에 묶인다(v0.35, 교훈 L-85, approval.py): 병합 직전에 '검토한 커밋 == 지금 합칠 커밋'을 본다. 직접 확인했으면 `gate.py <ID> --approve '<까닭>'`.
+- 흔들림으로 넘기지 않는 시험(v0.35): flow.gate.flaky_never에 맞는 시험(동시성·보안·무결성)은 따로 돌려 통과해도 자동으로 넘기지 않고 멈춘다(6).
+- 긴 시험이 도는 동안에는 업그레이드 잠금을 놓는다(v0.35, 교훈 L-86): 키트 적용이 한 시간 넘는 관문을 기다리지 않는다. 관문은 시작한 판으로 끝까지 돈다.
 """
 import argparse
 import hashlib
@@ -40,10 +44,12 @@ from pathlib import Path
 
 T = Path(__file__).resolve().parent
 sys.path.insert(0, str(T))
+import approval  # noqa: E402
 import jobs  # noqa: E402
 import kitlib  # noqa: E402
 import store  # noqa: E402
 import task_status  # noqa: E402
+from approval import tip  # noqa: E402
 
 
 def git(repo, *args, check=True):
@@ -51,20 +57,6 @@ def git(repo, *args, check=True):
     if check and p.returncode != 0:
         raise RuntimeError(f"git {' '.join(args)}: {(p.stderr or p.stdout).strip()}")
     return p.stdout.strip() if check else p
-
-
-def tip(repo, rem, b):
-    """브랜치 최신 커밋: 로컬과 원격 중 앞선 것. 갈라졌으면 예외."""
-    loc = git(repo, "rev-parse", "-q", "--verify", f"refs/heads/{b}", check=False).stdout.strip()
-    r = git(repo, "rev-parse", "-q", "--verify", f"refs/remotes/{rem}/{b}", check=False).stdout.strip() if rem else ""
-    if not loc or not r or loc == r:
-        return loc or r
-    anc = lambda a, d: git(repo, "merge-base", "--is-ancestor", a, d, check=False).returncode == 0  # noqa: E731
-    if anc(r, loc):
-        return loc
-    if anc(loc, r):
-        return r
-    raise RuntimeError(f"로컬 {b}와 {rem}/{b}가 갈라졌다. 먼저 맞춘다")
 
 
 def wt_of(repo, b):
@@ -177,30 +169,10 @@ def candidate_ids(cfg, tasks, tids=None):
 
 
 def review_passed(repo, cfg, tasks, tid):
-    """--ready용: 검토가 끝나 통과했는가 → (bool, 아니면 이유). status review는 검토 워커를 띄운 직후부터라 그것만으로는 통과가 아니다.
-    마지막 검토 투입 뒤에 구현 투입(보완)이 없고, 그 검토 뒤의 마지막 실적(route_feedback.tsv)이 pass·minor여야 한다."""
-    import routing
-    t = tasks.get(tid) or {}
-    if t.get("review") is False or not kitlib.cfg_get(cfg, "flow.auto_review", True):
+    """--ready용: 검토가 끝나 통과했는가 → (bool, 아니면 이유)."""
+    if (tasks.get(tid) or {}).get("review") is False or not kitlib.cfg_get(cfg, "flow.auto_review", True):
         return True, ""
-    rows = [r for r in routing.read_dispatch(repo, set(tasks)) if r["kit_id"] == tid]
-    rv = [r for r in rows if r["mode"] == "review"]
-    if not rv:
-        return False, "검토 투입 기록 없음"
-    last = rv[-1]
-    # 순서는 dispatch.tsv 줄 순서로 본다(시각은 초 단위라 같은 초의 검토·보완을 가르지 못한다)
-    li = max(i for i, r in enumerate(rows) if r is last)
-    if any(r["mode"] != "review" for r in rows[li + 1:]):
-        return False, "마지막 검토 뒤에 보완 투입이 있다(다시 검토 전)"
-    # 판정은 그 검토 투입의 것이어야 한다: dispatch ID가 적힌 판정은 ID로 묶는다. ID 없는 기록(손으로 남긴 판정·예전 기록)은
-    # 시각으로 본다 — 검토는 투입한 그 초에 끝나지 않으므로 같은 초의 판정은 이전 차수 것이다
-    fb = [f for f in routing.read_feedback(repo) if f["kit_id"] == tid
-          and (f["did"] == last["did"] if f.get("did") else f["ts"] > last["ts"])]
-    if not fb:
-        return False, "검토 판정 기록 없음(검토 진행 중이거나 보고 미처리)"
-    if fb[-1]["score"] < 0.7:
-        return False, "마지막 검토 판정이 차단"
-    return True, ""
+    return approval.review_state(repo, cfg, tasks, tid)[:2]
 
 
 def plan_order(repo, cfg, tasks, tids=None):
@@ -285,23 +257,24 @@ def gate_slot(common, root, slug, check, cap):
     g = common / "gate"
     held, wt = [], root / slug
     try:
-        if cap <= 1:
-            held.append(_flock(g / ".lock"))
-            held.append(_flock(g / f"wt-{slug}.lock"))      # 설정이 다른 실행(동시 실행 켬)과도 같은 워크트리에서 겹치지 않게
-        elif not check:
-            held.append(_flock(g / f"wt-{slug}.lock"))
-        else:
-            names = [slug] + [f"{slug}.c{i}" for i in range(1, cap)]
-            while True:
-                for n in names:
-                    f = _flock(g / f"wt-{n}.lock", block=False)
-                    if f is not None:
-                        held.append(f)
-                        wt = root / n
+        with kitlib.run_paused():      # 앞 관문이 끝나기를 기다리는 동안 업그레이드를 막지 않는다
+            if cap <= 1:
+                held.append(_flock(g / ".lock"))
+                held.append(_flock(g / f"wt-{slug}.lock"))      # 설정이 다른 실행(동시 실행 켬)과도 같은 워크트리에서 겹치지 않게
+            elif not check:
+                held.append(_flock(g / f"wt-{slug}.lock"))
+            else:
+                names = [slug] + [f"{slug}.c{i}" for i in range(1, cap)]
+                while True:
+                    for n in names:
+                        f = _flock(g / f"wt-{n}.lock", block=False)
+                        if f is not None:
+                            held.append(f)
+                            wt = root / n
+                            break
+                    if held:
                         break
-                if held:
-                    break
-                time.sleep(float(os.environ.get("KIT_GATE_POLL", 2)))
+                    time.sleep(float(os.environ.get("KIT_GATE_POLL", 2)))
         yield wt
     finally:
         for f in held:
@@ -511,6 +484,16 @@ def flaky_add(common, tid, kind, tests):
         pass
 
 
+FLAKY_NEVER = ["*concurren*", "*thread*safe*", "*data_race*", "*deadlock*", "*security*", "*integrity*"]
+
+
+def flaky_never(cfg, test):
+    """따로 다시 돌려 통과해도 넘기지 않을 시험인가(flow.gate.flaky_never: 시험 ID의 glob. 대소문자를 가리지 않는다. 빈 목록이면 모두 넘긴다)."""
+    import fnmatch
+    pats = kitlib.cfg_get(cfg, "flow.gate.flaky_never", None)
+    return any(fnmatch.fnmatchcase(test.lower(), str(p).lower()) for p in (FLAKY_NEVER if pats is None else kitlib.as_list(pats)) if str(p).strip())
+
+
 def flaky_stats(common, since=0):
     """흔들린 시험 → [(시험, 횟수, 마지막 시각, 작업들)] 많이 흔들린 것부터."""
     by = {}
@@ -554,14 +537,14 @@ def killed(rc):
 def stage(repo, wt, name, cmd, limit, logdir, slot):
     """명령 하나를 run_logged로. (rc, 초, 로그 경로, 출력 끝)"""
     log = logdir / f"{name}.log"
-    env = None
     args = [str(T / "run_logged.sh"), str(limit), str(log), "--", "bash", "-c", cmd]
     if slot:
         args = [str(T / "slot.sh"), "test", "--"] + args
-        env = dict(os.environ, KIT_SLOT_CLASS=SLOT["cls"], KIT_SLOT_TAG=SLOT["tag"])     # 시험 자리는 관문 → 사전 시험 → 워커 순으로 받는다
     t0 = time.time()
-    try:
-        p = subprocess.run(args, cwd=str(wt), env=env, capture_output=True, text=True)
+    try:      # 한 시간 넘게 걸릴 수 있다: 그동안 키트 업그레이드를 막지 않는다(slot.sh·run_logged.sh는 부르는 꼴을 판 사이에 바꾸지 않는다)
+        with kitlib.run_paused():
+            env = dict(os.environ, KIT_SLOT_CLASS=SLOT["cls"], KIT_SLOT_TAG=SLOT["tag"]) if slot else None     # 시험 자리는 관문 → 사전 시험 → 워커 순으로 받는다
+            p = subprocess.run(args, cwd=str(wt), env=env, capture_output=True, text=True)
     except OSError as e:   # 실행기를 띄우지 못했다(Windows에서 bash를 못 찾음 등): 시험 실패(rc 1)가 아니라 중단(rc 2)으로 올린다
         return 127, time.time() - t0, log, f"{NO_RUNNER}({Path(str(args[0])).name}): {e}"
     return p.returncode, time.time() - t0, log, (p.stdout + p.stderr).strip()
@@ -730,8 +713,14 @@ def print_plan(pl, as_json=False):
     return 0
 
 
+def preload():
+    """관문이 끝날 때까지 쓸 모듈을 먼저 읽어 둔다: 시험이 도는 사이 키트가 바뀌어도 한 관문에서 두 판이 섞이지 않게(v0.35)."""
+    import handoff, harness, kit_update, rec, report, routing, setup, usage, worktree_sweep  # noqa: E401, F401
+
+
 def run_one(repo, cfg, tasks, tid, a):
     t = tasks.get(tid)
+    preload()
 
     check = bool(getattr(a, "check", False))   # 사전 시험: 합쳐서 build·test만 돌려 보고 아무것도 반영하지 않는다(검토 전에 쓴다)
     what = "사전 시험" if check else "관문"
@@ -768,6 +757,7 @@ def run_one(repo, cfg, tasks, tid, a):
     limit = int(kitlib.cfg_get(cfg, "flow.gate.timeout_s", 1500) or 1500)
     baseline_check = check and kitlib.cfg_get(cfg, "flow.gate.baseline_check", True)
     scope_block = str(kitlib.cfg_get(cfg, "flow.gate.scope", "warn")) == "block"
+    ap = {}
     merged_already = git(repo, "merge-base", "--is-ancestor", s, d, check=False).returncode == 0
     # 범위 밖 변경(교훈 L-08): 쓰기 범위·자기 증적 폴더 밖 파일
     ev_pat = str(kitlib.cfg_get(cfg, "paths.evidence", "docs/06_evidence/{id}/report.md"))
@@ -785,6 +775,9 @@ def run_one(repo, cfg, tasks, tid, a):
               (f" + {rem}" if rem and not a.no_push else ""))
         if outside:
             print(f"  범위 밖 변경 {len(outside)}개({'차단' if scope_block else '경고'}): " + ", ".join(outside[:5]))
+        if not check and not merged_already:
+            ap = approval.check(repo, cfg, tasks, tid, s, d)
+            print("  승인: " + (ap["line"] or "보지 않는 작업" if ap["ok"] else ("(멈춘다) " if ap["stop"] else "(경고) ") + ap["why"]))
         if check and test and not merged_already:
             sc = pretest_scope(cfg, t, GitTree(repo, s), git(repo, "diff", "--name-only", f"{d}...{s}", check=False).stdout.splitlines(), test, ev_root)
             print(f"  사전 시험 범위: {scope_text(sc)}" + (f"\n  실제 명령: {sc['cmd']}" if sc["cmd"] and not sc["full"] else "")
@@ -793,7 +786,7 @@ def run_one(repo, cfg, tasks, tid, a):
 
     def finish(commit, text):
         store.set_status(repo, cfg, tid, "merged")
-        kitlib.log_event(repo, "gate", tid, result="pass", commit=commit, text=text)
+        kitlib.log_event(repo, "gate", tid, result="pass", commit=commit, text=text, approved=ap.get("sha"), by=ap.get("by"))
         kitlib.log_event(repo, "status", tid, status="merged")
         rel = kitlib.release_merged_terminals(repo, cfg, tid)
         try:   # 추적표의 그 요구 행을 맞춘다(매니저가 문서를 열어 손으로 고치지 않게)
@@ -832,6 +825,11 @@ def run_one(repo, cfg, tasks, tid, a):
         return finish_already(d)
     if outside and scope_block:
         return stop(1, f"범위 밖 변경 {len(outside)}개: " + ", ".join(outside[:8]))
+    if not check and getattr(a, "approve", None):
+        approval.record(repo, tid, s, "hand", why=a.approve)
+    ap = {} if check else approval.check(repo, cfg, tasks, tid, s, d)      # 검토한 커밋을 병합하는가(줄에서 기다리기 전에 먼저 본다)
+    if ap.get("stop"):
+        return stop(approval.RC, f"{ap['why']} → {approval.ways(tid)}")
     common = kitlib.slots_dir(repo).parent                     # <공용 git>/orca-kit
     slug = re.sub(r"[^A-Za-z0-9._-]+", "-", dst)
     old_wt = common / "gate" / slug                            # v0.20.1까지의 자리(.git 아래). 남아 있으면 치운다
@@ -855,6 +853,12 @@ def run_one(repo, cfg, tasks, tid, a):
         outside = outside_files(repo, d, s, allow)
         if outside and scope_block:
             return stop(1, f"범위 밖 변경 {len(outside)}개: " + ", ".join(outside[:8]))
+        if not check:      # 기다리는 동안 브랜치가 움직였을 수 있다: 합칠 바로 그 커밋(s)으로 다시 본다
+            ap = approval.check(repo, cfg, tasks, tid, s, d)
+            if ap["stop"]:
+                return stop(approval.RC, f"{ap['why']} → {approval.ways(tid)}")
+            if not ap["ok"]:
+                print(f"[참고] {tid}: {ap['why']} (flow.gate.approval: warn이라 진행한다)")
         for stale in (old_wt, old_wt.with_name(old_wt.name + ".base")):
             if stale != wt and (stale / ".git").exists():
                 git(repo, "worktree", "remove", "--force", str(stale), check=False)
@@ -921,6 +925,12 @@ def run_one(repo, cfg, tasks, tid, a):
                 if ft and len(ft) <= flaky_max and "{tests}" in tmpl:
                     rcmd = "export PYTEST_XDIST_AUTO_NUM_WORKERS=1; " + tmpl.replace("{tests}", " ".join(shlex.quote(x) for x in ft))
                     rc2, sec2, log2, _o2 = stage(repo, wt, "test-rerun", rcmd, limit, logdir, False)
+                    never = [x for x in ft if flaky_never(cfg, x)]
+                    if rc2 == 0 and not no_tests_ran(log2) and never:
+                        flaky_add(common, tid, "check" if check else "gate", ft)
+                        return stop(6, f"떨어진 시험 {len(ft)}개가 따로 다시 돌리니 통과했지만, 그 가운데 {len(never)}개는 흔들림으로 넘기지 않는 시험이다"
+                                       f"({', '.join(x[-60:] for x in never[:3])}{' …' if len(never) > 3 else ''}; flow.gate.flaky_never) — 동시성·보안·무결성 결함은 혼자 돌리면 통과할 수 있다 · "
+                                       f"HEAD {head[:9]} · 처음 로그 {log} · 다시 돌린 로그 {log2}")
                     if rc2 == 0 and not no_tests_ran(log2):
                         flaky += ft
                         flaky_add(common, tid, "check" if check else "gate", ft)
@@ -977,12 +987,13 @@ def run_one(repo, cfg, tasks, tid, a):
             rows = "".join(f"| {n} | 통과 | {sec:.0f}초 | `{c}` |\n" for (n, _, sec), c in zip(res, [c for c in (build, test, smoke) if c]))
             p.write_text(f"# 병합 관문 기록: {src} → {dst}\n\n- 작업: {tid} {t.get('title', '')}\n- 시각: {time.strftime('%Y-%m-%d %H:%M:%S')}\n"
                          f"- 병합 커밋(시험 대상 HEAD): `{head}`\n- 원천: `{src}` `{s[:9]}` · 대상: `{dst}` `{d[:9]}`\n"
-                         f"- 도구: orchestration/tools/gate.py(판단 없이 순서만)\n\n| 단계 | 결과 | 걸린 시간 | 명령 |\n|---|---|---|---|\n{rows}"
+                         f"- 승인: {ap.get('line') or ap.get('why') or '보지 않는 작업(검토 없이 가는 작업이거나 flow.gate.approval: off)'}\n- 도구: orchestration/tools/gate.py(판단 없이 순서만)\n\n| 단계 | 결과 | 걸린 시간 | 명령 |\n|---|---|---|---|\n{rows}"
                          + (f"\n범위 밖 변경(경고): {', '.join(outside)}\n" if outside else "")
                          + ("\n흔들린 시험(처음에 떨어졌고, 그 시험만 따로 다시 돌려 통과):\n" + "".join(f"- `{x}`\n" for x in flaky) if flaky else ""), encoding="utf-8")
             git(wt, "add", "--", str(rec))
             git(wt, "commit", "-q", "-m", f"[{l1}] {src} 병합 관문 기록{co}")
         new = git(wt, "rev-parse", "HEAD")
+        loc = git(repo, "rev-parse", "-q", "--verify", f"refs/heads/{dst}", check=False).stdout.strip()     # 아래 확인보다 먼저 읽는다: 반영은 이 값에서만 옮긴다
         try:
             now_tip = tip(repo, rem if not a.no_push else "", dst)
         except RuntimeError as e:
@@ -1007,7 +1018,11 @@ def run_one(repo, cfg, tasks, tid, a):
             if m2.returncode != 0:
                 return stop(4, f"{dst}({w})에 빨리 감기로 반영하지 못했다: {(m2.stderr or m2.stdout).strip()[:200]} (관문 커밋 {new[:9]})")
         else:
-            git(repo, "update-ref", f"refs/heads/{dst}", new, git(repo, "rev-parse", "-q", "--verify", f"refs/heads/{dst}", check=False).stdout.strip() or "")
+            # 확인과 반영 사이에 남의 커밋이 들어왔으면 git이 거절한다(loc가 비었으면 '아직 없어야 한다'는 뜻). 지금 값을 다시 읽어 주면 그 커밋을 덮어쓴다
+            u = git(repo, "update-ref", f"refs/heads/{dst}", new, loc, check=False)
+            if u.returncode != 0:
+                return stop(4, f"{dst}가 반영 직전에 움직였다({loc[:9] or '없음'} → {git(repo, 'rev-parse', '-q', '--verify', f'refs/heads/{dst}', check=False).stdout.strip()[:9]}). "
+                               f"다시 돌린다(관문 커밋 {new[:9]}은 반영하지 않았다)")
         pushed = ""
         if rem and not a.no_push:
             p = git(repo, "push", "-q", rem, f"{new}:refs/heads/{dst}", check=False)
@@ -1015,7 +1030,12 @@ def run_one(repo, cfg, tasks, tid, a):
                 return stop(4, f"로컬 {dst}는 {new[:9]}로 옮겼지만 {rem} push 실패: {(p.stderr or p.stdout).strip()[:200]}")
             pushed = f" · {rem} 반영"
         git(wt, "checkout", "-q", "--detach", new)
-    return finish(new, f"{src} → {dst} {new[:9]} · {summary}{pushed}" + (f" · 범위 밖 변경 {len(outside)}개(경고)" if outside else ""))
+        try:      # 관문이 도는 동안 작업 브랜치에 붙은 커밋은 이 병합에 없다: merged로 닫히면서 조용히 빠지지 않게 알린다
+            late = git(repo, "rev-list", "--count", f"{s}..{tip(repo, rem, src)}", check=False).stdout.strip()
+        except RuntimeError:
+            late = "?"
+        late = f" · [주의] 관문이 도는 동안 {src}에 붙은 커밋 {late}개는 들어가지 않았다" if late not in ("", "0") else ""
+    return finish(new, f"{src} → {dst} {new[:9]} · {summary}{pushed}" + (f" · 범위 밖 변경 {len(outside)}개(경고)" if outside else "") + late)
 
 
 def clean_tail(log):
@@ -1055,6 +1075,7 @@ def main(argv=None):
     ap.add_argument("--check", action="store_true", help="사전 시험: 통합 브랜치에 합친 상태로 build·test만 돌리고 아무것도 반영하지 않는다(검토 투입 전)")
     ap.add_argument("--dry-run", dest="dry_run", action="store_true")
     ap.add_argument("--no-push", dest="no_push", action="store_true")
+    ap.add_argument("--approve", metavar="까닭", help="지정한 작업의 지금 커밋을 직접 확인했다고 적고 병합한다(검토 판정·마스터 승인 대신. 누가 왜인지 적는다)")
     ap.add_argument("--force", action="store_true", help="status가 review·running이 아니어도 돈다")
     ap.add_argument("--flaky", action="store_true", help="흔들린 시험(떨어졌다가 따로 다시 돌려 통과한 것) 목록 — 최근 7일")
     ap.add_argument("--repo"), ap.add_argument("--config")
@@ -1063,6 +1084,8 @@ def main(argv=None):
     repo = kitlib.repo_root(a.repo)
     cfg = kitlib.load_config(repo, a.config)
     _, tasks = kitlib.all_tasks(repo, cfg)
+    if a.approve is not None and (not a.tasks or a.ready or a.plan or a.check or not a.approve.strip()):
+        ap.error("--approve는 작업 ID를 주고 실제로 병합할 때만, 까닭과 함께 쓴다")
     if a.flaky:
         rows = flaky_stats(kitlib.slots_dir(repo).parent, time.time() - 7 * 86400)
         if not rows:

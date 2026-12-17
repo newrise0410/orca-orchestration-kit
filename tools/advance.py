@@ -34,6 +34,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import approval  # noqa: E402
 import kitlib  # noqa: E402
 import report  # noqa: E402
 import routing  # noqa: E402
@@ -586,6 +587,12 @@ def accept(repo, cfg, a):
         except Exception:  # noqa: BLE001 — 카드를 못 써도 결정은 기록·병합한다
             pass
         kitlib.log_event(repo, "advance:상한", tid, stage="accept", text=lim, by="master")
+        try:      # 이 결정은 지금 이 커밋에 대한 것이다. 뒤에 구현 커밋이 더 붙으면 관문이 멈추고 다시 묻는다
+            sha = approval.tip(repo, kitlib.git_remote(cfg), str(t.get("branch") or ""))
+        except RuntimeError:
+            sha = ""
+        if sha:
+            approval.record(repo, tid, sha, "accept", why=lim)
         try:
             import rec
             rrc, rline = rec.decide(repo, cfg, f"{tid}: 검토 회차 상한 → 남은 지적을 한계로 적고 병합한다. 한계: {lim}", task=tid, area="요구", by="마스터",
@@ -984,6 +991,25 @@ def _run_advance(repo, cfg, wr, flow, max_age, lim, a, heads=None):
             note("자동", tid, "구현 통과 → 사전 시험을 배경에 맡겼다(끝나면 다음 바퀴가 결과를 받아 검토를 낸다)", message=mid, did=did)
         return None
 
+    def approval_of(tid):
+        try:
+            return approval.check(repo, cfg, kitlib.all_tasks(repo, cfg)[1], tid)
+        except RuntimeError:      # 로컬과 원격이 갈라졌다: 관문이 제 이유로 멈춘다
+            return {}
+
+    def approve(tid, t_, did, hd):
+        """검토 통과를 그 검토가 본 커밋에 묶는다(approval.py). 커밋을 알 수 없으면 적지 않는다(관문이 '견주지 못했다'고 적고 진행한다)."""
+        if a.dry_run:
+            return
+        try:
+            s_, d_ = (approval.tip(repo, kitlib.git_remote(cfg), str(t_.get(k) or "")) for k in ("branch", "base"))
+        except RuntimeError:
+            s_ = d_ = ""
+        approval.revoke(repo, tid)      # 앞 회차의 승인은 끝났다
+        sha = approval.reviewed_commit(repo, tid, did, (hd or {}).get("target"), s_, d_)
+        if sha:
+            approval.record(repo, tid, sha, "review", did=did)
+
     def gate(tid, lead, **ev):
         """flow.auto_gate면 병합 관문(gate.py) 대상에 넣는다(여러 개면 루프 끝에 비겹침 순으로 실행).
         관문 대상이 아닌 작업(L0 공통 등: gate.py가 받지 않는다)은 관문으로 보내지 않고 닫는 길을 안내한다."""
@@ -998,6 +1024,10 @@ def _run_advance(repo, cfg, wr, flow, max_age, lim, a, heads=None):
         if hr:   # 보류된 작업은 관문에 세우지 않는다(검토·보완 투입과 같은 규칙). 현장: '선행 관문 뒤에 병합'으로 묶어 둔 작업이 다음 바퀴에 같이 병합될 뻔했다
             note("판단", tid, f"{lead} → 보류 중(hold: {hr})이라 병합 관문을 내지 않았다. 보류를 풀고 "
                  f"python3 orchestration/tools/jobs.py --requeue {tid} gate (또는 orchestration/tools/gate.py {tid})", **ev)
+            return True
+        ap_ = {} if a.dry_run else approval_of(tid)
+        if ap_.get("stop"):      # 줄에 세우기 전에 본다: 한 시간을 기다린 관문이 이 까닭으로 멈추지 않게
+            note("판단", tid, f"{lead} → 병합 관문을 내지 않았다: {ap_['why']} → {approval.ways(tid)}", **ev)
             return True
         pending_gates.append((tid, lead, ev))
         return True
@@ -1229,7 +1259,7 @@ def _run_advance(repo, cfg, wr, flow, max_age, lim, a, heads=None):
             mark()
             continue
         p = parse(m)
-        card_of(tid, mode, r, p, did)
+        hd = card_of(tid, mode, r, p, did)
         stat = str(t.get("status", "")).lower()
         if mode == "review":
             if stat != "review":
@@ -1239,10 +1269,13 @@ def _run_advance(repo, cfg, wr, flow, max_age, lim, a, heads=None):
             if p["verdict"] == "통과":
                 verdict = "minor" if (p["m"] or 0) > 0 else "pass"
                 rc, o = run_tool([sys.executable, str(T / "models.py"), "feedback", tid, verdict, "--dispatch", did, "--note", f"advance: 검토 {r['title']} 통과"], a.dry_run)
+                approve(tid, t, did, hd)
                 if not gate(tid, f"검토 통과(실적 {verdict})", message=mid, did=did, verdict=verdict):
                     note("판단", tid, f"검토 통과(실적 {verdict}) → 병합 관문(tools/gate.py {tid} — build → 전체 시험 → 반영을 한 번에. flow.auto_gate를 켜면 자동)",
                          message=mid, did=did, verdict=verdict)
             elif p["verdict"] == "차단":
+                if not a.dry_run:
+                    approval.revoke(repo, tid)
                 cats = p["categories"]
                 verdict = "major"
                 args = [sys.executable, str(T / "models.py"), "feedback", tid, verdict, "--dispatch", did, "--note", f"advance: 검토 {r['title']} 차단 H {p['h'] if p['h'] is not None else '?'}"]

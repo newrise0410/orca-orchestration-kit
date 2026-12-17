@@ -185,4 +185,10 @@
 - (v0.34.0) auto는 도는 작업이 없고, 메인 체크아웃이 기본 브랜치에 있고, 바꿀 파일에 커밋하지 않은 변경이 없고, 손으로 합칠 파일이 없을 때만 적용한다. 오케스트레이션을 `project.main_branch`가 아닌 브랜치에서 돌리는 저장소는 `update.branch`에 그 브랜치를 적는다(적지 않으면 계속 기다린다). 새로 떨어진 점검이 있으면 되돌린다. 커밋은 로컬에만 하고 push하지 않는다. 먼저 써 볼 프로젝트 하나만 `update.delay_h: 0`, 나머지는 24(기본)로 둔다.
 - (v0.34.0) 다음 판부터는 `kit_update.py --apply`로 적용할 수 있다(점검 · 되돌리기 · 키트 경로만 커밋까지 한 번에). 확인: `python3 orchestration/tools/kit_update.py`.
 - (v0.34.1) **배경 실행기를 손으로 비우거나 끝내지 않아도 된다.** 적용한 뒤 다음 `advance.py --tick`들이 알아서 새 실행기로 바꾸고, 도는 관문·사전 시험은 이어받는다. 처음 한 번은 적용 전에 시작한 관문·사전 시험이 모두 끝난 뒤의 바퀴에서 바뀐다(그 일들은 종료 코드를 남기지 않는 옛 `gate.py`다. 그동안 새로 띄우는 일은 새 `gate.py`라 기다리지 않는다). 그전에 실행기를 손으로 끝내면 전처럼 도는 일을 잃는다. 확인: `python3 orchestration/tools/jobs.py` — 아직이면 "실행기가 키트를 올리기 전 코드로 돈다"가 나온다. v0.33.0의 "줄이 한 번 비어야"는 이 판부터 해당하지 않는다.
-- 커밋: `[L0] orchestration kit v0.34.1 upgrade`(apply 출력의 경로만)
+- (v0.35.0) **병합 관문이 새로 멈추는 경우가 있다(rc 7).** 검토 통과나 마스터의 '한계를 적고 병합' 뒤에 구현 커밋이 더 붙었으면 병합하지 않고 `[판단] … 병합 관문을 내지 않았다: 승인한 커밋 … 뒤에 검토하지 않은 커밋 n개`로 알린다. 풀 길은 셋이다: 다시 검토한다(`launch.sh --review --suffix <r번호> <ID>`) · 마스터가 그 커밋까지 받기로 하면 `advance.py --accept <ID> --limits '…'`를 다시 낸다 · 직접 확인한 사람이 `jobs.py --requeue <ID> gate --approve '<누가·왜>'`. 통합 브랜치를 합친 병합과 증적 커밋은 멈추지 않는다. 보기: `python3 orchestration/tools/approval.py <ID>`. 알리기만 하려면 `kit.yaml`에 `flow.gate.approval: warn`(끄기 `off`).
+- (v0.35.0) **검토 없이 손으로 병합하던 작업**(`gate.py <ID>`)도 같은 확인을 받는다. 작업에 `review: false`가 있거나 `flow.auto_review`가 꺼져 있으면 보지 않는다. 그 밖에는 `gate.py <ID> --approve '<까닭>'`. 올리기 전에 통과한 검토는 커밋 기록이 없을 수 있는데, 멈추지 않고 관문 기록에 '견주지 못했다'고 적는다.
+- (v0.35.0) **동시성·보안·무결성 시험은 흔들림으로 넘기지 않는다(rc 6).** 떨어진 시험 이름이 `flow.gate.flaky_never`(기본: `*concurren*` · `*thread*safe*` · `*data_race*` · `*deadlock*` · `*security*` · `*integrity*`)에 맞으면 따로 돌려 통과해도 멈춘다. 프로젝트의 그런 시험 이름을 더하고, 전처럼 모두 넘기려면 `[]`.
+- (v0.35.0) **다음 판부터 긴 관문을 기다리지 않고 적용된다.** 이번에 올릴 때 이미 돌고 있는 관문은 옛 판이라 잠금을 쥐고 있다 — 이번 한 번은 전처럼 관문 사이에 올리거나 `--no-lock`을 쓴다.
+- (v0.35.0) 통합 브랜치가 관문의 마지막 순간에 움직이면 덮어쓰지 않고 rc 4로 멈춘다(`jobs.py --requeue <ID>`). 통합 브랜치가 `project.main_branch`인 작업은 키트 적용 커밋도 그 브랜치를 움직인다.
+- (v0.35.0) 새 파일 `orchestration/state/approvals.json`은 Git에 넣지 않는다(`.gitignore`는 upgrade가 맞춘다).
+- 커밋: `[L0] orchestration kit v0.35.0 upgrade`(apply 출력의 경로만)
