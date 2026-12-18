@@ -1252,6 +1252,17 @@ def _run_advance(repo, cfg, wr, flow, max_age, lim, a, heads=None):
                     gate_result(j["tid"], str(meta.get("lead") or "배경 병합 관문"), int(j.get("rc") or 0), j.get("out") or "", **(meta.get("ev") or {}))
         except Exception as e:  # noqa: BLE001
             out.append(f"[참고] 배경 작업 줄을 읽지 못했다({str(e)[:120]}) → python3 orchestration/tools/jobs.py")
+        try:      # 통합 시험(v0.38, inttest.py)의 결과: 떨어지면 [판단] — 원인 반영을 되돌리거나 보완 작업을 낸다
+            for j in jobs_mod.take_done(repo, "full", pop=not a.dry_run):
+                b_, rc_, o_ = j["tid"], int(j.get("rc") or 0), (j.get("out") or "").strip()
+                if rc_ == 0:
+                    out.append(f"[자동] {b_}: 통합 시험 통과 — " + (o_.splitlines()[-1] if o_ else ""))
+                else:
+                    note("판단", b_, f"통합 시험 실패(rc {rc_}) — 통합 브랜치에 작업끼리 만나 깨진 것이 들어왔다. 아래 '그 사이 들어온 반영'에서 원인을 찾아 "
+                                    f"되돌리거나 보완 작업을 낸다(main에는 올라가지 않는다: 모듈 게이트가 gate.py --full로 막는다)\n"
+                         + "\n".join(o_.splitlines()[-18:]))
+        except Exception as e:  # noqa: BLE001
+            out.append(f"[참고] 통합 시험 결과를 읽지 못했다({str(e)[:120]})")
     if not a.message:      # 앞 작업 대기(rc 9): 앞 작업이 모두 병합됐으면 관문을 다시 세운다
         try:
             ga = store.kv_get(repo, "gate_after", {}) or {}
@@ -1532,6 +1543,23 @@ def _run_advance(repo, cfg, wr, flow, max_age, lim, a, heads=None):
             if not a.dry_run:
                 if bg and not a.message and not cut and not a.since:
                     jobs_mod.prune(repo, job_keys)
+                    try:      # 통합 시험 세우기(v0.38): 관문이 바뀐 모듈의 시험만 도는 통합 브랜치의 끝을 주기적으로 전체 시험한다
+                        import inttest
+                        from approval import tip as tip_of
+                        for b_ in inttest.branches(repo, cfg, kitlib.all_tasks(repo, cfg)[1]):
+                            if jobs_mod.pending(repo, "full", b_):
+                                continue
+                            try:
+                                tip_ = tip_of(repo, kitlib.git_remote(cfg), b_)
+                            except Exception:  # noqa: BLE001 — 브랜치가 없다
+                                continue
+                            why_ = inttest.due(repo, cfg, b_, tip_)
+                            if why_:
+                                _, new_ = jobs_mod.enqueue(repo, "full", b_, why=why_)
+                                if new_:
+                                    out.append(f"[자동] {b_}: 통합 시험을 배경 줄에 세웠다({why_})")
+                    except Exception as e:  # noqa: BLE001
+                        out.append(f"[참고] 통합 시험을 세우지 못했다({str(e)[:120]})")
                 jobs_mod.ensure_runner(repo)
             jb = jobs_mod.brief(jobs_mod.snapshot(repo))
             if jb:

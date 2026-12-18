@@ -25,7 +25,23 @@ mkdir -p "$D" && D=$(cd "$D" && pwd -P)      # 도구는 정리된 경로(git �
 t0=$(date +%s)
 echo "묶음 ${#parts[@]}개(${parts[*]}) · 함께 ${jobs}개 · 작업 폴더 $D"
 export S D
-printf '%s\n' "${parts[@]}" | xargs -P "$jobs" -I '{}' bash -c 's=$(date +%s); bash "$S/$1.sh" "$D/$1" > "$D/$1.log" 2>&1; rc=$?; echo "$rc $(( $(date +%s) - s ))" > "$D/$1.rc"' _ '{}'
+# KIT_SMOKE_PART_MIN(분, 기본 0 = 끔): 묶음 하나가 이만큼 넘게 돌면 마지막 출력과 도는 프로세스를 보이고 끝낸다.
+# CI의 작업 시간 제한에 걸려 취소되면 로그가 남지 않는다(macOS field1, v0.37.0) — 그 전에 어디서 멈췄는지 남긴다
+runpart() {
+  local s p lim rc; s=$(date +%s); lim=$(( ${KIT_SMOKE_PART_MIN:-0} * 60 ))
+  bash "$S/$1.sh" "$D/$1" > "$D/$1.log" 2>&1 & p=$!
+  while kill -0 "$p" 2>/dev/null; do
+    if [ "$lim" -gt 0 ] && [ $(( $(date +%s) - s )) -ge "$lim" ]; then
+      { echo "== $1: ${KIT_SMOKE_PART_MIN}분을 넘겨 멈춘다 — 마지막 출력"; tail -40 "$D/$1.log"
+        echo "== $1: 도는 프로세스"; ps -ax -o pid,ppid,etime,command | grep -F "$D/$1" | grep -v grep | cut -c1-240 | head -40; } >&2
+      pkill -f "$D/$1" 2>/dev/null; kill "$p" 2>/dev/null; echo "  FAIL $1: ${KIT_SMOKE_PART_MIN}분을 넘겨 멈췄다(KIT_SMOKE_PART_MIN)" >> "$D/$1.log"; break
+    fi
+    sleep 5
+  done
+  wait "$p"; rc=$?; echo "$rc $(( $(date +%s) - s ))" > "$D/$1.rc"
+}
+export -f runpart
+printf '%s\n' "${parts[@]}" | xargs -P "$jobs" -I '{}' bash -c 'runpart "$1"' _ '{}'
 pass=0; fail=0; broken=0
 for n in "${parts[@]}"; do
   read -r rc sec < "$D/$n.rc" 2>/dev/null || { rc="?"; sec="?"; }

@@ -46,6 +46,7 @@
 | 전체 시험 동시 수 제한 | `orchestration/tools/slot.sh test -- <시험 명령>` (줄은 status.py의 '슬롯 대기'·'슬롯 줄', 수는 kit.yaml `slots.test`) |
 | 무거운 자리의 차례 정하기(마스터가 정한 순서) | `orchestration/tools/slot.sh --order <이름> <ID> <ID> …` — 같은 부류 안에서는 적힌 순서가 먼저. `--order <이름>`은 순서와 대기를 보이고 `-`는 지운다 |
 | 관문이 rc 127 '명령 파일은 워크트리에 있다'로 멈춤(`[판단]`) | 실행 환경(컨테이너 마운트 등)이 옛 워크트리를 본다. 환경을 다시 띄우고 `jobs.py --requeue <ID>`. 되풀이되면 kit.yaml `flow.gate.env_reset_cmd`에 재기동 명령을 적는다 |
+| `[판단] <통합 브랜치>: 통합 시험 실패` | 관문은 통합 브랜치로 갈 때 바뀐 모듈의 시험만 돈다 — 작업끼리 만나 깨진 것이다. 출력의 '그 사이 들어온 반영'에서 원인을 찾아 되돌리거나(`git revert -m 1 <반영 커밋>`을 작업으로) 보완 작업을 낸다. 떨어진 끝은 움직일 때까지 다시 돌지 않는다. 손으로 다시: `gate.py --full <통합 브랜치>`. 그 브랜치를 main에 올리지 않는다 |
 | 정리에서 옮겨 둔 원자료 찾기 | `<git 공용>/orca-kit/kept/<워크트리 이름>/`(KEPT.txt에 어느 작업 것인지). 정리 기록은 `orchestration/state/sweep.log`의 `kept=` |
 | 작업의 지금 상태(카드: 회차·열린 지적·결정·다음 행동) | `python3 orchestration/tools/digest.py <ID>` — 지적 하나는 `'<ID>#H2'`, 보고서 머리 칸은 `<검토 ID> --head`. 상한 1.5천 자(`--full`은 절·앵커를 정했을 때만) |
 | 메일 한 건의 본문 | `python3 orchestration/tools/mail.py <msg_id>` (새 메일 요약은 `--tick`이 끝에 붙여 준다. `orca orchestration check`·`inbox --full`을 부르지 않는다) |

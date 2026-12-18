@@ -42,6 +42,8 @@ export KIT_GATE_SYNC=1
 # 가벼운 작업 경로·묶음 관문(v0.36)도 끈다: 앞의 시험들은 작은 변경도 사전 시험 → 검토 → 관문을, 같은 통합 브랜치의 관문은 하나씩 도는 것을 본다.
 # 켜고 보는 시험은 [kf13] light·after·batch·runner·reland
 export KIT_LIGHT=off KIT_GATE_BATCH=0
+# 통합 브랜치로 가는 관문의 시험 좁히기(v0.38)도 끈다: 앞의 시험들은 관문이 전체 시험을 도는 것을 본다. 켜고 보는 시험은 [kf13] inttest
+export KIT_GATE_TEST_SCOPE=full
 # 이 장비의 진짜 임시 폴더는 건드리지 않는다(쉬는 시험 임시 폴더 정리 · 임시 폴더 여유 경고는 [kf7]에서 만든 자리로 본다)
 export KIT_NO_TMP_SWEEP=1 KIT_TMP_WARN_PCT=0
 # 장비의 실제 부하도 보지 않는다: 부하가 높으면 관문의 동시 실행이 하나로 줄어, 함께 도는 것을 보는 시험이 떨어진다(부하 시험은 제 파일을 따로 준다)

@@ -46,3 +46,5 @@ jobs:
         run: brew install --quiet flock
       - run: git config --global init.defaultBranch main
       - run: bash tests/smoke.sh -v ${{ matrix.part }}
+        env:
+          KIT_SMOKE_PART_MIN: "30"     # 작업 제한(40분) 전에 멈춘 묶음의 마지막 출력을 남긴다

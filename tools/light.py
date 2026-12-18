@@ -30,6 +30,7 @@ from pathlib import Path, PurePosixPath
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import kitlib  # noqa: E402
 
+KIT_STATE = ".orca-kit/"       # 키트 설치·업그레이드 기록(시험이 읽지 않는다): 업그레이드 커밋에 관문이 다시 돌지 않게(v0.37.1)
 DOCS_PATHS = ["**/*.mp4", "**/*.webm", "**/*.mov", "**/*.mkv"]     # 영상 결과물(시험이 읽지 않는다)
 NAMES = {"docs": "코드 변경 없음", "tool": "배포되지 않는 경로", "small": "작은 코드 변경"}
 
@@ -64,7 +65,7 @@ def docs_set(cfg):
     pc = kitlib.cfg_get(cfg, "flow.pretest", None)
     pc = pc if isinstance(pc, dict) else {}
     ign = [str(x) for x in kitlib.as_list(pc.get("ignore"))] or list(gate.PRETEST_IGNORE)
-    return ign + [ev_root(cfg)] + conf(cfg)["docs_paths"]
+    return ign + [ev_root(cfg), KIT_STATE] + conf(cfg)["docs_paths"]
 
 
 def is_docs(cfg, files):

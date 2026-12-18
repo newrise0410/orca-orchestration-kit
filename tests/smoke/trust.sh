@@ -15,9 +15,11 @@ os.chdir(R)
 ENV = dict(os.environ, KIT_GATE_ROOT=str(W / (NAME + "-gr")), KIT_NO_SWEEP="1", KIT_NO_FETCH="1", KIT_NO_CLI_UPDATE="1", ORCA_CLI_COMMAND=str(W.parent / "fake-orca-kf2"),
            FAKE2_INBOX=str(W / (NAME + "-inbox.json")), FAKE2_LOG=str(W / (NAME + "-orca.log")))
 T = "orchestration/tools/"
-if NAME in ("light", "after", "batch", "runner", "reland", "once"):    # v0.36: 가벼운 작업 경로·묶음 관문을 켜고 본다(lib.sh가 끈다)
+if NAME in ("light", "after", "batch", "runner", "reland", "once", "inttest"):    # v0.36: 가벼운 작업 경로·묶음 관문을 켜고 본다(lib.sh가 끈다)
     for k in ("KIT_LIGHT", "KIT_GATE_BATCH"):
         ENV.pop(k, None); os.environ.pop(k, None)
+if NAME == "inttest":       # v0.38: 통합 브랜치로 가는 관문의 시험 좁히기를 켜고 본다(lib.sh가 끈다)
+    ENV["KIT_GATE_TEST_SCOPE"] = os.environ["KIT_GATE_TEST_SCOPE"] = "affected"
 
 
 def g(*a, ok=True):
@@ -238,7 +240,7 @@ def t_lock():
                     pass
         else:
             names = subprocess.run(["lsof", "-p", str(pid), "-Fn"], capture_output=True, text=True).stdout.splitlines()
-        return any(re.search(r"/wt-[^/]*\.lock$", n) for n in names)
+        return any(re.search(r"/gate/(?:\.lock|wt-[^/]*\.lock)$", n) for n in names)     # 동시 실행 1(CI slots.test 1)이면 gate/.lock을 먼저 기다린다
     end = time.time() + 60
     while not waiting(q.pid) and q.poll() is None and time.time() < end:
         time.sleep(0.1)
@@ -507,6 +509,51 @@ def t_once():
     bare("O-5", "docs/06_evidence/O-5/demo.mp4", "v\n"); rc, o = tool("gate.py", "O-5"); assert rc == 0 and status("O-5") == "merged", (rc, o)
 
 
+def t_inttest():
+    """v0.38: 통합 브랜치로 가는 관문은 바뀐 모듈의 시험만 · main으로 가는 관문과 통합 시험(gate.py --full)은 전체 · 묶음 반영 전에 멈출 작업을 뺀다 · 줄이 길면 묶음을 키운다."""
+    import gate, inttest, kitlib, light
+    bconf()
+    d = yaml.safe_load(open("orchestration/kit.yaml")); d["flow"]["pretest"]["cmd"] = str(W / f"{NAME}-pytest") + " {tests}"
+    yaml.safe_dump(d, open("orchestration/kit.yaml", "w"), allow_unicode=True, sort_keys=False)
+    cfg = kitlib.load_config(R)
+    assert gate.gate_scoped(cfg, "int/api") and not gate.gate_scoped(cfg, "main") and light.is_docs(cfg, [".orca-kit/installed.json"])
+    c = {"flow": {"gate": {"batch": 4}}}
+    assert kitlib.gate_batch(c, 3) == 4 and kitlib.gate_batch(c, 9) == 8 and kitlib.gate_batch({"flow": {"gate": {"batch": 4, "batch_max": 6}}}, 9) == 6 \
+        and kitlib.gate_batch({"flow": {"gate": {"batch": 1}}}, 9) == 1
+    # 관문: 바뀐 모듈의 시험만 · test_scope full이면 전처럼 전체
+    task("S-1", review=False)
+    rc, o = tool("gate.py", "S-1"); assert rc == 0 and "관문 시험 범위" in o and "gate.py --full int/api" in o and status("S-1") == "merged" and runs()[-1] == "tests/api", (rc, o, runs())
+    task("S-2", review=False)
+    rc, o = tool("gate.py", "S-2", KIT_GATE_TEST_SCOPE="full"); assert rc == 0 and runs()[-1] == "tests" and "관문 시험 범위" not in o, (o, runs())
+    # 묶음: 반영 단계에서 멈출 작업(보류)은 후보에 넣지 않는다 · 후보 시험도 좁힌다
+    task("P-1", review=False); task("P-2", review=False, hold="손으로 멈춤"); task("P-3", review=False)
+    rc, o = tool("gate.py", "--batch", "P-1", "P-2", "P-3")
+    assert "P-2: hold" in o and "묶음에서 빼고 따로 돈다" in o and "[묶음] 관문 시험 범위" in o and status("P-1") == status("P-3") == "merged" and status("P-2") == "review", (rc, o)
+    # 통합 시험: 끝에서 전체 · 같은 끝은 다시 돌지 않는다
+    rc, o = tool("gate.py", "--full", "int/api"); assert rc == 0 and "통합 시험 통과" in o and runs()[-1] == "tests", (rc, o, runs())
+    rc, o = tool("gate.py", "--full", "int/api"); assert rc == 0 and "이미" in o, o
+    assert inttest.state(R)["int/api"]["ok_sha"] == tip("int/api") and inttest.due(R, cfg, "int/api", tip("int/api"), now=time.time() + 7200) == ""
+    later = time.time() + 7200
+    commit("int/api", ".orca-kit/installed.json", "{}\n", "[L0] 키트 업그레이드")       # 코드가 아닌 변경만: 돌리지 않고 통과로 적는다
+    assert inttest.due(R, cfg, "int/api", tip("int/api"), now=later) == "" and inttest.state(R)["int/api"]["ok_sha"] == tip("int/api")
+    commit("int/api", "api/X-9.txt", "BAD\n", "[X-9] 깨뜨림")      # 따로는 통과했지만 만나서 깨진 상태
+    assert inttest.due(R, cfg, "int/api", tip("int/api")) == "" and inttest.due(R, cfg, "int/api", tip("int/api"), now=later), "간격(60분)"
+    rc, o = tool("gate.py", "--full", "int/api"); assert rc == 1 and "통합 시험 실패" in o and "[X-9] 깨뜨림" in o, (rc, o)
+    assert inttest.due(R, cfg, "int/api", tip("int/api"), now=later) == ""      # 떨어진 끝은 움직일 때까지 다시 돌지 않는다
+    rc, o = tool("status.py"); assert "통합 시험" in o and "int/api: 실패" in o, o[-1500:]
+    # 바퀴가 세우고(배경 줄) 결과를 [판단]으로 올린다 — 묶음 반영이 중간에 멈춘 표시(mark_due)는 간격을 기다리지 않는다
+    if importlib.util.find_spec("fcntl"):
+        import jobs
+        inttest.mark_due(R, "int/api", "묶음 반영이 중간에 멈췄다(시험)")
+        rc, o = tool("advance.py", KIT_GATE_SYNC=""); assert "int/api: 통합 시험을 배경 줄에 세웠다(묶음 반영이 중간에 멈췄다(시험))" in o, o
+        end = time.time() + 90
+        while time.time() < end and not any(j["kind"] == "full" and j.get("state") == "done" for j in jobs._load(jobs.jobs_dir(R))):
+            time.sleep(1)
+        rc, o = tool("advance.py", KIT_GATE_SYNC=""); assert "[판단] int/api: 통합 시험 실패" in o and "[X-9] 깨뜨림" in o, o
+    commit("int/api", "api/X-9.txt", "ok\n", "[X-9] 고침")
+    rc, o = tool("gate.py", "--full", "int/api"); assert rc == 0 and inttest.state(R)["int/api"]["ok_sha"] == tip("int/api"), (rc, o)
+
+
 def t_envreset():
     """관문 단계가 rc 127인데 명령 파일은 관문 워크트리에 있다(컨테이너가 옛 경로를 마운트): 구현 탓이 아니다 — 재기동 명령이 없으면 [판단], 있으면 한 번 돌리고 다시."""
     flag = W / f"{NAME}-up"
@@ -523,7 +570,7 @@ def t_envreset():
 
 globals()["t_" + NAME]()
 PY
-t13="review base accept revoke before race flaky lock preload light after batch runner reland scope replay once envreset"
+t13="review base accept revoke before race flaky lock preload light after batch runner reland scope replay once envreset inttest"
 for n in $t13; do python3 "$K13/t.py" "$K13" "$R" "$K/skills/orca-orchestration-kit/scripts/kit.py" "$n" > "$K13/$n.out" 2>&1 & eval "p13_$n=$!"; done
 w13() { eval "wait \$p13_$1" || { tail -c 2500 "$K13/$1.out" >&2; return 1; }; }
 c13() { if w13 "$1" 2> "$K13/$1.err"; then ok "$2"; else bad "$2"; sed 's/^/      /' "$K13/$1.err"; fi; }
@@ -544,6 +591,7 @@ else echo "  skip 배경 줄 묶음: 파일 잠금 없음"; fi
 c13 scope "사전 시험 범위 flow.pretest.scope: imports — import를 거꾸로 따라가 닿는 시험 파일만, 대지 못한 파일은 모듈의 시험 폴더로, 어느 모듈에도 들지 않으면 전체(KF-113)"
 c13 once "light.review: once — 좁은 검토가 막은 뒤의 보완은 다시 검토하지 않는다(advance가 처리해도 · 매니저가 손으로 처리하고 관문을 바로 불러도) · 보완이 배포되는 경로를 건드렸으면 다시 검토"
 c13 envreset "관문 단계가 rc 127인데 명령 파일은 관문 워크트리에 있으면 구현 실패가 아니라 실행 환경 불일치로 본다 — flow.gate.env_reset_cmd가 없으면 [판단], 있으면 한 번 돌리고 다시 돌려 병합(KF: 컨테이너가 옛 워크트리 경로를 마운트)"
+c13 inttest "통합 브랜치로 가는 관문은 바뀐 모듈의 시험만 돈다(flow.gate.test_scope) — 통합 시험(gate.py --full)이 끝에서 전체를 돌리고, 코드가 아닌 변경만 들어오면 건너뛰고, 떨어지면 그 사이 반영을 보여 [판단] · main으로 가는 관문은 전체 · 묶음은 반영 단계에서 멈출 작업을 미리 뺀다 · 줄이 길면 묶음을 키운다(v0.38)"
 c13 replay "advance: 처리한 메일 기록을 처리한 순서로 남긴다 — ID 글자 순으로 잘라 새 메일이 빠지고 바퀴마다 다시 처리되던 것(현장: 회차 상한 보류·조사·마스터 질문이 2분마다) · 이미 판정한 검토 보고는 다시 판정하지 않는다"
 c13 reland "관문 도중 통합 브랜치가 움직였어도 들어온 커밋이 코드를 바꾸지 않았으면 다시 시험하지 않고 합쳐 반영한다(KF-108)"
 if python3 -c 'import fcntl' 2>/dev/null; then
