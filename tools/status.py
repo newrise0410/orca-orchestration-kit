@@ -977,8 +977,13 @@ def scope_flags(repo, cfg, tasks, n=None, extra=None, resolved=None):
     그 보완의 다음 검토가 다시 막기 전까지 알리지 않는다. 결정 뒤에도 같은 줄이 남아 정지 점검 세 줄 가운데 두 줄이 오탐이던 사례."""
     n = int(n or kitlib.cfg_get(cfg, "review.scope_escalate_after", 2) or 2)
     by = {}
-    for f in list(routing.read_feedback(repo)) + list(extra or []):
-        by.setdefault(f["kit_id"], []).append(f)
+    fb = list(routing.read_feedback(repo)) + list(extra or [])
+    # 한 투입(did)의 판정은 마지막 줄 하나로 센다: 같은 검토 보고를 다시 처리해 같은 판정이 여러 줄 쌓여도(v0.36.0까지의 처리 기록 결함)
+    # 차단 한 번이 '같은 계열 연속'으로 세지지 않는다. 손으로 고친 판정(같은 did로 다시 적은 것)은 고친 쪽이 남는다
+    last = {(f["kit_id"], f.get("did")): i for i, f in enumerate(fb) if f.get("did")}
+    for i, f in enumerate(fb):
+        if not f.get("did") or last[(f["kit_id"], f["did"])] == i:
+            by.setdefault(f["kit_id"], []).append(f)
     rows = routing.read_dispatch(repo, set(tasks))
     closed = _closed_decisions(repo)
     try:      # 병합 관문 줄에 서 있는 작업(대기·도는 중·받지 않은 결과): 결정이 나서 닫히는 중이다

@@ -124,7 +124,8 @@ def review_state(repo, cfg, tasks, tid):
     fb = [f for f in routing.read_feedback(repo) if f["kit_id"] == tid
           and (f["did"] == last["did"] if f.get("did") else f["ts"] > last["ts"])]
     if not fb:
-        return False, "검토 판정 기록 없음(검토 진행 중이거나 보고 미처리)", last
+        return False, (f"검토 판정 기록 없음(검토 진행 중이거나 보고 미처리 — 검토 보고를 손으로 처리했으면 판정을 적는다: "
+                       f"models.py feedback {tid} pass|minor --dispatch {last['did']})"), last
     if fb[-1]["score"] < 0.7:
         return False, "마지막 검토 판정이 차단", last
     return True, "", last

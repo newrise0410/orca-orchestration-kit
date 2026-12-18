@@ -12,7 +12,7 @@
 | 모델 라우팅 미리보기 | `python3 orchestration/tools/models.py plan` (투입 가능 전체) · `route <ID>` (근거·다음 후보) · `discover` (쓸 수 있는 구독·모델) |
 | 모델 실적·사용량 | `models.py stats` (모델별 결과 점수, 구독별 오늘·7일 사용량) |
 | 사용량 한도로 멈춘 워커 | 정지 점검의 `한도 정지` → `python3 orchestration/tools/quota_switch.py` (진행분을 `wip/<ID>-quota-*`에 보존 → 워커 정리 → 같은 워크트리에서 다른 구독으로 이어받기. 곧 풀리거나 검토 독립성을 못 지키면 대기). 미리 보기 `--dry-run` |
-| 자는 동안의 한도·멈춤 알림 | 운영을 시작할 때 한 번 `python3 orchestration/tools/quota_watch.py install` (Orca 예약 실행이 10분마다 사전 확인만 돌려, 한도 정지·한도 풀림·커밋 없음·긴 명령·확인 창 대기가 있으면 이 Run에 '예약 점검' 메일을 보낸다. 빈 변수 의심 rm 확인 창은 승인 ID를 알면 스스로 거절한다. 에이전트는 띄우지 않는다). 끝낼 때 `remove`. `stall_watch.py`는 같은 것의 다른 이름 |
+| 자는 동안의 한도·멈춤 알림 | 운영을 시작할 때 한 번 `python3 orchestration/tools/quota_watch.py install` (Orca 예약 실행이 10분마다 사전 확인만 돌려, 한도 정지·한도 풀림·커밋 없음·긴 명령·확인 창 대기가 있으면 이 Run에 '예약 점검' 메일을 보낸다. 빈 변수 의심 rm 확인 창은 승인 ID를 알면 스스로 거절한다. 에이전트는 띄우지 않는다). 끝낼 때 `remove`. 도는지는 `status`(마지막 사전 확인 시각 · 최근 실행의 오류). `stall_watch.py`는 같은 것의 다른 이름 |
 | 한도에 걸릴 구독을 미리 빼기 | `models.py cooldown <codex\|claude\|antigravity\|grok> --min 120 --reason '한도'` (라우팅은 Orca 잔여 한도를 보고 소진 구독을 스스로 뺀다: `models.py quota`) |
 | 이번만 모델 바꾸기 | `launch.sh --agent codex --model <id> --effort high <ID>` (작업에 고정: 항목에 `route: <카탈로그 키>`) |
 | status 갱신 | `python3 orchestration/tools/task_status.py <ID> review\|merged` |

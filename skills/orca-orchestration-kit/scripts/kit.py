@@ -788,14 +788,25 @@ def _dash_wait(url, cfg, secs):
         time.sleep(0.5)
 
 
+def _cmdline(pid):
+    """그 pid의 명령 줄(없으면 ''). Linux는 /proc, macOS·BSD는 ps — /proc가 없다(v0.36.0까지 macOS에서 --stop이 서버를 찾지 못했다)."""
+    try:
+        return Path(f"/proc/{int(pid)}/cmdline").read_bytes().replace(b"\0", b" ").decode("utf-8", "replace")
+    except (OSError, ValueError):
+        pass
+    try:
+        return subprocess.run(["ps", "-o", "command=", "-p", str(int(pid))], capture_output=True, text=True, timeout=10).stdout.strip()
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return ""
+
+
 def _serve_pid(pidfile):
     """PID 파일의 서버가 살아 있고 serve.sh가 맞으면 pid. 아니면 0(패턴으로 찾아 끄지 않는다: 자기 셸과도 맞는다)."""
     try:
         pid = int(pidfile.read_text().split()[0])
-        cmd = Path(f"/proc/{pid}/cmdline").read_bytes().replace(b"\0", b" ").decode("utf-8", "replace")
     except (OSError, ValueError, IndexError):
         return 0
-    return pid if "dashboard/serve.sh" in cmd else 0
+    return pid if "dashboard/serve.sh" in _cmdline(pid) else 0      # 죽은 pid는 명령 줄이 비어 있다(신호 0은 Windows에서 Ctrl+C라 쓰지 않는다)
 
 
 def _stop_serve(pidfile, dry):
@@ -811,7 +822,7 @@ def _stop_serve(pidfile, dry):
     except OSError:
         pass
     for _ in range(30):
-        if not Path(f"/proc/{pid}").exists():
+        if "dashboard/serve.sh" not in _cmdline(pid):
             break
         time.sleep(0.1)
     return True

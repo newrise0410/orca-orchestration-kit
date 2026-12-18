@@ -257,8 +257,8 @@ printf '2026-11-29 11:10:00\tX-RB\t0.3\t검토 차단\t계약\n'
 printf '2026-11-29 11:10:00\tX-RR\t1.0\t검토 통과\t\n'
 } >> orchestration/state/route_feedback.tsv
 ro=$(python3 $T/gate.py --ready --no-push 2>&1)
-check "gate --ready: 검토 통과 기록이 있는 것만 병합(검토 중·차단·보완 뒤·투입 기록 없음은 이유와 함께 제외, status 그대로)" bash -c '
-grep -q "제외 X-RW: 검토 판정 기록 없음" <<<"$0" && grep -q "제외 X-RB: 마지막 검토 판정이 차단" <<<"$0" &&
+check "gate --ready: 검토 통과 기록이 있는 것만 병합(검토 중·차단·보완 뒤·투입 기록 없음은 이유와 함께 제외, status 그대로) · 판정 기록이 없으면 손으로 적는 명령(그 검토 투입 ID)" bash -c '
+grep -q "제외 X-RW: 검토 판정 기록 없음(.*손으로 처리했으면 판정을 적는다: models.py feedback X-RW pass|minor --dispatch ctx_" <<<"$0" && grep -q "제외 X-RB: 마지막 검토 판정이 차단" <<<"$0" &&
 grep -q "제외 X-RR: 마지막 검토 뒤에 보완 투입이 있다" <<<"$0" && grep -q "제외 X-PC2: 검토 투입 기록 없음" <<<"$0" && ! grep -q "제외 X-RD" <<<"$0" &&
 python3 -c "import yaml; t={x[\"id\"]:x for x in yaml.safe_load(open(\"orchestration/tasks.yaml\"))[\"tasks\"]}; assert t[\"X-RD\"][\"status\"]==\"merged\", t[\"X-RD\"]; assert all(t[k][\"status\"]==\"review\" for k in (\"X-RW\",\"X-RB\",\"X-RR\",\"X-PC2\"))" &&
 git show int/api:api/rd.txt | grep -qx rd
