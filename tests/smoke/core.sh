@@ -182,6 +182,15 @@ check "abandon은 --work-run 필요" bash -c "! $KIT bootstrap --target $R --ste
 check "cleanup: 없는 워크트리면 보류(1)" bash -c "! $T/cleanup_worker.sh --dry-run nope req/x int/api"
 
 echo "[9] upgrade"
+cat > "$W/up2-edit.py" <<'PYEOF'
+import sys, yaml
+from pathlib import Path
+u, b0, t0 = sys.argv[1:4]
+k = Path(u, "orchestration/kit.yaml"); d = yaml.safe_load(k.read_text()); d["project"].update(build_cmd="make build-x", test_cmd="make test-x")
+k.write_text(yaml.safe_dump(d, allow_unicode=True, sort_keys=False))
+w = Path(u, "orchestration/templates/worker-spec.md"); s = w.read_text(); assert f"`{b0}`, `{t0}`" in s, (b0, t0)
+w.write_text(s.replace(f"`{b0}`, `{t0}`", "`make build-x`, `make test-x`"))
+PYEOF
 U="$W/up"; rm -rf "${U:?}"; mkdir -p "$U"; git -C "$U" init -q -b main; git -C "$U" commit -q --allow-empty -m root
 $KIT init --target "$U" --answers "$K/examples/demo-project/answers.yaml" >/dev/null
 printf '\n<!-- 프로젝트 끝줄 -->\n' >> "$U/orchestration/templates/worker-spec.md"      # 프로젝트 수정(끝)
@@ -208,6 +217,18 @@ check "upgrade 적용: 매니저 커밋용 'git add -- <키트가 바꾼 경로�
 check "upgrade 미리보기: 적용 전 매니저에게 알리라는 안내" bash -c "$KIT upgrade --target $U --summary | grep -q '적용 직전에 매니저에게 알린다'"
 check "upgrade 적용: 블록 갱신 + 블록 밖 줄 보존" bash -c "cd $U && grep -qx '/dashboard/' .gitignore && grep -qx 'mine.log' .gitignore && ! git check-ignore -q orchestration/tools/dashboard/build.py && git check-ignore -q dashboard/index.html"
 check "다시 적용해도 .gitignore는 그대로" bash -c "! $KIT upgrade --target $U --summary | grep -q '.gitignore'"
+# 빌드·시험 명령은 kit.yaml(정본)에서 렌더링한다: 설치 뒤 kit.yaml과 작업 명세의 명령을 함께 바꾼 프로젝트가, 키트가 그 줄을 고칠 때마다 충돌하던 것
+U2="$W/up2"; rm -rf "${U2:?}"; mkdir -p "$U2"; git -C "$U2" init -q -b main; git -C "$U2" commit -q --allow-empty -m root
+$KIT init --target "$U2" --answers "$K/examples/demo-project/answers.yaml" >/dev/null
+b0=$(cd "$U2" && python3 orchestration/tools/kitcfg.py project.build_cmd); t0=$(cd "$U2" && python3 orchestration/tools/kitcfg.py project.test_cmd)
+python3 "$W/up2-edit.py" "$U2" "$b0" "$t0"
+git -C "$U2" add -A; git -C "$U2" commit -qm "프로젝트: 빌드·시험 명령"
+sedi 's/^\(1\. 빌드·시험 통과 로그 .*\)$/\1 (키트 새 판의 같은 줄)/' "$K/templates/sessions/worker-spec.md"; git -C "$K" commit -qam "kit change: 빌드 줄"
+o=$($KIT upgrade --target "$U2" --summary 2>&1)
+check "upgrade: 빌드·시험 명령을 kit.yaml에서 — 작업 명세의 그 줄을 kit.yaml대로 고친 프로젝트는 키트가 같은 줄을 고쳐도 자동 병합" has "$o" "worker-spec.md: 자동 병합"
+$KIT upgrade --target "$U2" --apply --summary >/dev/null 2>&1
+check "upgrade 적용: 작업 명세에 kit.yaml의 명령과 키트의 새 줄 · 손대지 않은 통합 명세도 kit.yaml의 명령으로" bash -c 'w=$0/orchestration/templates/worker-spec.md; grep -q "make build-x.*make test-x.*(키트 새 판의 같은 줄)" "$w" && ! grep -q "^<<<<<<<" "$w" && grep -q "make build-x" "$0/orchestration/templates/integration-spec.md"' "$U2"
+check "다시 미리보기: 작업 명세는 더 바뀌지 않는다" bash -c "! $KIT upgrade --target $U2 --summary | grep -q 'worker-spec.md'"
 
 echo "[10] 모델 자동 라우팅"
 cd "$R"
