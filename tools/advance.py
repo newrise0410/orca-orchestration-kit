@@ -28,6 +28,7 @@ import argparse
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -246,6 +247,7 @@ TICK_SKIP = ("orchestration/state/drive.json", "orchestration/state/drive", "orc
 
 
 GATE_QUEUED = (-1, "")     # pretest_run: 병합 관문이 이미 줄에 있어 사전 시험을 세우지 않았다
+RC_AFTER = 9               # gate.py: 아직 병합되지 않은 다른 작업의 커밋을 품고 있다(앞 작업 대기, gate.RC_AFTER)
 
 
 def tick_launch(repo, cfg, dry):
@@ -954,6 +956,18 @@ def _run_advance(repo, cfg, wr, flow, max_age, lim, a, heads=None):
         first = next((ln for ln in o.splitlines() if ln.startswith("관문 ")), last)
         if rc == 0:
             note("자동", tid, f"{lead} → 병합 관문 통과 · status merged: {last.split(': ', 1)[-1]}" if not a.dry_run else f"{lead} → 병합 관문(gate.py)", **ev)
+        elif rc == RC_AFTER:
+            m_ = re.search(r"(?m)^앞 작업: (\S+)\s*$", o or "")
+            ids = [x for x in (m_.group(1).split(",") if m_ else []) if x]
+            if ids and not a.dry_run:
+                with kitlib.locked(repo):
+                    ga = store.kv_get(repo, "gate_after", {}) or {}
+                    ga[tid] = {"after": ids, "lead": lead, "ts": time.strftime("%Y-%m-%d %H:%M:%S")}
+                    store.kv_set(repo, "gate_after", ga, indent=1)
+            if ids:
+                note("자동", tid, f"{lead} → 앞 작업 대기: {', '.join(ids)}의 병합되지 않은 커밋을 품고 있다 → 그 작업이 병합되면 관문을 다시 세운다(손으로 보류를 걸지 않는다)", **ev)
+            else:
+                note("판단", tid, f"{lead} → 병합 관문에서 멈춤(rc {rc}, 앞 작업을 읽지 못했다): {first}", **ev)
         else:
             note("판단", tid, f"{lead} → 병합 관문에서 멈춤(통합 브랜치는 그대로, rc {rc}) → 원인을 보고 보완·재실행(tools/gate.py {tid}): {first}", **ev)
 
@@ -1098,6 +1112,38 @@ def _run_advance(repo, cfg, wr, flow, max_age, lim, a, heads=None):
             cur = tasks.get(tid) or {}
         return str(cur.get("hold") or "").strip()
 
+    def light_of(tid):
+        """가벼운 작업 판정(tools/light.py) → {kind, why, sha, reviewed}. 못 보면 kind None."""
+        t_ = tasks.get(tid) or {}
+        out = {"kind": None, "why": "", "sha": "", "reviewed": False}
+        if not kitlib.is_gate_target(t_, cfg):
+            return out
+        try:
+            import light
+            rem = kitlib.git_remote(cfg)
+            s_, d_ = approval.tip(repo, rem, str(t_.get("branch") or "")), approval.tip(repo, rem, str(t_.get("base") or ""))
+            if not s_ or not d_:
+                return out
+            rv = any(x["kit_id"] == tid and x["mode"] == "review" and x["did"] not in dead for x in rows)
+            r = light.classify(repo, cfg, t_, d_, s_, reviewed=rv)
+            return dict(out, kind=r["kind"], why=r["why"], sha=s_, reviewed=rv)
+        except Exception as e:  # noqa: BLE001 — 판정을 못 하면 지금 절차대로(검토)
+            return dict(out, why=f"가벼운 작업 판정 실패: {str(e)[:120]}")
+
+    def light_go(tid, lt, mid, did):
+        """가벼운 작업이 검토 없이 관문으로 가는가 → True면 처리했다. 승인은 판정한 그 커밋에 묶는다(그 뒤의 코드 커밋은 관문이 멈춘다)."""
+        import light
+        if not lt["kind"] or not (light.skips_review(cfg, lt["kind"]) or (lt["kind"] == "tool" and lt["reviewed"])):
+            return False
+        name = light.NAMES[lt["kind"]] + (" · 좁은 검토 뒤 보완" if lt["kind"] == "tool" and lt["reviewed"] else "")
+        if a.dry_run:
+            note("자동", tid, f"구현 통과 → 가벼운 작업({name}: {lt['why']}) → 검토·사전 시험 없이 병합 관문", message=mid, did=did)
+            return True
+        approval.record(repo, tid, lt["sha"], "light", did=did or "", why=f"{name}: {lt['why']}")
+        if not gate(tid, f"구현 통과(가벼운 작업 — {name}: {lt['why']})", message=mid, did=did):
+            note("판단", tid, f"구현 통과 → 가벼운 작업({name}: {lt['why']})이라 검토 없이 간다: 병합 관문(tools/gate.py {tid})", message=mid, did=did)
+        return True
+
     def pretest_blocks(tid, r, mid, did):
         """검토 전에 시험부터(flow.test_before_review): 통합 브랜치에 합친 상태로 build·test를 돌려, 떨어지면 검토 세션을 쓰지 않고
         실패 출력을 지적으로 보완을 낸다. 반환 True = 검토를 내지 않는다. 돌릴 수 없으면(명령 없음·관문 대상 아님·중단) False로 검토로 간다."""
@@ -1191,6 +1237,28 @@ def _run_advance(repo, cfg, wr, flow, max_age, lim, a, heads=None):
                     gate_result(j["tid"], str(meta.get("lead") or "배경 병합 관문"), int(j.get("rc") or 0), j.get("out") or "", **(meta.get("ev") or {}))
         except Exception as e:  # noqa: BLE001
             out.append(f"[참고] 배경 작업 줄을 읽지 못했다({str(e)[:120]}) → python3 orchestration/tools/jobs.py")
+    if not a.message:      # 앞 작업 대기(rc 9): 앞 작업이 모두 병합됐으면 관문을 다시 세운다
+        try:
+            ga = store.kv_get(repo, "gate_after", {}) or {}
+        except Exception:  # noqa: BLE001
+            ga = {}
+        if ga:
+            cur_ = kitlib.all_tasks(repo, cfg)[1]
+            done_, go_ = [], []
+            for x, v in ga.items():
+                st_ = str((cur_.get(x) or {}).get("status", "")).lower()
+                if x not in cur_ or st_ in ("merged", "done", "closed", "dropped", "cancelled"):
+                    done_.append(x)
+                elif all(str((cur_.get(y) or {}).get("status", "merged")).lower() in ("merged", "done", "closed", "dropped", "cancelled") for y in v.get("after") or []):
+                    go_.append(x)
+            if (done_ or go_) and not a.dry_run:
+                with kitlib.locked(repo):
+                    g2 = store.kv_get(repo, "gate_after", {}) or {}
+                    for x in done_ + go_:
+                        g2.pop(x, None)
+                    store.kv_set(repo, "gate_after", g2, indent=1)
+            for x in go_:
+                gate(x, f"앞 작업({', '.join(ga[x].get('after') or [])}) 병합 뒤")
     if waiting and not a.message:
         flush_waiting()
     if caps:
@@ -1348,7 +1416,9 @@ def _run_advance(repo, cfg, wr, flow, max_age, lim, a, heads=None):
                     note("판단", tid, f"구현 통과 → 검토 없이 가는 작업(review: false 또는 flow.auto_review 꺼짐): 병합 관문(tools/gate.py {tid})", message=mid, did=did)
             elif held_reason(tid):
                 note("판단", tid, f"구현 통과 → 보류 중(hold: {held_reason(tid)})이라 검토를 내지 않았다. 보류를 풀고 tools/launch.sh --review {tid}", message=mid, did=did)
-            elif pretest_blocks(tid, r, mid, did):
+            elif light_go(tid, lt := light_of(tid), mid, did):
+                pass   # 가벼운 작업: 검토·사전 시험 없이 병합 관문(light.py)
+            elif not lt["kind"] and pretest_blocks(tid, r, mid, did):
                 pass   # 사전 시험이 떨어졌다: 검토를 내지 않는다(보완 투입 또는 [판단]은 pretest_blocks가 했다)
             elif held_reason(tid):   # 사전 시험이 도는 동안 걸린 보류
                 note("판단", tid, f"구현 통과·사전 시험 뒤 보류가 걸렸다(hold: {held_reason(tid)}) → 검토를 내지 않았다. 보류를 풀고 tools/launch.sh --review {tid}", message=mid, did=did)
@@ -1402,8 +1472,31 @@ def _run_advance(repo, cfg, wr, flow, max_age, lim, a, heads=None):
             order = gate_mod.plan_order(repo, cfg, kitlib.all_tasks(repo, cfg)[1], [x[0] for x in pending_gates])["order"]
             rank = {tid: idx for idx, tid in enumerate(order)}
             pending_gates.sort(key=lambda x: rank.get(x[0], 999))
-        for tid_, lead_, ev_ in pending_gates:
-            run_gate(tid_, lead_, **ev_)
+        cap_ = kitlib.gate_batch(cfg)
+        lanes_ = {}
+        for item in pending_gates:      # 같은 통합 브랜치로 가는 관문은 묶어서 한 번에(KF-100). 배경 줄이 있으면 줄이 묶는다
+            lanes_.setdefault(str((kitlib.all_tasks(repo, cfg)[1].get(item[0]) or {}).get("base") or "?"), []).append(item)
+        for base_, items in lanes_.items():
+            groups = [items[i:i + cap_] for i in range(0, len(items), cap_)] if cap_ >= 2 and not bg and not a.dry_run and base_ != "?" else [[x] for x in items]
+            for grp in groups:
+                if len(grp) < 2:
+                    run_gate(*grp[0][:2], **grp[0][2])
+                    continue
+                ids_ = [x[0] for x in grp]
+                od = kitlib.slots_dir(repo).parent / "gate" / f"emit-{os.getpid()}-{int(time.time())}"
+                kitlib.run_phase(repo, f"묶음 관문 {'+'.join(ids_)}")
+                try:
+                    rc_, o_ = run_tool([sys.executable, str(T / "gate.py"), "--batch", "--emit-dir", str(od)] + ids_, False)
+                finally:
+                    kitlib.run_phase(repo, "")
+                for tid_, lead_, ev_ in grp:
+                    try:
+                        r_ = int((od / f"{tid_}.rc").read_text(encoding="utf-8").strip())
+                        t_ = (od / f"{tid_}.out").read_text(encoding="utf-8")
+                    except (OSError, ValueError):
+                        r_, t_ = 2, f"관문 중단({tid_}): 묶음 관문이 이 작업의 결과를 남기지 못했다(rc {rc_}): " + " / ".join((o_ or "").splitlines()[-3:])
+                    gate_result(tid_, lead_ + f" · 묶음({', '.join(x for x in ids_ if x != tid_)}와 함께)", r_, t_, **ev_)
+                shutil.rmtree(od, ignore_errors=True)
     if aged:   # 조용히 버리지 않는다(한 번만 나온다: 처리한 것으로 적어 둔다)
         out.append(f"[참고] {max_age / 3600:.0f}시간 넘은 메일 {len(aged)}건은 건너뛰었다({'처음 실행' if not last_run else '지난 실행 전에 온 것'}"
                    f": {', '.join(map(str, aged[:5]))}{' …' if len(aged) > 5 else ''}) — 처리하려면 advance.py --message <메일 ID>")

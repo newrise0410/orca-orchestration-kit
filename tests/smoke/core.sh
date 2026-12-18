@@ -1257,5 +1257,56 @@ check "JEV 실패하면 규칙 분류로" python3 -c "import json,sys;d=json.loa
 kill $jpid 2>/dev/null; wait $jpid 2>/dev/null
 cp "$W/models.yaml.pre-jev" orchestration/models.yaml
 
+echo "[11] 슬롯 수 표시(명령의 -n) · 바뀐 파일에 닿는 시험 고르기(affected)"
+# 현장: 워커가 slot.sh partial에 -n 3을 주고 kit.yaml에는 slots.partial이 없어 현황이 '사용 3/1'로 보였다
+if command -v flock >/dev/null; then
+  SD11="$(git rev-parse --git-common-dir)/orca-kit/slots"; rm -f "$W/s11.done"
+  hold11='while [ ! -e "$0" ]; do sleep 0.2; done'
+  KIT_SLOT_POLL=0.3 $T/slot.sh -n 3 partial -- sh -c "$hold11" "$W/s11.done" 2>/dev/null & s11a=$!
+  KIT_SLOT_POLL=0.3 $T/slot.sh -n 3 partial -- sh -c "$hold11" "$W/s11.done" 2>/dev/null & s11b=$!
+  for _ in $(seq 1 50); do [ "$(ls "$SD11" 2>/dev/null | grep -c '^partial\.[0-9]*\.holder$')" -ge 2 ] && break; sleep 0.1; done
+  check "slot.sh: 표시 둘째 줄 끝에 이 명령이 실제로 쓰는 슬롯 수와 출처(-n 3)" test "$(sed -n 2p "$SD11/partial.1.holder" | cut -f6- | tr '\t' /)" = "3/-n"
+  sleep 60 & old11=$!
+  printf '%s\t%s\t%s\t%s\n#\tworker\t%s\t-\t-\n' "$(date +%s)" "$old11" "$R" "옛 판의 표시(슬롯 수 칸 없음)" "$(date +%s)" > "$SD11/old.1.holder"
+  o=$(python3 $T/status.py --no-orca 2>&1)
+  check "현황: 명령의 -n이 kit.yaml과 다르면 실제 수를 쓰고 출처를 적는다(사용 2/1이 아니다)" has "$o" "^## 슬롯 'partial': 사용 2/3(명령의 -n 3 · kit.yaml slots.partial 없음(기본 1)) · 대기 0"
+  check "현황: 슬롯 수 칸이 없는 옛 판의 표시는 설정 수 그대로" has "$o" "^## 슬롯 'old': 사용 1/1 · 대기 0"
+  o=$(KIT_SLOTS_partial=3 python3 $T/status.py --no-orca 2>&1)
+  check "현황: 설정(KIT_SLOTS_partial)과 같으면 덧붙이지 않는다" has "$o" "^## 슬롯 'partial': 사용 2/3 · 대기 0"
+  o=$(python3 - "$T" <<'PY'
+import sys; sys.path.insert(0, sys.argv[1]); import kitlib
+print(sorted((e["name"], e["n"], e["nsrc"]) for e in kitlib.slot_entries(".") if e["name"] in ("old", "partial")))
+PY
+)
+  check "kitlib.slot_entries: 새 표시는 n·nsrc, 옛 판은 None·''" test "$o" = "[('old', None, ''), ('partial', 3, '-n'), ('partial', 3, '-n')]"
+  touch "$W/s11.done"; wait $s11a $s11b; kill $old11 2>/dev/null; wait $old11 2>/dev/null; rm -f "$SD11/old.1.holder"
+else echo "  skip slot.sh 슬롯 수 표시: flock 없음"; fi
+# affected.py: import 지도를 거꾸로 따라 바뀐 파일에 닿는 시험만(현장: 모듈 시험 폴더 통째로 45~120분)
+AF="$W/af"; rm -rf "${AF:?}"; mkdir -p "$AF/pkg/core" "$AF/pkg/api" "$AF/tests/api" "$AF/scripts"
+(cd "$AF" && git init -q -b main . && touch pkg/__init__.py pkg/core/__init__.py pkg/api/__init__.py && printf 'X = 1\n' > pkg/core/db.py \
+ && printf 'from .db import X\n\ndef m():\n    return X\n' > pkg/core/model.py && printf 'from pkg.core import model\n' > pkg/api/views.py \
+ && printf 'import json\n' > pkg/other.py && printf 'from pkg.core.model import m\n' > tests/test_model.py \
+ && printf 'import pkg.api.views as v\n' > tests/api/test_views.py && printf 'from pkg import (\n    other,  # 다른 모듈\n)\n' > tests/test_other.py \
+ && printf 'import pytest\n' > tests/api/conftest.py && printf 'def test_x():\n    pass\n' > tests/api/test_plain.py \
+ && printf 'print(1)\n' > scripts/run.py && echo x > README.md && git add -A && git commit -qm base)
+o=$(python3 - "$T" "$AF" <<'PY'
+import sys; sys.path.insert(0, sys.argv[1]); import affected as A
+t = A.FsTree(sys.argv[2])
+for ch in (["pkg/core/db.py"], ["tests/api/conftest.py"], ["README.md", "scripts/run.py", "pkg/other.py"]):
+    r = A.select(t, ch)
+    print(" ".join(r["tests"]) + " | " + " ".join(r["unmapped"]) + " | " + str(r["full"]))
+PY
+)
+check "affected: 상대 import·건너서 import하는 시험을 고르고 무관한 시험은 뺀다" bash -c 'test "$(sed -n 1p <<<"$0")" = "tests/api/test_views.py tests/test_model.py |  | False"' "$o"
+check "affected: 바뀐 conftest.py는 그 폴더 아래 시험을 고른다" bash -c 'test "$(sed -n 2p <<<"$0")" = "tests/api/test_plain.py tests/api/test_views.py |  | False"' "$o"
+check "affected: .py가 아닌 파일·패키지 밖 스크립트는 대지 못한 파일로 알린다" bash -c 'test "$(sed -n 3p <<<"$0")" = "tests/test_other.py | README.md scripts/run.py | False"' "$o"
+(cd "$AF" && git checkout -q -b work && printf 'X = 2\n' > pkg/core/db.py && git commit -qam c1 && printf 'import pkg.other\n' > tests/test_new.py)
+o=$(cd "$AF" && python3 "$R/$T/affected.py" --base main 2>/dev/null); rc=$?
+check "affected CLI: 갈린 뒤의 커밋 + 커밋하지 않은 새 파일 → 시험 경로 한 줄에 하나" bash -c 'test "$1" = 0 && test "$(tr "\n" " " <<<"$0")" = "tests/api/test_views.py tests/test_model.py tests/test_new.py "' "$o" "$rc"
+o=$(cd "$AF" && python3 "$R/$T/affected.py" --base main --cmd 'pytest -q {tests}' 2>/dev/null)
+check "affected CLI: --cmd는 {tests}를 채운 명령을 보인다" test "$o" = "pytest -q tests/api/test_views.py tests/test_model.py tests/test_new.py"
+o=$(cd "$AF" && rm tests/test_new.py && git checkout -q main && python3 "$R/$T/affected.py" --base main 2>&1); rc=$?
+check "affected CLI: 고른 시험이 없으면 그렇다고 알리고 0" bash -c 'test "$1" = 0 && grep -q "고른 시험 없음" <<<"$0"' "$o" "$rc"
+
 
 finish

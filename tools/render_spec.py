@@ -31,7 +31,7 @@ import argparse
 import re
 import subprocess
 import sys
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import kitlib  # noqa: E402
@@ -119,7 +119,7 @@ def render(t, tasks, cfg, runtime, tpl_dir, warn, template=None):
         "perf_line": stext.get("perf_line", "처리 지연 p50/p95를 계기별로 측정해 report.md 3절에 남긴다")
         if t.get("perf") else stext.get("no_perf_line", "처리 지연 측정은 필수가 아니다(해당 시 기록)"),
         "deps_block": deps_block,
-        "evidence": evidence, "evidence_dir": str(Path(evidence).parent) + "/",
+        "evidence": evidence, "evidence_dir": PurePosixPath(evidence).parent.as_posix() + "/",
         "stage": t.get("stage", "①"),
         "rtm": kitlib.cfg_get(cfg, "paths.rtm", "docs/01_requirements/01_요구사항추적표_*.md"),
         "tbd": kitlib.cfg_get(cfg, "paths.tbd", "docs/01_requirements/02_TBD관리대장_*.md"),
@@ -168,7 +168,7 @@ def review_task(t, cfg, suffix="", repo=None):
     main = kitlib.cfg_get(cfg, "project.main_branch", "main")
     rem0 = kitlib.git_remote(cfg)
     ev_pat = str(kitlib.cfg_get(cfg, "paths.evidence", "docs/06_evidence/{id}/report.md"))
-    ev_dir = str(Path(ev_pat.replace("{id}", rid)).parent) + "/"
+    ev_dir = PurePosixPath(ev_pat.replace("{id}", rid)).parent.as_posix() + "/"
     rem = kitlib.git_remote(cfg)
     target = f"{rem}/{t.get('branch')}" if rem else str(t.get("branch"))
     acc = " ".join(str(t.get("acceptance", "")).split())
@@ -367,6 +367,26 @@ def handoff_section(t, notes_text, cfg, review=False):
             f"### 앞 워커\n{notes_text.rstrip()}\n")
 
 
+def light_review_section(repo, cfg, t):
+    """가벼운 작업(tools/light.py의 tool 등급, light.review: once)의 검토 범위 — 좁게, 한 번. 아니면 빈 문자열."""
+    try:
+        import approval
+        import light
+        rem = kitlib.git_remote(cfg)
+        s, d = approval.tip(repo, rem, str(t.get("branch") or "")), approval.tip(repo, rem, str(t.get("base") or ""))
+        r = light.classify(repo, cfg, t, d, s) if s and d else {"kind": None}
+    except Exception:  # noqa: BLE001 — 판정을 못 하면 보통 검토
+        return ""
+    if r["kind"] != "tool" or light.skips_review(cfg, "tool"):
+        return ""
+    return ("## 가벼운 작업 검토(좁게, 한 번)\n"
+            f"이 작업은 배포되지 않는 코드만 바꿨다({r['why']}). 이번 검토가 마지막이다: 차단하면 보완 한 번 뒤 다시 검토하지 않고 병합 관문으로 간다.\n"
+            "- 막는 것(H)은 셋뿐이다. (1) 실패를 성공으로 보고한다: 오류·빈 결과·거부·시간 초과를 통과나 완료로 적는다. "
+            "(2) 남의 자원을 건드린다: 외부 호스트·공용 포트·다른 프로젝트의 컨테이너·프로세스·파일을 멈추거나 지우거나 바꾼다, 정리 대상을 이 작업이 만든 이름으로 한정하지 않는다. "
+            "(3) 보장 항목을 깨는 실행 반례.\n"
+            "- 그 밖(품질·구조·문서·결과물의 보기 좋음)은 M·L로 '남은 이슈'에 적고 막지 않는다. 영상·음성 같은 결과물의 품질은 사람이 직접 보고 듣는다.\n")
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description="tasks.yaml → 작업 명세 렌더링")
     ap.add_argument("ids", nargs="*")
@@ -437,7 +457,7 @@ def main(argv=None):
         ev_id = str(review_task(t, cfg, a.suffix, repo)["id"]) if a.review else str(t["id"])
         ev_path = str(kitlib.cfg_get(cfg, "paths.evidence", "docs/06_evidence/{id}/report.md")).replace("{id}", ev_id)
         for block in (promise_section(t, review=a.review), notes_section(t), checklist_section(checklist_items(repo, cfg), review=a.review),
-                      report_section({"id": ev_id}, cfg, kind, ev_path)):
+                      light_review_section(repo, cfg, t) if a.review else "", report_section({"id": ev_id}, cfg, kind, ev_path)):
             if block:
                 text = insert_before_end(text, block)
         # 인계 사항: 원 작업의 <ID>.extra.md(검토 명세 제외) + 이 명세 전용 <stem>.extra.md.

@@ -39,6 +39,9 @@ unset KIT_GATE_ROOT
 export KIT_NO_UPDATE=1
 # 앞의 시험들은 관문·사전 시험을 바퀴 안에서 돌린다(flow.gate_background: false와 같은 길). 배경 줄(jobs.py)은 [kf6]에서 따로 켜고 본다
 export KIT_GATE_SYNC=1
+# 가벼운 작업 경로·묶음 관문(v0.36)도 끈다: 앞의 시험들은 작은 변경도 사전 시험 → 검토 → 관문을, 같은 통합 브랜치의 관문은 하나씩 도는 것을 본다.
+# 켜고 보는 시험은 [kf13] light·after·batch·runner·reland
+export KIT_LIGHT=off KIT_GATE_BATCH=0
 # 이 장비의 진짜 임시 폴더는 건드리지 않는다(쉬는 시험 임시 폴더 정리 · 임시 폴더 여유 경고는 [kf7]에서 만든 자리로 본다)
 export KIT_NO_TMP_SWEEP=1 KIT_TMP_WARN_PCT=0
 # 장비의 실제 부하도 보지 않는다: 부하가 높으면 관문의 동시 실행이 하나로 줄어, 함께 도는 것을 보는 시험이 떨어진다(부하 시험은 제 파일을 따로 준다)

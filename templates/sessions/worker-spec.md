@@ -29,7 +29,8 @@
 
 ## 산출물·증적
 1. 빌드·시험 통과 로그 (`{{BUILD_CMD}}`, `{{TEST_CMD}}`): **마지막 커밋에서** `orchestration/tools/run_logged.sh`로 한 번씩(빌드, 전체 시험, 해당 스모크)
-   돌린 로그. 작업 중에는 자기 폴더의 시험만 돌린다(전체 시험을 고칠 때마다 다시 돌리지 않는다).{build_note}
+   돌린 로그. 작업 중에는 자기 폴더의 시험만 돌린다(전체 시험을 고칠 때마다 다시 돌리지 않는다).
+   바뀐 파일에 닿는 시험만 고르려면 `python3 orchestration/tools/affected.py --base {base}`를 쓴다(파이썬 import로 고른다. 계약 시험은 함께 돌린다).{build_note}
 2. acceptance 시나리오 결과 (검증 단계 {stage}). 완료 판정을 항목으로 나눠 보고서 2절 '완료 판정 대조' 표에 항목마다 입증 시험·로그를 적는다. '시험이 통과했다'는 완료 판정 충족의 근거가 아니다.
 3. {perf_line}
 4. 증적 보고서 `{evidence}` (양식: `orchestration/templates/evidence.md`, 맨 위에 머리 칸 — 아래 '보고 형식'). `python3 orchestration/tools/evidence_lint.py`가 0건이어야 한다.

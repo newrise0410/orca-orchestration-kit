@@ -28,7 +28,7 @@ import re
 import subprocess
 import sys
 import time
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import kitlib  # noqa: E402
@@ -223,7 +223,7 @@ def classify(repo, cfg, tasks, workers, wts, idle_min=60, now=None, merged_idle_
         st = str(t.get("status", "")).lower()
         if info["mode"] == "review":
             rid = info["branch"].replace("req/", "", 1) if "-RV" in info["branch"] else f"{tid}-RV"
-            ev = str(Path(ev_pat.replace("{id}", rid)).parent)
+            ev = PurePosixPath(ev_pat.replace("{id}", rid)).parent.as_posix()
             in_main = any(git(repo, "cat-file", "-e", f"{r}:{ev}")[0] == 0 for r in main_rs)
             if in_main or st == "merged":
                 out.append((SAFE, "검토 보고서가 " + (f"{main_b}에 들어왔다" if in_main else "끝났다(대상 작업 merged)"), info))

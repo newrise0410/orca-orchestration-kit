@@ -12,8 +12,9 @@
 #   부분 시험처럼 가벼운 명령에는 쓰지 않는다. 실행 격리 모듈(scripts/run)을 쓰면 RUN_HEAVY가 같은 일을 한다.
 # 다 차 있으면 KIT_SLOT_POLL초(기본 5)마다 모든 슬롯을 다시 본다(어느 슬롯이든 먼저 비는 것을 잡는다).
 # 기다리는 동안 <공용 git>/orca-kit/slots/<이름>.wait.<pid>, 잡은 뒤 <이름>.<i>.holder에 시각·워크트리·명령을 적는다.
-# 둘째 줄은 '#  부류  마지막으로 본 시각  프로세스 시작 표식  꼬리표' — pid가 다른 프로세스에 다시 쓰여도 속지 않게, 멈춘 대기가 남의 차례를 막지 않게
-# → status.py가 '슬롯 대기'로 보여 준다(그냥 보면 '진행 중'으로만 보인다).
+# 둘째 줄은 '#  부류  마지막으로 본 시각  프로세스 시작 표식  꼬리표  슬롯 수  그 출처(-n·env·cfg)' — pid가 다른 프로세스에 다시 쓰여도 속지 않게, 멈춘 대기가 남의 차례를 막지 않게
+# → status.py가 '슬롯 대기'로 보여 준다(그냥 보면 '진행 중'으로만 보인다). 슬롯 수는 이 명령이 실제로 쓰는 수다
+#   (현장: 워커가 -n 3을 주고 kit.yaml에는 없어 현황이 '사용 3/1'로 보였다 → status.py가 적힌 수를 보이고 kit.yaml과 다르면 그렇다고 적는다).
 set -uo pipefail
 n=""; maxload="${KIT_SLOT_MAX_LOAD:-}"
 while :; do
@@ -32,6 +33,7 @@ gd=$(git rev-parse --git-common-dir 2>/dev/null) || { echo "slot: git 저장소 
 T="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 var="KIT_SLOTS_${name//[^A-Za-z0-9_]/_}"
 dir="$(cd "$gd" && pwd)/orca-kit/slots"; mkdir -p "$dir"
+nsrc=cfg; [ -n "${!var:-}" ] && nsrc=env; [ -n "$n" ] && nsrc=-n     # 슬롯 수의 출처(표시에 적는다)
 fixed=${n:-${!var:-}}; n=${fixed:-1}; cfgsig="-"
 main=$(git worktree list --porcelain 2>/dev/null | sed -n '1s/^worktree //p')
 [ -n "$main" ] && [ -f "$main/orchestration/kit.yaml" ] || main=$(git rev-parse --show-toplevel 2>/dev/null || pwd)
@@ -65,8 +67,8 @@ pstart() {  # 프로세스 시작 표식(Linux: 부팅 뒤 틱, 그 밖: ps의 �
 }
 me=$(pstart "$$")
 mark=""
-put() {     # put <파일> <시작 시각> <부류> <명령>: 표시를 적는다(읽는 쪽이 반쯤 적힌 것을 보지 않게 옮겨 넣는다)
-  printf '%s\t%s\t%s\t%s\n#\t%s\t%s\t%s\t%s\n' "$2" "$$" "$wt" "$4" "$3" "$(date +%s)" "$me" "$tag" > "$dir/.put.$$" && mv -f "$dir/.put.$$" "$1"
+put() {     # put <파일> <시작 시각> <부류> <명령>: 표시를 적는다(읽는 쪽이 반쯤 적힌 것을 보지 않게 옮겨 넣는다). 슬롯 수·출처는 맨 뒤(옛 판이 읽어도 그대로)
+  printf '%s\t%s\t%s\t%s\n#\t%s\t%s\t%s\t%s\t%s\t%s\n' "$2" "$$" "$wt" "$4" "$3" "$(date +%s)" "$me" "$tag" "$n" "$nsrc" > "$dir/.put.$$" && mv -f "$dir/.put.$$" "$1"
 }
 trap 'rm -f "$dir/.put.$$"; [ -n "$mark" ] && rm -f "$mark"' EXIT
 trap 'exit 130' INT; trap 'exit 143' TERM
@@ -76,14 +78,14 @@ rank() {    # rank <부류> <시작 시각> <지금> → 작을수록 먼저
   case "$1" in gate) printf 0 ;; check) printf 1 ;; *) printf 2 ;; esac
 }
 ahead() {   # 나보다 먼저인 대기의 수. 죽은 대기의 표시는 치운다
-  local f ts pid _wt _cmd h cl beat _st _tag now k=0 mine r stale
+  local f ts pid _wt _cmd h cl beat _st _tag _rest now k=0 mine r stale
   now=$(date +%s); mine=$(rank "$class" "$start" "$now")
   stale=$(awk -v p="$poll" 'BEGIN { s = p * 6; print int(s > 60 ? s : 60) }')
   for f in "$dir/$name".wait.*; do
     [ -f "$f" ] || continue
     [ "$f" = "$dir/$name.wait.$$" ] && continue
     ts=""; pid=""; h=""; cl=""; beat=""
-    { IFS=$'\t' read -r ts pid _wt _cmd; IFS=$'\t' read -r h cl beat _st _tag; } < "$f" 2>/dev/null
+    { IFS=$'\t' read -r ts pid _wt _cmd; IFS=$'\t' read -r h cl beat _st _tag _rest; } < "$f" 2>/dev/null
     [[ "$ts" =~ ^[0-9]+$ ]] && [[ "$pid" =~ ^[0-9]+$ ]] || continue
     if [ "$h" != "#" ] || ! [[ "$beat" =~ ^[0-9]+$ ]]; then
       # 옛 판의 slot.sh가 쓴 표시: 차례를 따지지 않는다(그쪽도 우리를 보지 않는다). 그 pid가 slot.sh가 아니면 남은 찌꺼기다

@@ -4,10 +4,11 @@
 왜: 관문은 병합하는 순간의 작업 브랜치 끝을 합친다. 승인이 작업 ID에만 묶여 있으면, 승인 뒤에 들어온 구현 커밋이 검토 없이 같이 들어간다
 (현장: 한계를 적고 병합하기로 한 뒤 시험을 고친 커밋 셋과 손으로 푼 충돌이 더 붙었고, 관문을 다시 세우자 그대로 병합됐다).
 
-승인은 셋 중 하나다. 모두 state/approvals.json과 이력(events.jsonl, kind approve)에 커밋과 함께 남는다.
+승인은 넷 중 하나다. 모두 state/approvals.json과 이력(events.jsonl, kind approve)에 커밋과 함께 남는다.
   review  검토 판정 '통과'(advance.py가 적는다). 커밋은 검토 보고서 머리 칸의 target, 없으면 검토를 낼 때의 브랜치 끝
   accept  마스터가 한계를 적고 병합하기로 함(advance.py --accept)
   hand    사람·매니저가 직접 확인함(gate.py <ID> --approve '<까닭>' · jobs.py --requeue <ID> gate --approve '<까닭>')
+  light   가벼운 작업이라 검토 없이 간다(advance.py가 light.py로 판정한 그 커밋, v0.36)
 
 승인한 커밋 뒤에 붙은 것은 이렇게 본다(통합 브랜치에 이미 있는 커밋은 세지 않는다).
   통합 브랜치를 합친 병합 커밋   받는다. 손으로 푼 파일이 있으면 관문 기록에 적는다
@@ -29,7 +30,7 @@ import kitlib  # noqa: E402
 import store  # noqa: E402
 
 KV, KEEP = "approvals", 300
-BY = {"review": "검토 통과", "accept": "마스터가 한계를 적고 병합하기로 함", "hand": "직접 확인"}
+BY = {"review": "검토 통과", "accept": "마스터가 한계를 적고 병합하기로 함", "hand": "직접 확인", "light": "가벼운 작업(검토 없이)"}
 RC = 7        # 관문의 종료 코드: 승인이 없거나 승인 뒤에 새 커밋이 있다
 
 

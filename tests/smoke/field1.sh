@@ -557,7 +557,7 @@ cat > "$W/fake-systemctl" <<SH
 echo "\$*" >> "$W/kf-sys.log"
 case "\$*" in
   *is-active*) if [ -f "$W/kf-unit-on" ]; then echo active; else echo inactive; exit 3; fi ;;
-  *restart*) : > "$W/kf-unit-on"; cd "$G" && setsid nohup orchestration/tools/dashboard/serve.sh -i 0 > "$W/kf-unit.log" 2>&1 & ;;
+  *restart*) : > "$W/kf-unit-on"; cd "$G" && nohup orchestration/tools/dashboard/serve.sh -i 0 > "$W/kf-unit.log" 2>&1 & ;;
   *disable*) rm -f "$W/kf-unit-on" ;;
 esac
 exit 0
@@ -591,7 +591,7 @@ NP=$(python3 orchestration/tools/kitcfg.py dashboard.port)
 PF="$(cd "$(git rev-parse --git-common-dir)" && pwd)/orca-kit/dashboard.pid"
 check "bootstrap dashboard: 포트가 남의 것이면 빈 포트로 옮기고 kit.yaml을 고친 뒤 응답을 확인한다" bash -c 'test "$1" = 0 && test "$2" != "$3" && grep -q "포트 $3은 다른 프로세스가 쓰고 있다" <<<"$0" && grep -q "대시보드: http://127.0.0.1:$2/ .*응답 확인" <<<"$0" && test -s "$4"' "$o" "$rc" "$NP" "$P" "$PF"
 o=$($DB $KIT bootstrap --target "$G" --step dashboard 2>&1)
-check "bootstrap dashboard: 이미 떠 있으면 다시 띄우지 않는다" bash -c 'grep -q "이미 떠 있다: http://127.0.0.1:" <<<"$0" && ! grep -q "setsid nohup" <<<"$0"' "$o"
+check "bootstrap dashboard: 이미 떠 있으면 다시 띄우지 않는다" bash -c 'grep -q "이미 떠 있다: http://127.0.0.1:" <<<"$0" && ! grep -q "nohup " <<<"$0"' "$o"
 o=$($DB $KIT bootstrap --target "$G" --step dashboard --tailnet 2>&1); rc=$?
 check "bootstrap dashboard --tailnet: 쓰는 포트·Funnel 포트를 피해 빈 HTTPS 포트에 올리고 내리는 명령을 알려 준다" bash -c 'test "$1" = 0 && grep -q "serve --bg --https=8445 http://127.0.0.1:$2" "$3" && grep -q "tailnet 주소: https://localhost:8445/" <<<"$0" && grep -q "내리기: tailscale serve --https=8445 off" <<<"$0"' "$o" "$rc" "$NP" "$W/kf-ts.json.log"
 check "bootstrap dashboard --tailnet: 주소·포트는 git 밖에만 남는다" bash -c 'grep -q "\"tailnet_port\": \"8445\"" "$(cd "$(git rev-parse --git-common-dir)" && pwd)/orca-kit/dashboard.json" && ! git grep -q "8445" -- orchestration && ! grep -rq "8445" orchestration/kit.yaml'

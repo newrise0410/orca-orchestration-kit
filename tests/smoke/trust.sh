@@ -15,6 +15,9 @@ os.chdir(R)
 ENV = dict(os.environ, KIT_GATE_ROOT=str(W / (NAME + "-gr")), KIT_NO_SWEEP="1", KIT_NO_FETCH="1", KIT_NO_CLI_UPDATE="1", ORCA_CLI_COMMAND=str(W.parent / "fake-orca-kf2"),
            FAKE2_INBOX=str(W / (NAME + "-inbox.json")), FAKE2_LOG=str(W / (NAME + "-orca.log")))
 T = "orchestration/tools/"
+if NAME in ("light", "after", "batch", "runner", "reland"):      # v0.36: 가벼운 작업 경로·묶음 관문을 켜고 본다(lib.sh가 끈다)
+    for k in ("KIT_LIGHT", "KIT_GATE_BATCH"):
+        ENV.pop(k, None); os.environ.pop(k, None)
 
 
 def g(*a, ok=True):
@@ -262,9 +265,192 @@ def t_preload():
     assert len(todo) >= 8 and not left, left
 
 
+# ───────────────────────── 가벼운 작업 · 앞 작업 대기 · 묶음 관문 · 다시 반영(v0.36)
+def lconf(**lt):
+    d = yaml.safe_load(open("orchestration/kit.yaml"))
+    d["flow"]["light"] = {"enabled": True, **lt}
+    yaml.safe_dump(d, open("orchestration/kit.yaml", "w"), allow_unicode=True, sort_keys=False)
+
+
+def bare(tid, path, text="x\n", **kw):
+    """구현 커밋이 path 하나뿐인 작업(task()의 api/<ID>.txt 대신)."""
+    task(tid, **kw); g("branch", "-f", f"req/{tid}", "int/api")
+    return commit(f"req/{tid}", path, text, f"[{tid}] 구현")
+
+
+def impl_pass(tid, did):
+    dispatch(tid, did); mail(did, "결과: 통과")
+
+
+def merged_rec(tid):
+    return g("show", f"int/api:docs/06_evidence/I-API/merge_{tid}.md")
+
+
+def t_light():
+    """가벼운 작업: 코드 변경 없음·작은 코드 변경·배포되지 않는 경로는 검토·사전 시험 없이 관문으로, 승인은 그 커밋에 묶는다."""
+    import light, kitlib, gate
+    ran = W / "light-full"; conf(test=f"touch {ran}"); lconf(max_lines=20, paths=["tools/demo*/**"], test_cmd=f"touch {W}/light-tool")
+    # 코드 변경 없음: 영상·증적만 → 관문은 build·test·smoke를 건너뛴다
+    s = bare("L-1", "docs/06_evidence/L-1/demo.mp4", "v\n", status="running"); commit("req/L-1", "api/README.md", "# a\n", "[L-1] 설명")
+    impl_pass("L-1", "ctx_l1"); rc, o = tool("advance.py")
+    assert "[자동] L-1: 구현 통과(가벼운 작업 — 코드 변경 없음" in o and status("L-1") == "merged" and not ran.exists(), o
+    e = approvals()["L-1"]; assert e["by"] == "light" and e["sha"] == tip("req/L-1") != s, e
+    rec = merged_rec("L-1"); assert "가벼운 작업(검토 없이)" in rec and "| (없음) | 건너뜀 |" in rec, rec
+    # 작은 코드 변경: 한 모듈 안 20줄 이하 → 검토 없이, 관문의 시험은 그대로
+    bare("L-2", "api/L-2.py", "a = 1\n", status="running"); impl_pass("L-2", "ctx_l2"); rc, o = tool("advance.py")
+    assert "가벼운 작업 — 작은 코드 변경" in o and status("L-2") == "merged" and ran.exists() and approvals()["L-2"]["by"] == "light", o
+    # 배포되지 않는 경로 + review: skip → 관문의 시험은 light.test_cmd
+    lconf(max_lines=20, paths=["tools/demo*/**"], test_cmd=f"touch {W}/light-tool", review="skip"); ran.unlink()
+    bare("L-3", "tools/demo1/rec.sh", "echo rec\n", status="running", write_scope=["tools/demo1/"]); impl_pass("L-3", "ctx_l3"); rc, o = tool("advance.py")
+    assert "배포되지 않는 경로" in o and status("L-3") == "merged" and (W / "light-tool").exists() and not ran.exists(), o
+    assert "touch " + str(W / "light-tool") in merged_rec("L-3")
+    # review: once → 좁은 검토 한 번(검토 명세에 좁은 범위). 그 검토 뒤의 보완은 다시 검토하지 않는다
+    lconf(max_lines=20, paths=["tools/demo*/**"]); bare("L-4", "tools/demo2/x.sh", "echo x\n", status="running", write_scope=["tools/demo2/"])
+    rc, o = tool("render_spec.py", "--review", "--stdout", "L-4"); assert rc == 0 and "가벼운 작업 검토(좁게, 한 번)" in o and "남의 자원" in o, (rc, o[-600:])
+    rc, o = tool("render_spec.py", "--review", "--stdout", "L-1"); assert "가벼운 작업 검토" not in o
+    dispatch("L-4-RV", "ctx_l4r"); impl_pass("L-4", "ctx_l4"); rc, o = tool("advance.py")
+    assert "좁은 검토 뒤 보완" in o and status("L-4") == "merged", o
+    # 빠지는 것: never 경로 · 줄 수 초과 · 두 모듈 · 이미 검토받은 작은 변경 · light: false · 끔
+    cfg = lambda: kitlib.load_config(R)
+    t5 = lambda **kw: dict(id="L-5", **kw)
+    def kind(path_text, reviewed=False, t=None, **lt):
+        lconf(**{"max_lines": 20, **lt}); g("branch", "-f", "req/L-5", "int/api")
+        for p, x in path_text:
+            commit("req/L-5", p, x, "[L-5] 구현")
+        return light.classify(R, cfg(), t or t5(), tip("int/api"), tip("req/L-5"), reviewed=reviewed)
+    task("L-5")
+    r = kind([("api/a.py", "1\n")], never=["api/a*"]); assert r["kind"] is None and "never" in r["why"], r
+    r = kind([("api/a.py", "1\n" * 30)]); assert r["kind"] is None and "max_lines" in r["why"], r
+    r = kind([("api/a.py", "1\n"), ("web/b.py", "1\n")]); assert r["kind"] is None and "모듈 2개" in r["why"], r
+    r = kind([("api/a.py", "1\n")], reviewed=True); assert r["kind"] is None and "이미 검토" in r["why"], r
+    r = kind([("docs/x.md", "1\n")], t=t5(light=False)); assert r["kind"] is None, r
+    r = kind([("docs/x.md", "1\n")], enabled=False); assert r["kind"] is None, r
+    r = kind([("scripts/a.sh", "1\n")]); assert r["kind"] is None and "모듈에도 들지 않는" in r["why"], r
+    r = kind([("api/a.py", "1\n")], t=t5(light=True)); assert r["kind"] == "tool", r
+    d = yaml.safe_load(open("orchestration/kit.yaml")); d["flow"]["light"].pop("max_lines")
+    yaml.safe_dump(d, open("orchestration/kit.yaml", "w"), allow_unicode=True, sort_keys=False)
+    assert light.conf(cfg())["max_lines"] == 0      # 적지 않은 옛 설치본: 작은 코드 변경은 꺼져 있다
+    rc, o = tool("light.py", "L-5"); assert rc == 0 and "L-5:" in o, (rc, o)
+    # 판정 뒤에 붙은 코드 커밋은 관문이 멈춘다(승인은 판정한 커밋에 묶인다)
+    import approval
+    s6 = bare("L-6", "docs/06_evidence/L-6/a.mp4", "v\n"); approval.record(R, "L-6", s6, "light"); commit("req/L-6", "api/L-6.py", "x\n", "[L-6] 늦은 코드")
+    rc, o = tool("gate.py", "L-6"); assert rc == 7 and "[L-6] 늦은 코드" in o, (rc, o)
+    # Windows에서 적은 경로(KF-10)
+    assert gate.in_scope("docs/06_evidence/X/a.md", ["docs\\06_evidence\\X\\"]) and gate.in_scope("tools/demo/a.py", ["tools\\demo*\\**"])
+
+
+def t_after():
+    """앞 작업 대기(rc 9): 아직 병합되지 않은 작업의 커밋을 품은 작업은 관문이 멈추고, 앞 작업이 병합되면 advance가 다시 세운다."""
+    task("A-1", review=False); task("A-2", review=False, status="running")
+    wt = W / f"{NAME}-m"; g("worktree", "add", "-q", str(wt), "req/A-2")
+    subprocess.run(["git", "-C", str(wt), "merge", "-q", "--no-edit", "req/A-1"], check=True, capture_output=True); g("worktree", "remove", "--force", str(wt))
+    commit("req/A-1", "api/A-1.txt", "2\n", "[A-1] 합쳐진 뒤의 수정")      # 앞 작업은 그 뒤에도 움직인다: 그래도 A-1은 A-2를 기다리지 않는다
+    base = tip("int/api")
+    rc, o = tool("gate.py", "--dry-run", "A-2"); assert rc == 0 and "(멈춘다) 아직 병합되지 않은 작업의 커밋을 품고 있다(A-1 1개)" in o, (rc, o)
+    rc, o = tool("gate.py", "A-2"); assert rc == 9 and "앞 작업: A-1" in o and tip("int/api") == base and status("A-2") == "running", (rc, o)
+    impl_pass("A-2", "ctx_a2"); rc, o = tool("advance.py")
+    assert "앞 작업 대기: A-1" in o and status("A-2") != "merged", o
+    import store
+    assert store.kv_get(R, "gate_after", {})["A-2"]["after"] == ["A-1"]
+    rc, o = tool("status.py"); assert "앞 작업 대기 A-2 → A-1" in o and not re.search(r"running 고아[^\n]*A-2", o), o[-1500:]
+    rc, o = tool("advance.py"); assert status("A-2") != "merged" and "A-2" in store.kv_get(R, "gate_after", {}), o      # 앞 작업이 그대로면 다시 세우지 않는다
+    assert tool("gate.py", "A-1")[0] == 0 and status("A-1") == "merged"
+    rc, o = tool("advance.py"); assert "앞 작업(A-1) 병합 뒤" in o and status("A-2") == "merged", o
+    assert "A-2" not in (store.kv_get(R, "gate_after", {}) or {})
+
+
+FAKE_T = '''#!/bin/sh
+echo "$*" >> {runs}
+if grep -rqs BAD api/; then echo "FAILED tests/api/test_q.py::test_x - boom"; echo "1 failed, 3 passed in 0.2s"; exit 1; fi
+echo "4 passed in 0.1s"
+'''
+
+
+def bconf(templ=True, **kw):
+    fake = W / f"{NAME}-pytest"; fake.write_text(FAKE_T.format(runs=W / f"{NAME}-runs")); fake.chmod(0o755)
+    conf(test=f"{fake} tests", flaky_cmd=f"{fake} {{tests}}" if templ else "", **kw)
+    if subprocess.run(["git", "cat-file", "-e", "int/api:tests/api/test_q.py"], capture_output=True).returncode:
+        commit("int/api", "tests/api/test_q.py", "def test_x(): pass\n", "[I-API] 시험")
+
+
+def runs():
+    p = W / f"{NAME}-runs"
+    return p.read_text().splitlines() if p.exists() else []
+
+
+def t_batch():
+    """묶음 관문: 같은 통합 브랜치의 관문 여럿을 한 후보에 합쳐 전체 시험을 한 번만 · 떨어지면 원인 작업만 빼고 다시 묶는다 · 가려내지 못하면 하나씩."""
+    bconf()
+    for x in ("B-1", "B-2", "B-3"):
+        task(x, review=False)
+    rc, o = tool("gate.py", "--batch", "B-1", "B-2", "B-3")
+    assert rc == 0 and "[묶음] 후보" in o and all(status(x) == "merged" for x in ("B-1", "B-2", "B-3")) and len(runs()) == 1, (rc, o, runs())
+    assert "| (묶음) | 통과 |" in merged_rec("B-2")
+    # 원인 작업 가려내기: B-4만 시험을 떨어뜨린다
+    (W / f"{NAME}-runs").unlink(); task("B-4", review=False); commit("req/B-4", "api/B-4.txt", "BAD\n", "[B-4] 깨뜨림"); task("B-5", review=False); task("B-6", review=False)
+    rc, o = tool("gate.py", "--batch", "B-4", "B-5", "B-6")
+    assert rc == 1 and "원인 작업 B-4" in o and status("B-4") == "review" and status("B-5") == status("B-6") == "merged", (rc, o)
+    assert sum(1 for x in runs() if x == "tests") == 2, runs()        # 전체 시험: 처음 후보 + 빼고 다시 묶은 후보
+    # 시험 경로를 줄 명령 꼴을 모르면 하나씩 차례로
+    bconf(templ=False); task("B-7", review=False); commit("req/B-7", "api/B-7.txt", "BAD\n", "[B-7] 깨뜨림"); task("B-8", review=False)
+    rc, o = tool("gate.py", "--batch", "B-7", "B-8"); assert rc == 1 and "원인 작업을 가려내지 못한다" in o and "하나씩" not in o.split("원인 작업을")[0], (rc, o)
+    assert status("B-7") == "review" and status("B-8") == "merged", o
+    # 바퀴 안의 묶음(배경 줄이 없을 때): 작업마다 결과 파일 → 매니저 알림에 '묶음(...와 함께)'
+    bconf(); task("B-9", review=False, status="running"); task("B-10", review=False, status="running")
+    impl_pass("B-9", "ctx_b9"); impl_pass("B-10", "ctx_b10"); (W / f"{NAME}-runs").unlink(); rc, o = tool("advance.py")
+    assert "묶음(B-10와 함께)" in o and "묶음(B-9와 함께)" in o and status("B-9") == status("B-10") == "merged" and len(runs()) == 1, (o, runs())
+    assert not list((Path(g("rev-parse", "--git-common-dir")) / "orca-kit/gate").glob("emit-*"))
+    task("B-13", review=False); task("B-14", review=False); em = W / f"{NAME}-em"
+    rc, o = tool("gate.py", "--batch", "--emit-dir", str(em), "B-13", "B-14")
+    assert rc == 0 and (em / "B-14.rc").read_text() == "0" and "관문 통과(B-14)" in (em / "B-14.out").read_text() and status("B-13") == "merged", (rc, o)
+    # flow.gate.batch: 0이면 묶지 않는다(차례로)
+    conf(batch=0); task("B-11", review=False, status="running"); task("B-12", review=False, status="running")
+    impl_pass("B-11", "ctx_b11"); impl_pass("B-12", "ctx_b12"); rc, o = tool("advance.py"); assert "묶음(" not in o and status("B-11") == status("B-12") == "merged", o
+
+
+def t_runner():
+    """배경 줄의 실행기가 같은 통합 브랜치에서 기다리는 관문을 묶어 한 번에 띄운다: 작업마다 결과가 남는다."""
+    import jobs
+    bconf()
+    for x in ("J-1", "J-2", "J-3"):
+        task(x, review=False); jobs.enqueue(R, "gate", x, lead="시험")
+    rc, o = tool("jobs.py", "--run", KIT_GATE_SYNC=""); assert rc == 0, (rc, o)
+    got = {x: jobs.take(R, jobs.key_of("gate", x)) for x in ("J-1", "J-2", "J-3")}
+    assert all(v and v["rc"] == 0 for v in got.values()) and all(status(x) == "merged" for x in got) and len(runs()) == 1, (got, runs())
+    assert "관문 통과" in got["J-2"]["out"] and "[묶음] 후보" in got["J-1"]["out"], got
+
+
+def t_reland():
+    """관문 도중 통합 브랜치가 움직였어도 들어온 커밋이 코드를 바꾸지 않았으면 다시 시험하지 않고 합쳐 반영한다."""
+    mk = W / "moved"
+    move = (f'[ -e {mk} ] || {{ touch {mk}; cd {R} && export GIT_INDEX_FILE={W}/reland.idx && git read-tree int/api && '
+            f'b=$(echo n | git hash-object -w --stdin) && git update-index --add --cacheinfo 100644,$b,docs/notes.md && '
+            f'c=$(git commit-tree -p int/api -m "[I-API] 상태 문서" $(git write-tree)) && git update-ref refs/heads/int/api $c; }}')
+    task("R-1", review=False); conf(test=move)
+    rc, o = tool("gate.py", "R-1"); assert rc == 0 and "관문 도중 움직였다" in o and "다시 시험하지 않고 합쳐 반영한다" in o and status("R-1") == "merged", (rc, o)
+    assert "[I-API] 상태 문서" in g("log", "--format=%s", "int/api") and g("show", "int/api:docs/notes.md") == "n"
+
+
+def t_scope():
+    """사전 시험 범위 flow.pretest.scope: imports — 바뀐 파이썬 파일을 import로 거꾸로 따라가 닿는 시험 파일만, 대지 못한 파일은 모듈의 시험 폴더로."""
+    import gate
+    p = W / f"{NAME}-tree"; shutil.rmtree(p, ignore_errors=True)
+    for f, x in {"api/__init__.py": "", "api/x.py": "A = 1\n", "api/y.py": "B = 2\n", "api/data.json": "{}\n",
+                 "tests/api/test_x.py": "from api.x import A\n", "tests/api/test_y.py": "from api import y\n", "scripts/run.sh": "true\n"}.items():
+        (p / f).parent.mkdir(parents=True, exist_ok=True); (p / f).write_text(x)
+    subprocess.run(["git", "init", "-q", str(p)], check=True); subprocess.run(["git", "-C", str(p), "add", "-A"], check=True)
+    cfg = {"modules": [{"key": "api"}], "flow": {"pretest": {"scope": "imports", "cmd": "pytest {tests}", "always": []}}}
+    sc = lambda ch: gate.pretest_scope(cfg, {}, gate.FsTree(p), ch, "pytest")
+    r = sc(["api/x.py"]); assert r["tests"] == ["tests/api/test_x.py"] and "import 1곳" in r["why"] and not r["full"], r
+    r = sc(["api/x.py", "api/data.json"]); assert r["tests"] == ["tests/api/test_x.py", "tests/api"] and "모듈 api" in r["why"], r
+    r = sc(["scripts/run.sh"]); assert r["full"], r
+    r = sc(["docs/a.md"]); assert r["tests"] == [] and not r["full"], r
+    cfg["flow"]["pretest"]["scope"] = "affected"; r = sc(["api/x.py"]); assert r["tests"] == ["tests/api"], r      # 전처럼 모듈 단위
+
+
 globals()["t_" + NAME]()
 PY
-t13="review base accept revoke before race flaky lock preload"
+t13="review base accept revoke before race flaky lock preload light after batch runner reland scope"
 for n in $t13; do python3 "$K13/t.py" "$K13" "$R" "$K/skills/orca-orchestration-kit/scripts/kit.py" "$n" > "$K13/$n.out" 2>&1 & eval "p13_$n=$!"; done
 w13() { eval "wait \$p13_$1" || { tail -c 2500 "$K13/$1.out" >&2; return 1; }; }
 c13() { if w13 "$1" 2> "$K13/$1.err"; then ok "$2"; else bad "$2"; sed 's/^/      /' "$K13/$1.err"; fi; }
@@ -276,6 +462,14 @@ c13 before "승인 기록이 없던 판에서 통과한 검토: 보고서의 tar
 c13 race "gate: 마지막 확인과 반영 사이에 들어온 남의 커밋을 덮어쓰지 않는다(rc 4) · 관문이 도는 동안 작업 브랜치에 붙은 커밋이 빠졌음을 알린다"
 c13 flaky "gate: flow.gate.flaky_never에 맞는 시험은 따로 다시 돌려 통과해도 넘기지 않고 멈춘다(rc 6, 목록에는 쌓인다) · 빈 목록이면 전처럼 넘긴다"
 c13 preload "gate: 시험이 끝난 뒤에 쓸 모듈을 먼저 읽어 둔다(늦게 읽는 것이 남아 있지 않다)"
+c13 light "가벼운 작업(flow.light): 코드 변경 없음은 관문의 시험까지 건너뛰고, 한 모듈 안의 작은 코드 변경은 검토 없이 전체 시험, 배포되지 않는 경로는 좁은 검토 한 번(또는 없음)과 light.test_cmd — 승인은 판정한 커밋에 묶인다 · never·줄 수·두 모듈·이미 검토·light: false는 빠진다 · Windows 경로(KF-10)"
+c13 after "앞 작업 대기(rc 9): 아직 병합되지 않은 작업의 커밋을 품은 작업은 관문이 멈추고, 앞 작업이 병합되면 advance가 관문을 다시 세운다(손으로 보류를 걸지 않는다)"
+c13 batch "묶음 관문(flow.gate.batch): 같은 통합 브랜치의 관문을 한 후보에 합쳐 전체 시험 한 번 · 떨어지면 원인 작업만 빼고 다시 묶는다 · 가려내지 못하면 하나씩 · 배경 줄이 없을 때 바퀴 안에서도 묶는다 · 0이면 묶지 않는다"
+if python3 -c 'import fcntl' 2>/dev/null; then
+c13 runner "배경 줄의 실행기가 같은 통합 브랜치에서 기다리는 관문을 묶어 띄우고, 작업마다 결과를 남긴다"
+else echo "  skip 배경 줄 묶음: 파일 잠금 없음"; fi
+c13 scope "사전 시험 범위 flow.pretest.scope: imports — import를 거꾸로 따라가 닿는 시험 파일만, 대지 못한 파일은 모듈의 시험 폴더로, 어느 모듈에도 들지 않으면 전체(KF-113)"
+c13 reland "관문 도중 통합 브랜치가 움직였어도 들어온 커밋이 코드를 바꾸지 않았으면 다시 시험하지 않고 합쳐 반영한다(KF-108)"
 if python3 -c 'import fcntl' 2>/dev/null; then
 c13 lock "긴 시험이 도는 관문·차례를 기다리는 관문은 키트 적용을 막지 않는다 — 도는 동안 도구가 통째로 바뀌어도 시작한 판으로 병합을 마치고, 적용이 끝나기 전에는 반영하지 않는다 · advance는 전처럼 막는다"
 else echo "  skip 업그레이드 잠금: 파일 잠금 없음"; fi

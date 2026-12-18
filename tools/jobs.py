@@ -153,6 +153,29 @@ def _rm_log(d, key):
             pass
 
 
+def member_start(repo, tids):
+    """묶음 관문(gate.py --batch --emit-jobs)이 맡은 다른 작업들: 내 pid를 그 일의 기록으로 남긴다(실행기가 바뀌어도 살아 있는지 본다)."""
+    d = jobs_dir(repo)
+    if d is None:
+        return
+    me = {"pid": os.getpid(), "start": kitlib.pid_start(os.getpid()), "at": time.time()}
+    for tid in tids:
+        _write_json(_rec(d, key_of("gate", tid)), me)
+
+
+def member_done(repo, tid, rc, text):
+    """묶음 관문이 맡은 작업 하나의 결과: 그 일의 로그와 종료 코드를 남긴다(실행기는 앞 실행기가 남긴 일처럼 읽는다)."""
+    d = jobs_dir(repo)
+    if d is None:
+        return
+    key = key_of("gate", tid)
+    try:
+        _log(d, key).write_text(text, encoding="utf-8")
+    except OSError:
+        pass
+    _write_json(_rec(d, key), {"pid": os.getpid(), "start": kitlib.pid_start(os.getpid()), "at": time.time(), "rc": int(rc), "ended": time.time()})
+
+
 def recorded(main, repo="."):
     """gate.py의 진입점: 내 출력이 배경 줄의 로그로 가고 있으면 pid와 종료 코드를 그 옆에 남긴다(아니면 그냥 돈다).
     환경 변수로 알리지 않고 출력 파일을 대조한다 — 옛 실행기가 띄운 것도 남기고, 관문이 돌리는 시험의 자식에게 새지 않는다."""
@@ -211,6 +234,7 @@ def _lose(j, now):
     """결과 없이 사라진 일: 한 번은 다시 줄에 세우고, 두 번째는 결과 없음으로 끝낸다."""
     j["tries"] = int(j.get("tries") or 0) + 1
     j.pop("child", None)
+    j.pop("batch", None)
     if j["tries"] >= 2:
         j.update(state="done", rc=LOST_RC, ended=now, lost=True)
     else:
@@ -450,7 +474,8 @@ def brief(snap, now=None):
     now = now or time.time()
     it = snap.get("items") or []
     name = lambda j: f"{KIND.get(j['kind'], j['kind'])} {j['tid']}"  # noqa: E731
-    parts = [f"{name(j)} {int(max(0, now - float(j.get('started') or now)) // 60)}분째" for j in it if j.get("state") == "running"]
+    parts = [f"{name(j)} {int(max(0, now - float(j.get('started') or now)) // 60)}분째" + (f"(묶음: {j['batch']}와 함께)" if j.get("batch") and j["batch"] != j["tid"] else "")
+             for j in it if j.get("state") == "running"]
     wait = [j for j in it if j.get("state") == "queued"]
     if wait:
         parts.append(f"대기 {len(wait)}(" + ", ".join(name(j) for j in wait[:4]) + (" …" if len(wait) > 4 else "") + ")")
@@ -630,16 +655,34 @@ def run(repo, cfg, path=None):
                                 base = lanes.get(j["tid"]) or "?"
                                 if kind == "gate" and base in bases:      # 같은 통합 브랜치의 병합은 차례로
                                     continue
+                                mates = []
+                                if kind == "gate" and base != "?" and kitlib.gate_batch(cfg) >= 2 and not (j.get("meta") or {}).get("solo"):
+                                    # 묶음 관문(KF-100): 같은 통합 브랜치에서 기다리는 관문을 함께 띄운다(전체 시험 한 번)
+                                    for m in waiting:
+                                        if len(mates) + 1 >= kitlib.gate_batch(cfg):
+                                            break
+                                        if (m is j or m["kind"] != "gate" or m.get("state") != "queued" or m["tid"] in tids
+                                                or float(m.get("not_before") or 0) > now or (m.get("meta") or {}).get("solo")
+                                                or (lanes.get(m["tid"]) or "?") != base):
+                                            continue
+                                        mates.append(m)
                                 j.update(state="running", started=now, pid=os.getpid())
                                 o.dirty = True
                                 tids.add(j["tid"])
+                                for m in mates:
+                                    m.update(state="running", started=now, pid=os.getpid(), batch=j["tid"])
+                                    tids.add(m["tid"])
+                                if mates:
+                                    j["batch"] = j["tid"]
                                 if kind == "gate":
                                     bases.add(base)
-                                started.append((dict(j), base))
+                                started.append((dict(j), base, [dict(m) for m in mates]))
                     left = sum(1 for j in o.q if j.get("state") == "queued")
-                for j, base in started:
+                kids = {}
+                for j, base, mates in started:
                     log = _log(d, j["key"])
-                    cmd = [sys.executable, str(T / "gate.py")] + (["--check"] if j["kind"] == "check" else []) + [j["tid"]]
+                    cmd = [sys.executable, str(T / "gate.py")] + (["--check"] if j["kind"] == "check" else []) \
+                        + (["--batch", "--emit-jobs"] if mates else []) + [j["tid"]] + [m["tid"] for m in mates]
                     try:
                         lf = open(log, "w", encoding="utf-8")
                         p = subprocess.Popen(cmd, cwd=str(repo), env=env, stdin=subprocess.DEVNULL, stdout=lf, stderr=subprocess.STDOUT)
@@ -650,12 +693,18 @@ def run(repo, cfg, path=None):
                             pass
                         p, lf = None, None
                     procs[j["key"]] = {"p": p, "lf": lf, "log": log, "job": j, "base": base}
+                    pid = getattr(p, "pid", None)
+                    if pid:
+                        kids[j["key"]] = {"pid": pid, "start": kitlib.pid_start(pid)}
+                    for m in mates:    # 묶음의 다른 작업: 같은 프로세스가 맡는다 → 그 일이 남기는 기록(member_done)으로 읽는다
+                        if pid:
+                            m["child"] = kids[m["key"]] = kids[j["key"]]
+                        procs[m["key"]] = {"p": _Kept(d, m) if pid else None, "lf": None, "log": _log(d, m["key"]), "job": m, "base": base}
                 if started:       # 실행기가 바뀌면 다음 실행기가 이 pid로 이어받는다(gate.py가 자기 기록을 남기기 전이라도)
                     with _open(repo) as o:
                         for j in o.q:
-                            pid = getattr(procs[j["key"]]["p"], "pid", None) if j["key"] in {s[0]["key"] for s in started} else None
-                            if pid:
-                                j["child"] = {"pid": pid, "start": kitlib.pid_start(pid)}
+                            if j["key"] in kids:
+                                j["child"] = kids[j["key"]]
                                 o.dirty = True
                 ended = []
                 for key, x in list(procs.items()):
@@ -680,6 +729,7 @@ def run(repo, cfg, path=None):
                             if rc == LOST_RC and isinstance(x["p"], _Kept):
                                 _lose(j, time.time())
                             elif busy and n < 6:   # 키트 업그레이드 중이라 돌지 못했다: 결과가 아니다 → 잠깐 뒤 다시 줄에 세운다
+                                j.pop("batch", None)
                                 j.update(state="queued", started=None, busy=n + 1, not_before=time.time() + float(os.environ.get("KIT_JOBS_BUSY_SLEEP", 20)))
                             else:
                                 j.update(state="done", rc=rc, ended=time.time())
@@ -822,7 +872,12 @@ def main(argv=None):
         when = (f"{int((now - float(j.get('started') or now)) // 60)}분째 도는 중" if st == "running"
                 else f"대기 {int((now - float(j.get('queued') or now)) // 60)}분" if st == "queued"
                 else f"끝남 rc {j.get('rc')} · {int((now - float(j.get('ended') or now)) // 60)}분 전(다음 advance가 받는다)")
-        print(f"{KIND.get(j['kind'], j['kind'])} {j['tid']}: {when}" + (f" · 로그 {_log(d, j['key'])}" if st != "queued" else ""))
+        mate = j.get("batch")
+        lead_log = _log(d, key_of("gate", mate)) if mate else None
+        print(f"{KIND.get(j['kind'], j['kind'])} {j['tid']}: {when}"
+              + (f" · 묶음 관문({mate}와 함께, 로그 {lead_log})" if mate and mate != j["tid"] and st == "running"
+                 else f" · 묶음 관문 · 로그 {_log(d, j['key'])}" if mate and st == "running"
+                 else f" · 로그 {_log(d, j['key'])}" if st != "queued" else ""))
     if snap.get("old"):
         n = sum(1 for j in snap["items"] if j.get("state") == "running" and not _Kept(d, j).known(rec=True))
         print("실행기가 키트를 올리기 전 코드로 돈다 → 다음 --tick이 새로 띄운다(도는 일은 이어받는다)"
