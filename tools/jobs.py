@@ -33,7 +33,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import kitlib  # noqa: E402
 
 T = Path(__file__).resolve().parent
-KIND = {"gate": "관문", "check": "사전 시험"}
+KIND = {"gate": "관문", "check": "사전 시험", "full": "통합 시험"}     # full: 통합 브랜치 끝의 전체 시험(v0.38, inttest.py) — tid 자리에 브랜치
 MAIL_SUBJECTS = ("배경 작업 끝", "background job done")   # 이 제목의 status 메일은 '깨우기'일 뿐이다(drive는 안건으로 올리지 않는다)
 LOST_RC = 97          # 실행기가 결과를 남기지 못하고 두 번 끝났다
 BUSY_TEXT = "키트 업그레이드가 돌고 있다"
@@ -62,7 +62,7 @@ def jobs_dir(repo):
 
 
 def key_of(kind, tid, did=""):
-    return f"check:{tid}:{did or '-'}" if kind == "check" else f"gate:{tid}"
+    return f"check:{tid}:{did or '-'}" if kind == "check" else f"full:{tid}" if kind == "full" else f"gate:{tid}"
 
 
 def _log(d, key):
@@ -525,7 +525,7 @@ def _notify(repo, cfg, d, done, left):
     def one(j):
         res = ("pass" if j.get("rc") == 0 else "failed" if j.get("rc") == 1 else f"stopped (rc {j.get('rc')})") if en \
             else ("통과" if j.get("rc") == 0 else "실패" if j.get("rc") == 1 else f"멈춤(rc {j.get('rc')})")
-        kind = {"gate": "merge gate", "check": "pre-test"}.get(j["kind"], j["kind"]) if en else KIND.get(j["kind"], j["kind"])
+        kind = {"gate": "merge gate", "check": "pre-test", "full": "integration test"}.get(j["kind"], j["kind"]) if en else KIND.get(j["kind"], j["kind"])
         return f"{kind} {j['tid']} {res}"
     head = one(done[0]) if len(done) == 1 else (f"{len(done)} jobs — " if en else f"{len(done)}건 — ") + ", ".join(one(j) for j in done[:4]) + (" …" if len(done) > 4 else "")
     subj = f"{MAIL_SUBJECTS[1] if en else MAIL_SUBJECTS[0]}: {head}" + ((f" (+{left} queued)" if en else f" (대기 {left})") if left else "")
@@ -646,7 +646,7 @@ def run(repo, cfg, path=None):
                                     x["base"] = lanes.get(x["job"]["tid"]) or "?"
                         tids = {x["job"]["tid"] for x in procs.values()}
                         bases = {x["base"] for x in procs.values() if x["job"]["kind"] == "gate"}
-                        for kind in ("gate", "check"):
+                        for kind in ("gate", "check", "full"):
                             for j in waiting:
                                 if len(procs) + len(started) - (idle if kind == "gate" else 0) >= cap or len(procs) + len(started) >= 2 * full:
                                     break
@@ -656,10 +656,12 @@ def run(repo, cfg, path=None):
                                 if kind == "gate" and base in bases:      # 같은 통합 브랜치의 병합은 차례로
                                     continue
                                 mates = []
-                                if kind == "gate" and base != "?" and kitlib.gate_batch(cfg) >= 2 and not (j.get("meta") or {}).get("solo"):
+                                lim = kitlib.gate_batch(cfg, sum(1 for m in waiting if m["kind"] == "gate" and m.get("state") == "queued"
+                                                                 and (lanes.get(m["tid"]) or "?") == base))
+                                if kind == "gate" and base != "?" and lim >= 2 and not (j.get("meta") or {}).get("solo"):
                                     # 묶음 관문(KF-100): 같은 통합 브랜치에서 기다리는 관문을 함께 띄운다(전체 시험 한 번)
                                     for m in waiting:
-                                        if len(mates) + 1 >= kitlib.gate_batch(cfg):
+                                        if len(mates) + 1 >= lim:
                                             break
                                         if (m is j or m["kind"] != "gate" or m.get("state") != "queued" or m["tid"] in tids
                                                 or float(m.get("not_before") or 0) > now or (m.get("meta") or {}).get("solo")
@@ -681,8 +683,8 @@ def run(repo, cfg, path=None):
                 kids = {}
                 for j, base, mates in started:
                     log = _log(d, j["key"])
-                    cmd = [sys.executable, str(T / "gate.py")] + (["--check"] if j["kind"] == "check" else []) \
-                        + (["--batch", "--emit-jobs"] if mates else []) + [j["tid"]] + [m["tid"] for m in mates]
+                    cmd = [sys.executable, str(T / "gate.py")] + (["--full", j["tid"]] if j["kind"] == "full" else (["--check"] if j["kind"] == "check" else [])
+                        + (["--batch", "--emit-jobs"] if mates else []) + [j["tid"]] + [m["tid"] for m in mates])
                     try:
                         lf = open(log, "w", encoding="utf-8")
                         p = subprocess.Popen(cmd, cwd=str(repo), env=env, stdin=subprocess.DEVNULL, stdout=lf, stderr=subprocess.STDOUT)

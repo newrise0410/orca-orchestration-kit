@@ -205,14 +205,29 @@ class locked:
         return False
 
 
-def gate_batch(cfg):
+def gate_test_scoped(cfg, dst):
+    """통합 브랜치(main이 아님)로 가는 병합 관문이 바뀐 모듈의 시험만 도는가(v0.38, gate.gate_scoped · inttest).
+    kit.yaml flow.gate.test_scope: affected(기본) | full. 환경 변수 KIT_GATE_TEST_SCOPE가 앞선다."""
+    main_b = str(cfg_get(cfg or {}, "project.main_branch", "main") or "main")
+    mode = (os.environ.get("KIT_GATE_TEST_SCOPE", "").strip() or str(cfg_get(cfg or {}, "flow.gate.test_scope", "affected") or "affected")).strip().lower()
+    return bool(dst) and dst != main_b and mode == "affected"
+
+
+def gate_batch(cfg, waiting=0):
     """묶음 관문(v0.36, KF-100): 같은 통합 브랜치에서 기다리는 병합 관문을 몇 개까지 한 후보에 합쳐 시험을 한 번만 도는가.
-    kit.yaml flow.gate.batch(기본 4) · 0·1이면 묶지 않는다. 환경 변수 KIT_GATE_BATCH가 앞선다."""
+    kit.yaml flow.gate.batch(기본 4) · 0·1이면 묶지 않는다. 환경 변수 KIT_GATE_BATCH가 앞선다.
+    줄이 길면(같은 브랜치에서 기다리는 관문 waiting개 > batch) flow.gate.batch_max(기본 8)까지 키운다(v0.38): 시험 한 번에 더 많이 들어간다."""
     v = os.environ.get("KIT_GATE_BATCH", "").strip() or cfg_get(cfg or {}, "flow.gate.batch", 4)
     try:
-        return max(0, min(16, int(v or 0)))
+        n = max(0, min(16, int(v or 0)))
     except (TypeError, ValueError):
         return 0
+    if n >= 2 and waiting > n:
+        try:
+            n = max(n, min(16, int(cfg_get(cfg or {}, "flow.gate.batch_max", 8) or n)))
+        except (TypeError, ValueError):
+            pass
+    return n
 
 
 def gate_parallel(cfg):

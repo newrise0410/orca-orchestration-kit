@@ -1347,9 +1347,9 @@ check "gate.auto_pretest_cmd: pytest를 직접 부르는 명령·인자를 pytes
 import sys; sys.path.insert(0, "orchestration/tools")
 import gate
 t = gate.FsTree(sys.argv[1])
-ok = ["pytest -q", "uv run --locked pytest -q -n 4", "python -m pytest -x", "FOO=1 python3 -m pytest", "scripts/test.sh", "sh scripts/test.sh -x"]
-no = ["pytest tests", "pytest -q tests/api", "npm test", "make test", "pytest -q && echo ok", "scripts/other.sh", "scripts/missing.sh", "pytest $(ls)", "", "scripts/test.sh tests/api",
-      "scripts/wrap.sh"]   # "$@"를 다른 줄(컨테이너로 넘기기)에 쓰고 pytest에는 경로를 넘기지 않는 스크립트(KF: rc 2 사용법)
+ok = ["pytest -q", "uv run --locked pytest -q -n 4", "python -m pytest -x", "FOO=1 python3 -m pytest", "scripts/test.sh", "sh scripts/test.sh -x",
+      "scripts/wrap.sh"]   # 파일 안에 pytest와 "$@"가 있으면 받는다고 본다(v0.37.1: 같은 줄만 보던 v0.37.0 규칙은 인자를 변수로 넘기는 스크립트를 놓쳤다). 틀리면 no_test_output으로 전체를 다시 돈다
+no = ["pytest tests", "pytest -q tests/api", "npm test", "make test", "pytest -q && echo ok", "scripts/other.sh", "scripts/missing.sh", "pytest $(ls)", "", "scripts/test.sh tests/api"]
 for c in ok:
     assert gate.auto_pretest_cmd(c, t) == c + " {tests}", c
 for c in no:

@@ -455,6 +455,11 @@ def collect(repo, cfg, a):
         out["gate_after"] = {str(k): v for k, v in (store.kv_get(repo, "gate_after", {}) or {}).items() if isinstance(v, dict)}
     except Exception:  # noqa: BLE001
         out["gate_after"] = {}
+    try:   # 통합 시험(v0.38): 통합 브랜치 끝의 전체 시험 결과
+        import inttest
+        out["inttest"] = inttest.lines(repo, cfg)
+    except Exception:  # noqa: BLE001
+        out["inttest"] = []
     try:   # 배경 작업 줄(병합 관문·사전 시험: jobs.py)과 지금 도는 키트 도구 — 사전 시험을 기다리는 작업을 고아·전이 누락으로 보지 않는다
         import jobs
         out["jobs"] = jobs.snapshot(repo)
@@ -1416,6 +1421,9 @@ def print_report(s, a):
         jb = ""
     if jb:
         print(f"- 배경 작업 {jb}: 병합 관문·사전 시험은 바퀴 밖에서 돈다 → 결과는 다음 advance.py가 받는다(손으로 다시 돌리지 않는다)")
+    il = s.get("inttest") or []
+    if il:
+        print("- 통합 시험(통합 브랜치 끝의 전체 시험, gate.py --full): " + " · ".join(il))
     th = s.get("throughput") or {}
     if th.get("text") or th.get("reviews"):
         print(f"- 관문 처리(최근 1시간): {th.get('text') or '끝난 배경 작업 없음'} · 검토 투입 {th.get('reviews', 0)}건")

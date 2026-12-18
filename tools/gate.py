@@ -366,10 +366,10 @@ def auto_pretest_cmd(test_cmd, tree):
     else:
         script = tok[1] if tok[0] in ("sh", "bash", "zsh") and len(tok) > 1 else tok[0]
         text = tree.read(script) if tree.isfile(script) else ""
-        # 인자("$@")가 pytest를 부르는 그 줄에 있어야 한다. 파일 어딘가에 둘 다 있다는 것만으로는 모른다
-        # (현장: 컨테이너로 넘기는 줄의 "$@"와 다른 줄의 pytest를 보고 경로를 넘겼다 → test.sh가 rc 2 '사용법'으로 끝났다)
-        if not any(re.search(r"\bpytest\b", ln) and re.search(r'\$@|\$\*|\$\{@\}', ln)
-                   for ln in text.splitlines() if not ln.lstrip().startswith("#")):
+        # 파일 안에 pytest와 인자 넘김("$@")이 함께 있으면 경로를 받는다고 본다(v0.36 규칙, v0.37.1에서 되돌림).
+        # 같은 줄만 보면 인자를 변수·검사를 거쳐 넘기는 스크립트를 놓친다(현장: 사전 시험이 매번 전체로 돌 뻔했다).
+        # 틀려도 안전하다: 좁힌 명령이 시험 결과 없이 떨어지면 전체로 다시 돈다(no_test_output)
+        if not (re.search(r"\bpytest\b", text) and re.search(r'\$@|\$\*|\$\{@\}', text)):
             return ""
         rest = tok[tok.index(script) + 1:]
     if any(not x.startswith("-") and tree.exists(x) for x in rest):   # 이미 경로를 준 명령: 뒤에 붙이면 합집합이 된다
@@ -837,9 +837,44 @@ def relandable(repo, cfg, d, now, s):
     return ""
 
 
+def gate_scoped(cfg, dst):
+    """병합 관문이 바뀐 모듈의 시험만 도는가(v0.38): 통합 브랜치로 가는 관문은 좁혀 돌고 전체 시험은 통합 시험(gate.py --full, inttest.py)이 맡는다.
+    main으로 가는 관문은 늘 전체다. kit.yaml flow.gate.test_scope: affected(기본) | full(작업마다 전체, v0.37까지)."""
+    return kitlib.gate_test_scoped(cfg, dst)
+
+
+def ev_root_of(cfg):
+    ev_pat = str(kitlib.cfg_get(cfg, "paths.evidence", "docs/06_evidence/{id}/report.md"))
+    return PurePosixPath(ev_pat.replace("{id}", "\0")).parent.as_posix().split("\0")[0]
+
+
+def batch_unready(repo, cfg, tasks, tid, s, d, mates, force=False):
+    """묶음에 넣으면 반영 단계에서 멈출 작업인가 → 까닭 | ''. 후보를 시험한 뒤 앞 작업만 반영되고 멈추면 통합 브랜치에
+    시험하지 않은 상태가 남는다(검토 지적) — 시험 전에 알 수 있는 멈춤(상태·보류·범위·승인·앞 작업 대기)은 미리 뺀다."""
+    t = tasks.get(tid) or {}
+    stat = str(t.get("status") or "").lower()
+    if not force and stat not in ("review", "running"):
+        return f"status가 {stat or '?'}다"
+    if t.get("hold"):
+        return f"hold: {str(t.get('hold'))[:60]}"
+    if str(kitlib.cfg_get(cfg, "flow.gate.scope", "warn")) == "block":
+        allow = [str(x) for x in kitlib.as_list(t.get("write_scope"))] + [f"{ev_root_of(cfg)}{tid}/"]
+        if outside_files(repo, d, s, allow):
+            return "범위 밖 변경(flow.gate.scope: block)"
+    try:
+        ap = approval.check(repo, cfg, tasks, tid, s, d)
+    except Exception as e:  # noqa: BLE001
+        return f"승인을 확인하지 못했다({str(e)[:60]})"
+    if ap.get("stop"):
+        return f"승인 없음({str(ap.get('why') or '')[:60]})"
+    if contains_unmerged(repo, cfg, tasks, tid, s, d, skip=tuple(mates)):
+        return "묶음 밖 앞 작업을 기다린다"
+    return ""
+
+
 def preload():
     """관문이 끝날 때까지 쓸 모듈을 먼저 읽어 둔다: 시험이 도는 사이 키트가 바뀌어도 한 관문에서 두 판이 섞이지 않게(v0.35)."""
-    import affected, handoff, harness, kit_update, light, rec, report, routing, setup, usage, worktree_sweep  # noqa: E401, F401
+    import affected, handoff, harness, inttest, kit_update, light, rec, report, routing, setup, usage, worktree_sweep  # noqa: E401, F401
 
 
 def run_one(repo, cfg, tasks, tid, a):
@@ -1040,11 +1075,13 @@ def run_one(repo, cfg, tasks, tid, a):
             test_run = light.test_cmd(cfg, lk, test)
             if test_run != test:
                 print(f"[참고] {tid}: 가벼운 작업({lw}) → 관문 시험은 flow.light.test_cmd: {test_run}")
-        if check and test_run:
-            # 사전 시험은 바뀐 모듈의 시험과 늘 도는 시험만(전체는 병합 관문이 돌린다). 확실하지 않으면 전체다
+        if test_run and (check or (lk not in ("tool", "batch", "docs") and gate_scoped(cfg, dst))):
+            # 사전 시험은 바뀐 모듈의 시험과 늘 도는 시험만. 통합 브랜치로 가는 관문도 같다(v0.38) — 전체는 통합 시험(gate.py --full)과
+            # main으로 가는 관문이 돌린다. 확실하지 않으면 전체다
             sc = pretest_scope(cfg, t, FsTree(wt), git(wt, "diff", "--name-only", d, head, check=False).stdout.splitlines(), test, ev_root)
             test_run = sc["cmd"]
-            print(f"[참고] {tid}: 사전 시험 범위 — {scope_text(sc)}" + (f" · {sc['hint']}" if sc.get("hint") else ""))
+            print(f"[참고] {tid}: {'사전 시험' if check else '관문 시험'} 범위 — {scope_text(sc)}" + (f" · {sc['hint']}" if sc.get("hint") else "")
+                  + ("" if check or sc["full"] else f" · 전체 시험은 통합 시험(gate.py --full {dst})이 돈다(flow.gate.test_scope)"))
         ran_cmd = {"build": build_run, "test": test_run, "smoke": smoke_run}
         for name, cmd, slot in (("build", build_run, False), ("test", test_run, True), ("smoke", smoke_run, True)):
             if not cmd or (check and name == "smoke"):   # 체계 스모크는 병합 관문에서만
@@ -1346,6 +1383,11 @@ def run_batch(repo, cfg, tasks, tids, a, emit=None):
             if not s or git(repo, "merge-base", "--is-ancestor", s, d, check=False).returncode == 0:
                 drop.append(x)      # 없거나 이미 들어 있다: 보통 관문이 제 이유로 끝낸다
                 continue
+            why = batch_unready(repo, cfg, tasks, x, s, d, [y for y in order if y != x], bool(getattr(a, "force", False)))
+            if why:
+                say(f"{x}: {why} → 묶음에서 빼고 따로 돈다(반영이 묶음 중간에 멈추지 않게)")
+                drop.append(x)
+                continue
             m = git(wt, "merge", "-q", "--no-ff", s, "-m", f"[G] 묶음 후보: {t.get('branch')}", check=False)
             if m.returncode != 0:
                 git(wt, "merge", "--abort", check=False)
@@ -1366,11 +1408,21 @@ def run_batch(repo, cfg, tasks, tids, a, emit=None):
                 runs = []
             else:
                 tc = light.conf(cfg)["test_cmd"] if kinds and all(k in ("docs", "tool") for k in kinds) and light.conf(cfg)["test_cmd"] else test
+                bsc = None
+                if tc == test and test and gate_scoped(cfg, dst):     # 통합 브랜치로 가는 묶음: 묶인 작업들이 바꾼 모듈의 시험만(v0.38)
+                    full_any = any(str((tasks.get(x) or {}).get("pretest") or "").lower() == "full" for x in ids)
+                    bsc = pretest_scope(cfg, {"pretest": "full"} if full_any else {}, FsTree(wt),
+                                        git(wt, "-c", "core.quotePath=false", "diff", "--name-only", d, head, check=False).stdout.splitlines(), test, ev_root_of(cfg))
+                    tc = bsc["cmd"]
+                    say(f"관문 시험 범위 — {scope_text(bsc)}" + ("" if bsc["full"] else f" · 전체 시험은 통합 시험(gate.py --full {dst})이 돈다"))
                 runs = [(n, c, sl) for n, c, sl in (("build", build, False), ("test", tc, True), ("smoke", smoke, True)) if c]
             say(f"후보 {head[:9]} = {dst}({d[:9]}) + {' + '.join(ids)} · " + (" · ".join(n for n, _, _ in runs) or "코드 변경 없음(시험 없음)"))
             failed = None
             for n, c, sl in runs:
                 rc, sec, log, out = stage(repo, wt, n, c, limit, logdir, sl)
+                if n == "test" and rc != 0 and bsc and not bsc["full"] and not killed(rc) and (no_tests_ran(log) or no_test_output(log)):
+                    say(f"좁힌 시험 명령이 시험을 돌리지 않았다(rc {rc}) → 전체 시험으로 다시 돈다 · 앞 로그 {log}")
+                    rc, sec, log, out = stage(repo, wt, n, test, limit, logdir, sl)
                 say(f"{n}: {'통과' if rc == 0 else f'실패(rc {rc})'} {sec:.0f}초 · 로그 {log}")
                 if rc != 0:
                     failed = (n, rc, log, out)
@@ -1444,12 +1496,86 @@ def run_batch(repo, cfg, tasks, tids, a, emit=None):
     if cand:       # 후보 통과: 보통 관문으로 하나씩 반영(시험은 후보와 코드가 같으면 건너뛴다)
         for x in cand:
             one(x, pretested=pre)
+        got = [x for x in cand if res.get(x) == 0]
+        if got and len(got) < len(cand):
+            # 앞 작업만 반영되고 멈췄다: 통합 브랜치가 시험하지 않은 상태다(후보는 모두 합친 상태만 시험했다) → 통합 시험을 바로 세운다
+            left_ = [x for x in cand if res.get(x) != 0]
+            say(f"반영이 묶음 중간에 멈췄다(반영 {', '.join(got)} · 남음 {', '.join(left_)}) — {dst}의 지금 상태는 시험하지 않았다 → 통합 시험을 바로 세운다(gate.py --full {dst})")
+            try:
+                import inttest
+                inttest.mark_due(repo, dst, f"묶음 반영이 중간에 멈췄다({', '.join(left_)})")
+            except Exception as e:  # noqa: BLE001
+                say(f"통합 시험을 세우지 못했다({str(e)[:100]}) → 손으로 gate.py --full {dst}")
     if again:
         res.update(run_batch(repo, cfg, kitlib.all_tasks(repo, cfg)[1], again, a, emit))
     for x in drop:
         if x not in res:
             one(x)
     return res
+
+
+def run_full(repo, cfg, branch, a):
+    """통합 시험(inttest.py): 통합 브랜치 끝에서 build·전체 test·smoke → rc 0 통과 · 1 실패 · 2 중단. 반영하지 않는다."""
+    import inttest
+    rem = kitlib.git_remote(cfg)
+    if rem and not a.dry_run:
+        git(repo, "fetch", "-q", rem, check=False)
+    try:
+        d = tip(repo, rem, branch)
+    except RuntimeError as e:
+        print(f"통합 시험 중단({branch}): {e}")
+        return 2
+    st = inttest.state(repo).get(branch) or {}
+    if st.get("ok_sha") == d and not st.get("due"):
+        print(f"통합 시험 통과(이미): {branch} {d[:9]} · {time.strftime('%m-%d %H:%M', time.localtime(float(st.get('ok_at') or 0)))}")
+        return 0
+    if a.dry_run:
+        print(f"통합 시험(dry-run): {branch} {d[:9]} — build·전체 test·smoke를 돌린다")
+        return 0
+    build = str(kitlib.cfg_get(cfg, "project.build_cmd", "") or "").strip()
+    test = str(kitlib.cfg_get(cfg, "project.test_cmd", "") or "").strip()
+    smoke = str(kitlib.cfg_get(cfg, "flow.gate.smoke_cmd", "") or "").strip()
+    limit = int(kitlib.cfg_get(cfg, "flow.gate.timeout_s", 1500) or 1500)
+    common = kitlib.slots_dir(repo).parent
+    slug = re.sub(r"[^A-Za-z0-9._-]+", "-", branch)
+    logdir = common / "gate" / "logs" / ("full-" + slug + "-" + time.strftime("%Y%m%d-%H%M%S"))
+    logdir.mkdir(parents=True, exist_ok=True)
+    SLOT.update(cls="check", tag=f"full:{branch}")
+    t0 = time.time()
+    inttest.update(repo, branch, at=t0, running=d)
+    rc, fail, log = 0, "", ""
+    with gate_slot(common, kitlib.gate_root(repo, cfg), slug, True, kitlib.gate_parallel(cfg)) as wt:     # 사전 시험 자리: 그 브랜치의 병합 관문을 막지 않는다
+        if not (wt / ".git").exists():
+            wt.parent.mkdir(parents=True, exist_ok=True)
+            with kitlib.locked(repo, "gatewt", path=common / "gate" / ".wt.lock"):
+                git(repo, "worktree", "prune")
+                git(repo, "worktree", "add", "-q", "--detach", str(wt), d)
+        git(wt, "merge", "--abort", check=False)
+        git(wt, "checkout", "-q", "-f", "--detach", d)
+        git(wt, "clean", "-fdq")
+        for n, c, sl in (("build", build, False), ("test", test, True), ("smoke", smoke, True)):
+            if not c:
+                continue
+            r, sec, lg, out = stage(repo, wt, n, c, limit, logdir, sl)
+            print(f"{n}: {'통과' if r == 0 else f'실패(rc {r})'} {sec:.0f}초 · 로그 {lg}")
+            log = str(lg)
+            if r != 0:
+                rc, fail = (2 if killed(r) else 1), f"{n} rc {r}\n" + "\n".join(out.splitlines()[-10:])
+                break
+    now = time.time()
+    if rc == 0:
+        inttest.update(repo, branch, sha=d, rc=0, at=t0, log=log, ok_sha=d, ok_at=now, due="", running="")
+        print(f"통합 시험 통과: {branch} {d[:9]} ({now - t0:.0f}초)")
+        kitlib.log_event(repo, "inttest", branch, text=f"통과 {d[:9]}")
+        return 0
+    inttest.update(repo, branch, sha=d, rc=rc, at=t0, log=log, due="", running="")
+    sus = inttest.landed(repo, str(st.get("ok_sha") or ""), d)
+    print(f"통합 시험 실패: {branch} {d[:9]} · 마지막 통과 {str(st.get('ok_sha') or '없음')[:9]} · 로그 {log}\n{fail}")
+    if sus:
+        print("그 사이 들어온 반영(첫 부모):\n" + "\n".join("  " + x for x in sus))
+    print(f"→ 원인 반영을 되돌리거나 보완 작업을 낸다. main에는 올리지 않는다(모듈 게이트가 gate.py --full {branch}로 막는다)")
+    kitlib.log_event(repo, "inttest", branch, text=f"실패 {d[:9]} · {fail.splitlines()[0] if fail else ''}")
+    return rc
 
 
 def clean_tail(log):
@@ -1492,6 +1618,7 @@ def main(argv=None):
     ap.add_argument("--approve", metavar="까닭", help="지정한 작업의 지금 커밋을 직접 확인했다고 적고 병합한다(검토 판정·마스터 승인 대신. 누가 왜인지 적는다)")
     ap.add_argument("--force", action="store_true", help="status가 review·running이 아니어도 돈다")
     ap.add_argument("--flaky", action="store_true", help="흔들린 시험(떨어졌다가 따로 다시 돌려 통과한 것) 목록 — 최근 7일")
+    ap.add_argument("--full", metavar="통합 브랜치", help="통합 시험: 통합 브랜치의 끝에서 build·전체 test·smoke를 돌려 기록한다(그 끝이 이미 통과했으면 바로 0). 모듈 게이트가 main에 올리기 전에 부른다")
     ap.add_argument("--batch", action="store_true", help="묶음 관문: 주어진 작업(같은 통합 브랜치)을 한 후보에 합쳐 build·test·smoke를 한 번만 돈다. 떨어지면 원인 작업을 가려 빼고 나머지를 다시 묶는다")
     ap.add_argument("--emit-jobs", dest="emit_jobs", action="store_true", help=argparse.SUPPRESS)
     ap.add_argument("--emit-dir", dest="emit_dir", help=argparse.SUPPRESS)      # 바퀴 안에서 묶을 때(advance.py): 작업마다 <폴더>/<ID>.rc · <ID>.out   # 배경 줄(jobs.py)이 띄울 때: 첫 작업 말고는 작업마다 줄의 결과 파일에 남긴다
@@ -1513,6 +1640,8 @@ def main(argv=None):
             print(f"- {k}: {c}회 · 마지막 {time.strftime('%m-%d %H:%M', time.localtime(ts))} · {', '.join(tids[:4])}")
         print("되풀이되는 것은 시험을 고친다(시간 단정·공유 자원·순서 의존). 끄기: kit.yaml flow.gate.flaky_rerun: 0")
         return 0
+    if a.full:
+        return run_full(repo, cfg, a.full.strip(), a)
     if a.plan:
         rem = kitlib.git_remote(cfg)
         if rem and not a.dry_run:
