@@ -15,7 +15,7 @@ os.chdir(R)
 ENV = dict(os.environ, KIT_GATE_ROOT=str(W / (NAME + "-gr")), KIT_NO_SWEEP="1", KIT_NO_FETCH="1", KIT_NO_CLI_UPDATE="1", ORCA_CLI_COMMAND=str(W.parent / "fake-orca-kf2"),
            FAKE2_INBOX=str(W / (NAME + "-inbox.json")), FAKE2_LOG=str(W / (NAME + "-orca.log")))
 T = "orchestration/tools/"
-if NAME in ("light", "after", "batch", "runner", "reland"):      # v0.36: 가벼운 작업 경로·묶음 관문을 켜고 본다(lib.sh가 끈다)
+if NAME in ("light", "after", "batch", "runner", "reland", "once"):    # v0.36: 가벼운 작업 경로·묶음 관문을 켜고 본다(lib.sh가 끈다)
     for k in ("KIT_LIGHT", "KIT_GATE_BATCH"):
         ENV.pop(k, None); os.environ.pop(k, None)
 
@@ -467,9 +467,33 @@ def t_replay():
     assert not [f for f in st_.scope_flags(R, cfg, kitlib.all_tasks(R, cfg)[1]) if f[0] == "P-1"]      # 차단 한 번은 '같은 계열 2회'가 아니다
 
 
+def t_once():
+    """light.review: once — 좁은 검토가 막은 뒤의 보완은 다시 검토하지 않는다: advance가 보완 보고를 처리해도, 매니저가 손으로 처리하고 관문을 바로 불러도."""
+    conf(); lconf(paths=["tools/demo*/**"])
+    bare("O-1", "tools/demo2/a.sh", "echo a\n", write_scope=["tools/demo2/"])
+    review("O-1", "ctx_o1r", "block"); rc, o = tool("advance.py"); assert status("O-1") == "review", o
+    commit("req/O-1", "tools/demo2/a.sh", "echo b\n", "[O-1] 보완")
+    dispatch("O-1 retry-r1", "ctx_o1f"); mail("ctx_o1f", "결과: 통과"); rc, o = tool("advance.py")
+    assert "좁은 검토 뒤 보완" in o and status("O-1") == "merged", o
+    bare("O-2", "tools/demo2/b.sh", "echo a\n", write_scope=["tools/demo2/"])
+    review("O-2", "ctx_o2r", "block"); tool("advance.py")
+    commit("req/O-2", "tools/demo2/b.sh", "echo b\n", "[O-2] 보완"); dispatch("O-2 retry-r1", "ctx_o2f")
+    rc, o = tool("gate.py", "O-2"); assert rc == 0 and status("O-2") == "merged", (rc, o)
+    assert "좁은 검토 뒤 보완" in merged_rec("O-2") and "관문이 판정" in merged_rec("O-2")
+    # 막힌 그 커밋 그대로(보완 전) · 판정 전의 검토 · 보완이 배포되는 경로를 건드림 → 승인이 아니다
+    bare("O-3", "tools/demo2/c.sh", "echo a\n", write_scope=["tools/demo2/"]); review("O-3", "ctx_o3r", "block"); tool("advance.py")
+    rc, o = tool("gate.py", "O-3"); assert rc == 7 and "다시 검토" in o, (rc, o)
+    bare("O-4", "tools/demo2/d.sh", "echo a\n", write_scope=["tools/demo2/"]); dispatch("O-4-RV", "ctx_o4r")
+    rc, o = tool("gate.py", "O-4"); assert rc == 7, (rc, o)
+    commit("req/O-3", "api/O-3.py", "x = 1\n", "[O-3] 보완(배포되는 코드)"); dispatch("O-3 retry-r1", "ctx_o3f")
+    rc, o = tool("gate.py", "O-3"); assert rc == 7 and status("O-3") != "merged", (rc, o)
+    # 코드 변경 없음은 advance를 거치지 않아도 검토 없이(같은 규칙)
+    bare("O-5", "docs/06_evidence/O-5/demo.mp4", "v\n"); rc, o = tool("gate.py", "O-5"); assert rc == 0 and status("O-5") == "merged", (rc, o)
+
+
 globals()["t_" + NAME]()
 PY
-t13="review base accept revoke before race flaky lock preload light after batch runner reland scope replay"
+t13="review base accept revoke before race flaky lock preload light after batch runner reland scope replay once"
 for n in $t13; do python3 "$K13/t.py" "$K13" "$R" "$K/skills/orca-orchestration-kit/scripts/kit.py" "$n" > "$K13/$n.out" 2>&1 & eval "p13_$n=$!"; done
 w13() { eval "wait \$p13_$1" || { tail -c 2500 "$K13/$1.out" >&2; return 1; }; }
 c13() { if w13 "$1" 2> "$K13/$1.err"; then ok "$2"; else bad "$2"; sed 's/^/      /' "$K13/$1.err"; fi; }
@@ -488,6 +512,7 @@ if python3 -c 'import fcntl' 2>/dev/null; then
 c13 runner "배경 줄의 실행기가 같은 통합 브랜치에서 기다리는 관문을 묶어 띄우고, 작업마다 결과를 남긴다"
 else echo "  skip 배경 줄 묶음: 파일 잠금 없음"; fi
 c13 scope "사전 시험 범위 flow.pretest.scope: imports — import를 거꾸로 따라가 닿는 시험 파일만, 대지 못한 파일은 모듈의 시험 폴더로, 어느 모듈에도 들지 않으면 전체(KF-113)"
+c13 once "light.review: once — 좁은 검토가 막은 뒤의 보완은 다시 검토하지 않는다(advance가 처리해도 · 매니저가 손으로 처리하고 관문을 바로 불러도) · 보완이 배포되는 경로를 건드렸으면 다시 검토"
 c13 replay "advance: 처리한 메일 기록을 처리한 순서로 남긴다 — ID 글자 순으로 잘라 새 메일이 빠지고 바퀴마다 다시 처리되던 것(현장: 회차 상한 보류·조사·마스터 질문이 2분마다) · 이미 판정한 검토 보고는 다시 판정하지 않는다"
 c13 reland "관문 도중 통합 브랜치가 움직였어도 들어온 커밋이 코드를 바꾸지 않았으면 다시 시험하지 않고 합쳐 반영한다(KF-108)"
 if python3 -c 'import fcntl' 2>/dev/null; then
