@@ -622,6 +622,16 @@ o=$(env KIT_DASH_WAIT=2 KIT_SYSTEMCTL=$W/fake-systemctl $KIT bootstrap --target 
 check "bootstrap dashboard: 뜨지 않으면 주소를 내지 않고 오류로 끝낸다(1)" bash -c 'test "$1" = 1 && grep -q "오류: 대시보드가 답하지 않는다" <<<"$0" && ! grep -q "^  대시보드: http" <<<"$0"' "$o" "$rc"
 chmod +x orchestration/tools/dashboard/serve.sh
 kill "$op" 2>/dev/null; wait "$op" 2>/dev/null
+# /proc가 없는 장비(macOS): 대시보드를 내릴 때 서버의 명령 줄을 ps로 읽는다(v0.36.0까지 --stop이 서버를 찾지 못했다)
+o=$(python3 - "$K/skills/orca-orchestration-kit/scripts/kit.py" <<'PY2'
+import importlib.util, os, pathlib, sys
+spec = importlib.util.spec_from_file_location("kitpy", sys.argv[1]); k = importlib.util.module_from_spec(spec); spec.loader.exec_module(k)
+real = pathlib.Path
+k.Path = lambda p, *a: real("/nonexistent" + str(p)) if str(p).startswith("/proc/") else real(p, *a)
+print("ps:", "python" in k._cmdline(os.getpid()).lower(), "dead:", k._cmdline(4206649) == "")
+PY2
+)
+check "kit.py: /proc가 없는 장비(macOS)에서는 ps로 서버의 명령 줄을 읽는다 — 대시보드 --stop이 서버를 찾아 내린다" bash -c 'grep -q "ps: True dead: True" <<<"$0"' "$o"
 
 # KF-06: 호스트 역할 · Orca 밖(ssh 전용) 호스트 · probe
 printf 'hosts:\n  ws: {tools: [docker, unity], gpu: "RX 7900", max_agents: 6}\n  gpu-box: {ssh: "box.internal", ssh_user: "trainer", roles: [train], gpu: "RTX 4090", tools: [docker]}\n' > "$W/hosts-kf.yaml"

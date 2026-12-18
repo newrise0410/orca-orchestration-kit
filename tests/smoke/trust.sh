@@ -448,9 +448,28 @@ def t_scope():
     cfg["flow"]["pretest"]["scope"] = "affected"; r = sc(["api/x.py"]); assert r["tests"] == ["tests/api"], r      # 전처럼 모듈 단위
 
 
+def t_replay():
+    """처리한 메일 기록은 처리한 순서로 남긴다(ID 글자 순으로 자르지 않는다) · 이미 판정한 검토 보고는 다시 판정하지 않는다."""
+    import store
+    st = store.kv_get(R, "advance", {}) or {}
+    st["processed"] = [f"msg_zz{i:05d}" for i in range(2500)]      # 글자 순으로 새 메일보다 뒤인 기록이 많다(옛 판은 새 메일을 잘라 버렸다)
+    store.kv_set(R, "advance", st, indent=1)
+    s = task("P-1"); review("P-1", "ctx_p1", "block", s); mid = BOX[-1]["id"]
+    rc, o = tool("advance.py"); assert "P-1" in o, o
+    assert mid in (store.kv_get(R, "advance", {}) or {})["processed"]
+    rc, o = tool("advance.py"); assert "P-1" not in o, o
+    st = store.kv_get(R, "advance", {}); st["processed"] = [x for x in st["processed"] if x != mid]; store.kv_set(R, "advance", st, indent=1)
+    rc, o = tool("advance.py"); assert "이미 판정했다" in o, o      # 기록이 빠져도 같은 판정을 두 번 적지 않는다
+    assert sum(1 for r in store.feedback_rows(R) if r["did"] == "ctx_p1") == 1
+    import kitlib, status as st_
+    store.add_feedback(R, time.strftime("%F %T"), "P-1", 0.3, "advance: 검토 다시 처리", "f", did="ctx_p1")   # 옛 판이 쌓은 같은 판정
+    cfg = kitlib.load_config(R)
+    assert not [f for f in st_.scope_flags(R, cfg, kitlib.all_tasks(R, cfg)[1]) if f[0] == "P-1"]      # 차단 한 번은 '같은 계열 2회'가 아니다
+
+
 globals()["t_" + NAME]()
 PY
-t13="review base accept revoke before race flaky lock preload light after batch runner reland scope"
+t13="review base accept revoke before race flaky lock preload light after batch runner reland scope replay"
 for n in $t13; do python3 "$K13/t.py" "$K13" "$R" "$K/skills/orca-orchestration-kit/scripts/kit.py" "$n" > "$K13/$n.out" 2>&1 & eval "p13_$n=$!"; done
 w13() { eval "wait \$p13_$1" || { tail -c 2500 "$K13/$1.out" >&2; return 1; }; }
 c13() { if w13 "$1" 2> "$K13/$1.err"; then ok "$2"; else bad "$2"; sed 's/^/      /' "$K13/$1.err"; fi; }
@@ -469,6 +488,7 @@ if python3 -c 'import fcntl' 2>/dev/null; then
 c13 runner "배경 줄의 실행기가 같은 통합 브랜치에서 기다리는 관문을 묶어 띄우고, 작업마다 결과를 남긴다"
 else echo "  skip 배경 줄 묶음: 파일 잠금 없음"; fi
 c13 scope "사전 시험 범위 flow.pretest.scope: imports — import를 거꾸로 따라가 닿는 시험 파일만, 대지 못한 파일은 모듈의 시험 폴더로, 어느 모듈에도 들지 않으면 전체(KF-113)"
+c13 replay "advance: 처리한 메일 기록을 처리한 순서로 남긴다 — ID 글자 순으로 잘라 새 메일이 빠지고 바퀴마다 다시 처리되던 것(현장: 회차 상한 보류·조사·마스터 질문이 2분마다) · 이미 판정한 검토 보고는 다시 판정하지 않는다"
 c13 reland "관문 도중 통합 브랜치가 움직였어도 들어온 커밋이 코드를 바꾸지 않았으면 다시 시험하지 않고 합쳐 반영한다(KF-108)"
 if python3 -c 'import fcntl' 2>/dev/null; then
 c13 lock "긴 시험이 도는 관문·차례를 기다리는 관문은 키트 적용을 막지 않는다 — 도는 동안 도구가 통째로 바뀌어도 시작한 판으로 병합을 마치고, 적용이 끝나기 전에는 반영하지 않는다 · advance는 전처럼 막는다"

@@ -475,13 +475,20 @@ if "inbox" in a:
     out({"ok": True, "result": {"messages": msgs}})
 if "worker-stop" in a or "worker-release" in a or a.startswith("orchestration send"): out({"ok": True, "result": {}})
 if a.startswith("automations create"): out({"ok": True, "result": {"automation": {"id": "auto-1", "enabled": True}}})
-if a.startswith("automations show"): out({"ok": True, "result": {"automation": {"id": "auto-1", "name": "t", "enabled": True}}})
+if a.startswith("automations show"):
+    au = {"id": "auto-1", "name": "t", "enabled": True}
+    if os.environ.get("FAKE_SW_PRECHECK"):   # 옛 판이 적은 사전 확인 명령
+        au["precheck"] = {"command": os.environ["FAKE_SW_PRECHECK"], "timeoutSeconds": 120}
+    out({"ok": True, "result": {"automation": au}})
 if a.startswith("automations remove") or a.startswith("automations edit"): out({"ok": True, "result": {}})
 if a.startswith("automations runs"):
     st = os.environ.get("FAKE_SW_RUNS", "skipped_precheck")
     run = {"id": "r1", "status": st, "scheduledFor": 9999999999999, "dispatchedAt": None}
     if st == "completed":   # 에이전트를 띄운 실행(Orca 실제 꼴: dispatchedAt·terminalSessionId)
         run.update(dispatchedAt=9999999999999, terminalSessionId="term_x")
+    if os.environ.get("FAKE_SW_PRE_ERR"):   # 사전 확인이 셸에서 바로 떨어진 실행(Windows cmd.exe의 실제 꼴)
+        run.update(error="Precheck exited with code 1.", precheckResult={"command": "x", "exitCode": 1, "durationMs": 20, "stdout": "",
+                                                                          "stderr": os.environ["FAKE_SW_PRE_ERR"] + "\r\n", "error": None})
     out({"ok": True, "result": {"runs": [run]}})
 if "task-create" in a: out({"ok": True, "result": {"id": "task_abc777"}})
 if "worker-start" in a:
@@ -555,6 +562,26 @@ check "watch precheck: 같은 내용은 다시 알리지 않음" bash -c "! $SW 
 o=$($SW python3 $T/quota_watch.py install --every 10 2>&1)
 check "watch install: Orca 예약 실행(10분, 사전 확인 절대 경로) 등록·기록" bash -c 'grep -q "등록: .* (auto-1)" <<<"$0" && grep -q -- "automations create .*--trigger \*/10 \* \* \* \* .*--precheck cd .* && ORCA_CLI_COMMAND=.* orchestration/tools/quota_watch.py precheck" "$1/calls.log" && grep -q auto-1 orchestration/state/quota_watch.json' "$o" "$W/sw"
 o=$($SW python3 $T/quota_watch.py install 2>&1); check "watch install: 이미 있으면 다시 만들지 않음" has "$o" "이미 등록됨"
+: > "$W/sw/calls.log"
+old_pc="cd 'C:\p' && ORCA_CLI_COMMAND='C:\o.EXE' 'C:\py.EXE' orchestration/tools/quota_watch.py precheck"
+o=$(FAKE_SW_PRECHECK="$old_pc" $SW python3 $T/quota_watch.py install 2>&1)
+check "watch install: Linux에서는 등록된 명령의 경로가 달라도 손대지 않는다" bash -c 'grep -q "^이미 등록됨: auto-1 (지우려면 remove)" <<<"$0" && ! grep -q "automations edit" "$1/calls.log"' "$o" "$W/sw"
+o=$(KIT_WATCH_NT=1 FAKE_SW_PRECHECK="$old_pc" $SW python3 $T/quota_watch.py install 2>&1)
+check "watch install: Windows에서 등록된 명령이 POSIX 꼴이면(cmd.exe에서 돌지 않는다) 등록은 두고 명령만 고친다" bash -c 'grep -q "사전 확인 명령을 고쳤다" <<<"$0" && grep -q -- "automations edit --id auto-1 --precheck \".*quota_watch.py\" precheck --repo " "$1/calls.log" && ! grep -q "automations create" "$1/calls.log"' "$o" "$W/sw"
+o=$(KIT_WATCH_NT=1 FAKE_SW_PRECHECK="$old_pc" FAKE_SW_PRE_ERR="파일 이름, 디렉터리 이름 또는 볼륨 레이블 구문이 잘못되었습니다." $SW python3 $T/quota_watch.py status 2>&1)
+check "watch status: 최근 실행의 사전 확인 오류(종료코드는 늘 1이라 오류 출력으로) · 돌 수 없는 꼴의 명령 · 마지막 사전 확인 시각" bash -c 'grep -q "skipped_precheck · 사전 확인 20ms · 오류: 파일 이름, 디렉터리 이름" <<<"$0" && grep -q "이 OS에서 돌 수 없는 꼴" <<<"$0" && grep -q "^마지막 사전 확인 " <<<"$0"' "$o"
+cat > "$W/qw_nt.py" <<'PYEOF'
+import sys
+sys.path.insert(0, sys.argv[1])
+import quota_watch as q
+c = q.precheck_command("C:\\Users\\u\\p", nt=True)
+assert "&&" not in c and "'" not in c and "ORCA_CLI_COMMAND=" not in c and not c.startswith("cd "), c
+assert c.startswith('"') and ' "C:\\Users\\u\\p\\orchestration\\tools\\quota_watch.py" precheck --repo "C:\\Users\\u\\p" --orca "' in c, c
+PYEOF
+check "watch: Windows의 사전 확인 명령은 셸 문법 없이(Orca는 cmd.exe로 돌린다) — 실행 파일과 인자, 저장소는 --repo · Orca CLI는 --orca" python3 "$W/qw_nt.py" "$T"
+: > "$W/sw/calls.log"; d0=$PWD; tp=$(cd "$T" && pwd)
+(cd / && env -u ORCA_CLI_COMMAND FAKE_SW=free KIT_NO_CLI_UPDATE=1 python3 "$tp/quota_watch.py" precheck --repo "$d0" --orca "$W/fake-orca-sw"); rc=$?
+check "watch precheck --repo · --orca: 다른 폴더에서 환경 변수 없이 불러도 그 저장소와 그 Orca CLI를 쓴다(그래도 1)" bash -c 'test "$0" = 1 && grep -q "automations runs --id auto-1" "$1/calls.log"' "$rc" "$W/sw"
 : > "$W/sw/calls.log"
 FAKE_SW_RUNS=dispatching $SW python3 $T/quota_watch.py precheck
 check "watch 안전장치: 사전 확인 중인 자기 실행(dispatching, 아직 띄우지 않음)으로는 끄지 않는다" bash -c '! grep -q "automations edit --id auto-1 --disabled" "$0/calls.log" && ! grep -q guard_disabled orchestration/state/quota_watch.json' "$W/sw"

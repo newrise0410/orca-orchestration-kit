@@ -801,6 +801,11 @@ def _run_advance(repo, cfg, wr, flow, max_age, lim, a, heads=None):
         return 1
     st = read_state(repo)
     done = set(st.get("processed") or [])
+    order = []      # 이번에 처리한 메일(시각 순). 처리 기록은 이 순서로 잘라 남긴다
+    try:   # 이미 판정한 검토 투입(실적 기록에 그 투입 ID가 있다): 같은 보고를 다시 판정하지 않는다
+        judged = {r["did"] for r in store.feedback_rows(repo) if r.get("did")}
+    except Exception:  # noqa: BLE001
+        judged = set()
     try:
         last_run = float(st.get("last_run") or 0)
     except (TypeError, ValueError):
@@ -1278,7 +1283,7 @@ def _run_advance(repo, cfg, wr, flow, max_age, lim, a, heads=None):
         did = pl.get("dispatchId")
         r = by_did.get(did)
         ts = kitlib.msg_epoch(m)   # created_at(ISO)·createdAt(숫자). 못 읽으면 0 → 나이 검사만 건너뛴다
-        mark = lambda: done.add(mid)  # noqa: E731
+        mark = lambda: (done.add(mid), order.append(mid))  # noqa: E731
         # 오래된 메일은 건너뛴다(처음 돌릴 때 예전 메일로 다시 투입하지 않게). 단, 지난 실행 뒤에 온 메일은 오래됐어도 처리한다:
         # 잠정 중단·사용자 결정 대기로 하루 넘게 advance를 돌리지 않은 사이의 보고를 조용히 버리면 그 작업이 끝내 진행되지 않는다
         if not a.message and ts and now - ts > max_age and not (last_run and ts > last_run - 300):
@@ -1329,6 +1334,10 @@ def _run_advance(repo, cfg, wr, flow, max_age, lim, a, heads=None):
         p = parse(m)
         hd = card_of(tid, mode, r, p, did)
         stat = str(t.get("status", "")).lower()
+        if mode == "review" and did in judged and not a.message:
+            note("건너뜀", tid, f"이 검토 보고({did})는 이미 판정했다(실적 기록에 있다) — 다시 처리하려면 advance.py --message {mid}")
+            mark()
+            continue
         if mode == "review":
             if stat != "review":
                 note("건너뜀", tid, f"검토 보고인데 작업 status가 {stat or '?'}(review 아님)")
@@ -1521,7 +1530,13 @@ def _run_advance(repo, cfg, wr, flow, max_age, lim, a, heads=None):
             out.append(f"[참고] 배경 작업 줄을 다루지 못했다({str(e)[:120]}) → python3 orchestration/tools/jobs.py")
     if not a.dry_run:
         done -= deferred
-        st["processed"] = sorted(done)[-1000:]
+        # 처리한 순서대로 남기고 오래된 것부터 버린다. 전에는 ID를 글자 순으로 정렬해 뒤 1000개만 남겨, 글자 순으로 앞인 메일(ID는 무작위다)이
+        # 처리 기록에서 빠지고 바퀴마다 다시 처리됐다(현장: 같은 검토 차단으로 회차 상한 보류·조사 워커·마스터 질문이 2분마다 되풀이)
+        prev = [x for x in (st.get("processed") or []) if isinstance(x, str) and x in done]
+        seen_ = set(prev)
+        new_ = [x for x in dict.fromkeys(order) if x in done and x not in seen_]
+        rest_ = sorted(done - seen_ - set(new_))
+        st["processed"] = (prev + rest_ + new_)[-max(2000, 4 * int(lim)):]
         st["last_run"] = now
         st["waiting"] = waiting
         st["caps"] = caps

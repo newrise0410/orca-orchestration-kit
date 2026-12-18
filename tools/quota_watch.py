@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """예약 점검: 매니저가 자는 동안 생긴 '한도 정지'·풀린 대기·멈춤을 놓치지 않게 Orca 예약 실행으로 깨운다.
 
-  python3 orchestration/tools/quota_watch.py install [--every 10]   # Orca 예약 실행을 등록한다(이 저장소 작업 폴더)
-  python3 orchestration/tools/quota_watch.py status                 # 등록 상태·마지막 알림
+  python3 orchestration/tools/quota_watch.py install [--every 10]   # Orca 예약 실행을 등록한다(이 저장소 작업 폴더). 등록돼 있으면 사전 확인 명령만 고친다
+  python3 orchestration/tools/quota_watch.py status                 # 등록 상태·마지막 사전 확인·최근 실행 결과·마지막 알림
   python3 orchestration/tools/quota_watch.py remove                 # 등록을 지운다
   python3 orchestration/tools/quota_watch.py precheck               # 예약 실행의 사전 확인이 부른다
 
@@ -152,6 +152,9 @@ def guard(repo, run):
 
 
 def cmd_precheck(repo, cfg, a):
+    st = read_state(repo)
+    st["last_precheck"] = time.time()      # status가 '사전 확인이 실제로 도는가'를 본다(실패해도 종료코드가 같아 드러나지 않는다)
+    write_state(repo, st)
     import kit_update
     kit_update.kick(repo)      # 매니저가 쉬는 동안에도 키트 새 판을 본다(할 일이 없으면 바로 돌아온다)
     run = kitlib.cfg_get(cfg, "orca.work_run", "")
@@ -192,8 +195,29 @@ def cmd_precheck(repo, cfg, a):
     return 1   # 언제나 1: Orca가 에이전트를 띄우지 않게
 
 
-def precheck_command(repo):
-    """Orca 사전 확인 명령. Orca 앱 환경에는 ORCA_CLI_COMMAND가 없고 PATH의 orca가 다른 프로그램일 수 있어 절대 경로로 고정한다."""
+def _nt():
+    """Windows인가(KIT_WATCH_NT=1: 시험이 Linux에서 Windows 꼴을 본다)."""
+    return os.name == "nt" or os.environ.get("KIT_WATCH_NT") == "1"
+
+
+def wrong_form(cmd):
+    """등록된 사전 확인 명령이 이 OS에서 돌 수 없는 꼴인가: Windows인데 POSIX 셸 꼴(cd … && VAR=값 …).
+    다른 차이(Orca CLI·Python 경로)는 고치지 않는다 — 등록할 때의 환경이 맞을 수 있다."""
+    c = str(cmd or "").strip()
+    return bool(c) and _nt() and (c.startswith("cd ") or "ORCA_CLI_COMMAND=" in c)
+
+
+def precheck_command(repo, nt=None):
+    """Orca 사전 확인 명령. Orca 앱 환경에는 ORCA_CLI_COMMAND가 없고 PATH의 orca가 다른 프로그램일 수 있어 절대 경로로 고정한다.
+    Windows의 Orca는 이 명령을 cmd.exe로 돌린다: POSIX 꼴(작은따옴표 · `VAR=값 명령`)은 cmd에서 '구문이 잘못되었습니다'로 바로 끝나고,
+    사전 확인은 원래 1로 끝나므로 실패가 드러나지 않았다(현장: 등록 뒤로 한 번도 돌지 않음). 그래서 셸 문법 없이 실행 파일과 인자만 쓴다 —
+    저장소는 --repo, Orca CLI는 --orca로 넘긴다. 인터프리터는 등록할 때 도는 것(매니저가 실제로 쓰는 Python)을 적는다."""
+    nt = _nt() if nt is None else nt
+    if nt:
+        q = lambda x: '"' + str(x) + '"'  # noqa: E731
+        from pathlib import PureWindowsPath
+        return (f"{q(sys.executable)} {q(PureWindowsPath(str(repo)) / 'orchestration' / 'tools' / 'quota_watch.py')} precheck "
+                f"--repo {q(repo)} --orca {q(orca_cli())}")
     py = shutil.which("python3") or sys.executable
     return (f"cd {shlex.quote(str(repo))} && ORCA_CLI_COMMAND={shlex.quote(orca_cli())} "
             f"{shlex.quote(py)} orchestration/tools/quota_watch.py precheck")
@@ -204,6 +228,18 @@ def cmd_install(repo, cfg, a):
     if st.get("automation_id"):
         d = run_json(["automations", "show", "--id", st["automation_id"]])
         if d.get("ok"):
+            want = precheck_command(repo)
+            have = str((((d.get("result") or {}).get("automation") or {}).get("precheck") or {}).get("command") or "")
+            if wrong_form(have):     # 옛 판이 적은 명령(Windows에서 돌지 않는 POSIX 꼴)을 지금 꼴로 고친다
+                if a.dry_run:
+                    print(f"(dry-run) 사전 확인 명령을 고친다: {have}\n  → {want}")
+                    return 0
+                e = run_json(["automations", "edit", "--id", st["automation_id"], "--precheck", want])
+                if not e.get("ok"):
+                    print(f"사전 확인 명령을 고치지 못했다: {(e.get('error') or {}).get('message')}", file=sys.stderr)
+                    return 1
+                print(f"이미 등록됨: {st['automation_id']} · 사전 확인 명령을 고쳤다 → {want}")
+                return 0
             print(f"이미 등록됨: {st['automation_id']} (지우려면 remove)")
             return 0
     if not kitlib.cfg_get(cfg, "orca.work_run", ""):
@@ -254,9 +290,36 @@ def cmd_status(repo, cfg, a):
         d = run_json(["automations", "show", "--id", aid])
         au = (d.get("result") or {}).get("automation") or {}
         print(f"예약 점검: {au.get('name', '?')} ({aid}) · " + ("켜짐" if au.get("enabled") else "꺼짐" if d.get("ok") else "Orca에서 찾지 못함"))
+        have = str((au.get("precheck") or {}).get("command") or "")
+        if wrong_form(have):
+            print("  사전 확인 명령이 이 OS에서 돌 수 없는 꼴이다(Windows의 Orca는 cmd.exe로 돌린다) → quota_watch.py install (등록은 두고 명령만 고친다)")
+        for ln in run_lines(aid):
+            print("  " + ln)
+    lp = float(st.get("last_precheck") or 0)
+    every = float(st.get("every") or 10)
+    if aid and not lp:
+        print("마지막 사전 확인: 기록 없음 — 이 판에서 사전 확인이 한 번도 끝까지 돌지 않았다(위 실행 결과의 오류를 본다)")
+    elif lp:
+        late = time.time() - lp > 3 * every * 60
+        print(f"마지막 사전 확인 {time.strftime('%m-%d %H:%M', time.localtime(lp))}" + (f" — {every:.0f}분 간격인데 오래됐다(예약이 꺼졌거나 사전 확인이 실패한다)" if late else ""))
     if st.get("last_sent"):
         print(f"마지막 알림 {time.strftime('%m-%d %H:%M', time.localtime(st['last_sent']))}: {st.get('last_body', '')[:200]}")
     return 0
+
+
+def run_lines(aid, n=3):
+    """최근 예약 실행 n개의 사전 확인 결과 한 줄씩. 사전 확인은 원래 1로 끝나므로 종료코드가 아니라 오류 출력·실행 오류로 실패를 가른다."""
+    d = run_json(["automations", "runs", "--id", aid, "--limit", str(n)])
+    out = []
+    for r in ((d.get("result") or {}).get("runs") or [])[:n] if d.get("ok") else []:
+        p = r.get("precheckResult") or {}
+        when = time.strftime("%m-%d %H:%M", time.localtime(float(r.get("scheduledFor") or r.get("startedAt") or 0) / 1000))
+        err = " ".join(str(p.get("stderr") or p.get("error") or "").split())[:200]
+        if not p:
+            err = " ".join(str(r.get("error") or "").split())[:200]
+        out.append(f"{when} {r.get('status', '?')}" + (f" · 사전 확인 {p.get('durationMs', '?')}ms" if p else "")
+                   + (f" · 오류: {err}" if err else ""))
+    return out
 
 
 def main(argv=None):
@@ -266,8 +329,11 @@ def main(argv=None):
     ap.add_argument("--agent", help="예약 실행에 적을 에이전트(실제로 띄우지 않는다. 기본 kit.yaml orca.agent)")
     ap.add_argument("--remind", type=float, help=f"같은 알림을 다시 보내는 간격(분, 기본 {REMIND_MIN})")
     ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--orca", help="Orca CLI 경로(사전 확인 명령이 넘긴다. ORCA_CLI_COMMAND와 같다)")
     ap.add_argument("--repo"), ap.add_argument("--config")
     a = ap.parse_args(argv)
+    if a.orca:
+        os.environ["ORCA_CLI_COMMAND"] = a.orca
     repo = kitlib.repo_root(a.repo)
     os.chdir(repo)
     cfg = kitlib.load_config(repo, a.config)
