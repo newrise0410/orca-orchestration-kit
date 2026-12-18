@@ -44,6 +44,9 @@
 | 가벼운 작업인지 보기 · 앞 작업 대기(병합 관문 rc 9) | `python3 orchestration/tools/light.py <ID>`(코드 변경 없음·배포되지 않는 경로·작은 코드 변경. 검토를 꼭 받을 작업은 `tasks.yaml`에 `light: false`). rc 9는 아직 병합되지 않은 작업의 커밋을 품은 것이다 — 현황의 '앞 작업 대기'에 보이고, 앞 작업이 병합되면 `advance.py`가 관문을 다시 세운다(보류를 걸지 않는다) |
 | 효과 지표(처리 시간·겹침·재작업·복구·자동 전이) | `python3 orchestration/tools/metrics.py --since 7d [--tokens]` (이정표마다 지표 문서에) |
 | 전체 시험 동시 수 제한 | `orchestration/tools/slot.sh test -- <시험 명령>` (줄은 status.py의 '슬롯 대기'·'슬롯 줄', 수는 kit.yaml `slots.test`) |
+| 무거운 자리의 차례 정하기(마스터가 정한 순서) | `orchestration/tools/slot.sh --order <이름> <ID> <ID> …` — 같은 부류 안에서는 적힌 순서가 먼저. `--order <이름>`은 순서와 대기를 보이고 `-`는 지운다 |
+| 관문이 rc 127 '명령 파일은 워크트리에 있다'로 멈춤(`[판단]`) | 실행 환경(컨테이너 마운트 등)이 옛 워크트리를 본다. 환경을 다시 띄우고 `jobs.py --requeue <ID>`. 되풀이되면 kit.yaml `flow.gate.env_reset_cmd`에 재기동 명령을 적는다 |
+| 정리에서 옮겨 둔 원자료 찾기 | `<git 공용>/orca-kit/kept/<워크트리 이름>/`(KEPT.txt에 어느 작업 것인지). 정리 기록은 `orchestration/state/sweep.log`의 `kept=` |
 | 작업의 지금 상태(카드: 회차·열린 지적·결정·다음 행동) | `python3 orchestration/tools/digest.py <ID>` — 지적 하나는 `'<ID>#H2'`, 보고서 머리 칸은 `<검토 ID> --head`. 상한 1.5천 자(`--full`은 절·앵커를 정했을 때만) |
 | 메일 한 건의 본문 | `python3 orchestration/tools/mail.py <msg_id>` (새 메일 요약은 `--tick`이 끝에 붙여 준다. `orca orchestration check`·`inbox --full`을 부르지 않는다) |
 | 결정·추적표·TBD·작업의 한 줄 | `python3 orchestration/tools/look.py <ID\|D-nn\|낱말>` (문서를 grep으로 훑지 않는다) |

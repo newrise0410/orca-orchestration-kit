@@ -700,7 +700,8 @@ def slot_entries(repo):
     """slot.sh의 표시 → [{name, slot(잡은 번호 | None = 대기), since, pid, worktree, cmd, cls, tag, n, nsrc}]. 죽은 것은 뺀다:
     둘째 줄의 시작 표식이 지금 그 pid의 것과 다르면 pid가 다른 프로세스에 다시 쓰인 것이다(현장: 46시간 된 대기로 보였다).
     둘째 줄이 없는 옛 판의 표시는 그 pid의 명령이 slot.sh일 때만 산 것으로 본다.
-    n·nsrc: 그 명령이 실제로 쓰는 슬롯 수와 출처('-n'·'env'·'cfg'). 그 칸이 없는 옛 판의 표시는 None·''."""
+    n·nsrc: 그 명령이 실제로 쓰는 슬롯 수와 출처('-n'·'env'·'cfg'). 그 칸이 없는 옛 판의 표시는 None·''.
+    id: 지정 순서(slot.sh --order)에 쓰는 작업 ID(없으면 '')."""
     d = slots_dir(repo)
     out = []
     for f in sorted(d.iterdir()) if d and d.is_dir() else []:
@@ -710,10 +711,11 @@ def slot_entries(repo):
         try:
             text, _, meta = f.read_text(encoding="utf-8", errors="replace").rstrip("\n").partition("\n#\t")
             ts, pid, wt, cmd = (text.split("\t", 3) + ["", "", "", ""])[:4]
-            cls, _beat, start, tag, cap, src = (meta.split("\t") + [""] * 6)[:6]
+            cls, _beat, start, tag, cap, src, wid = (meta.split("\t") + [""] * 7)[:7]
             e = {"name": m.group(1), "slot": int(m.group(2)) if m.group(2) else None, "since": float(ts), "pid": int(pid), "worktree": wt, "cmd": cmd,
                  "cls": cls or "worker", "tag": "" if tag in ("", "-") else tag,
-                 "n": int(cap) if cap.isdigit() and int(cap) > 0 else None, "nsrc": src.strip() if cap.isdigit() else ""}
+                 "n": int(cap) if cap.isdigit() and int(cap) > 0 else None, "nsrc": src.strip() if cap.isdigit() else "",
+                 "id": "" if wid.strip() in ("", "-") else wid.strip()}
         except (OSError, ValueError):
             continue
         if not _alive(e["pid"]):

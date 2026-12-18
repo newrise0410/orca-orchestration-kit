@@ -366,7 +366,10 @@ def auto_pretest_cmd(test_cmd, tree):
     else:
         script = tok[1] if tok[0] in ("sh", "bash", "zsh") and len(tok) > 1 else tok[0]
         text = tree.read(script) if tree.isfile(script) else ""
-        if not (re.search(r"\bpytest\b", text) and re.search(r'\$@|\$\*', text)):
+        # 인자("$@")가 pytest를 부르는 그 줄에 있어야 한다. 파일 어딘가에 둘 다 있다는 것만으로는 모른다
+        # (현장: 컨테이너로 넘기는 줄의 "$@"와 다른 줄의 pytest를 보고 경로를 넘겼다 → test.sh가 rc 2 '사용법'으로 끝났다)
+        if not any(re.search(r"\bpytest\b", ln) and re.search(r'\$@|\$\*|\$\{@\}', ln)
+                   for ln in text.splitlines() if not ln.lstrip().startswith("#")):
             return ""
         rest = tok[tok.index(script) + 1:]
     if any(not x.startswith("-") and tree.exists(x) for x in rest):   # 이미 경로를 준 명령: 뒤에 붙이면 합집합이 된다
@@ -450,6 +453,16 @@ def scope_text(sc):
     if not sc["tests"]:
         return f"돌릴 시험 없음({sc['why']})"
     return f"영향 범위 {len(sc['tests'])}곳({sc['why']}): " + " ".join(sc["tests"][:8]) + (" …" if len(sc["tests"]) > 8 else "")
+
+
+def no_test_output(log):
+    """시험 로그에 시험 결과가 하나도 없는가(pytest 요약·수집 줄이 없다). 경로를 받지 않는 명령이 사용법을 찍고 끝난 꼴(rc 2)."""
+    try:
+        with open(log, encoding="utf-8", errors="replace") as fh:
+            body = fh.read()
+    except (OSError, TypeError):
+        return False
+    return not re.search(r"\b\d+ (?:passed|failed|errors?|skipped|deselected|xfailed|xpassed|tests? ran)\b|collected \d+ items?|^(?:FAILED|ERROR) ", body, re.M)
 
 
 def no_tests_ran(log):
@@ -541,6 +554,29 @@ def flaky_text(rows, n=3):
 
 
 NO_RUNNER = "실행기를 띄우지 못했다"
+
+
+def script_in_tree(wt, cmd):
+    """명령의 첫 실행 파일(앞의 환경 변수·sh/bash는 건너뜀)이 워크트리 안의 파일로 있는가 → 그 경로 | ''."""
+    try:
+        tok = shlex.split(str(cmd or ""))
+    except ValueError:
+        return ""
+    while tok and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", tok[0]):
+        tok = tok[1:]
+    if tok and os.path.basename(tok[0]) in ("sh", "bash", "zsh") and len(tok) > 1:
+        tok = tok[1:]
+    if not tok or "/" not in tok[0] or os.path.isabs(tok[0]):
+        return ""
+    return tok[0] if (Path(wt) / tok[0]).is_file() else ""
+
+
+def env_mismatch(wt, cmd, rc, out):
+    """rc 127인데 명령 파일은 워크트리에 있다: 명령을 도는 환경(컨테이너가 마운트한 경로 등)이 이 워크트리를 보지 않는다 → 그 파일 | ''.
+    구현 탓이 아니다(현장: 관문 워크트리를 옮긴 뒤 컨테이너가 옛 경로를 마운트해 build가 1초 만에 rc 127 'No such file')."""
+    if rc != 127 or str(out or "").startswith(NO_RUNNER):
+        return ""
+    return script_in_tree(wt, cmd)
 
 
 SLOT = {"cls": "gate", "tag": "-"}      # 지금 도는 것이 관문인지 사전 시험인지(run_one이 정한다)
@@ -1019,6 +1055,30 @@ def run_one(repo, cfg, tasks, tid, a):
                 print(f"[참고] {tid}: 고른 경로에 시험이 없다(모은 시험 0건) → 전체 시험으로 다시 돌린다 · 앞 로그 {log}")
                 sc = dict(sc, full=True, cmd=test, tests=[], why="고른 경로에 시험이 없다")
                 rc, sec, log, out = stage(repo, wt, name, test, limit, logdir, slot)
+            elif rc not in (0, 124, 126, 127) and name == "test" and sc and not sc["full"] and not killed(rc) and no_test_output(log):
+                # 경로를 붙인 명령이 시험을 하나도 돌리지 않고 떨어졌다: 명령이 경로를 받지 않는 꼴이다(사용법 오류 rc 2 등). 구현 탓도, 통합 브랜치 탓도 아니다
+                print(f"[참고] {tid}: 범위를 좁힌 시험 명령이 시험 결과 없이 rc {rc}로 끝났다 — 시험 경로를 받지 않는 명령으로 보인다 → 전체 시험으로 다시 돌린다 · "
+                      f"앞 로그 {log} · 고치려면 kit.yaml flow.pretest.cmd에 경로를 받는 명령('<명령> {{tests}}')을 적거나 flow.pretest.scope: full")
+                kitlib.log_event(repo, "pretest", tid, stage="scope-mismatch", text=f"rc {rc} · {sc.get('cmd', '')[:120]}")
+                sc = dict(sc, full=True, cmd=test, tests=[], why="좁힌 명령이 시험을 돌리지 않았다")
+                rc, sec, log, out = stage(repo, wt, name, test, limit, logdir, slot)
+            miss = env_mismatch(wt, cmd, rc, out)
+            if miss:
+                reset = str(kitlib.cfg_get(cfg, "flow.gate.env_reset_cmd", "") or "").strip()
+                if reset:
+                    rcmd = reset.replace("{module}", shlex.quote(str(t.get("module") or ""))).replace("{worktree}", shlex.quote(str(wt)))
+                    print(f"[참고] {tid}: {name}가 rc 127인데 {miss}는 워크트리에 있다 — 실행 환경이 옛 경로를 보는 것으로 보고 "
+                          f"flow.gate.env_reset_cmd를 한 번 돌린 뒤 다시 돌린다 · 앞 로그 {log}")
+                    rr, _s, rlog, _o = stage(repo, wt, f"{name}-env-reset", rcmd, limit, logdir, False)
+                    kitlib.log_event(repo, "gate", tid, stage="env-reset", text=f"{name} rc 127 · {miss} · 재기동 rc {rr}")
+                    rc, sec, log, out = stage(repo, wt, name, cmd, limit, logdir, slot)
+                    miss = env_mismatch(wt, cmd, rc, out)
+                if miss:
+                    return stop(6, f"{name}가 rc 127(명령을 찾지 못함)인데 {miss}는 관문 워크트리({wt})에 있다 — 구현 탓이 아니라 실행 환경 불일치다"
+                                   f"(컨테이너가 옛 워크트리 경로를 마운트하는 등). 환경을 이 워크트리로 다시 띄운 뒤 관문을 다시 부른다"
+                                   + ("" if str(kitlib.cfg_get(cfg, "flow.gate.env_reset_cmd", "") or "").strip() else
+                                      " · 자동으로 하려면 kit.yaml flow.gate.env_reset_cmd에 그 명령을 적는다({module}·{worktree} 자리)")
+                                   + f" · 로그 {log}\n" + "\n".join(out.splitlines()[-4:]))
             if killed(rc):   # 사람이 멈췄거나 메모리가 모자라 죽었다: 시험 결과가 아니다 → 다시 돌리거나 기준과 견주지 않고 알린다
                 return stop(1, f"{name} 실패(rc {rc}, 신호로 끝남, {sec:.0f}초) · HEAD {head[:9]} · 로그 {log} — 시험 결과가 아니다(손으로 멈춤·메모리 부족)")
             if rc not in (0, 124, 126, 127) and name == "test" and tmp_vanished(log):

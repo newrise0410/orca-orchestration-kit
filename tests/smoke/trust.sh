@@ -226,7 +226,23 @@ def t_lock():
     while not at.exists() and time.time() < end:
         time.sleep(0.05)
     assert at.exists() and p.poll() is None, p.communicate()[0] if p.poll() is not None else "시험이 시작되지 않았다"
-    q = run("T-18"); time.sleep(1.5); assert q.poll() is None      # 같은 통합 브랜치: 앞 관문을 기다린다
+    q = run("T-18")      # 같은 통합 브랜치: 앞 관문을 기다린다
+    def waiting(pid):    # 관문 워크트리 잠금(wt-*.lock)을 열었다 = 모듈을 다 읽고(preload) 차례를 기다린다. 시간으로 재면 느린 장비에서 아직 읽는 중이었다(macOS CI)
+        fd = Path(f"/proc/{pid}/fd")
+        if fd.is_dir():
+            names = []
+            for x in fd.iterdir():
+                try:
+                    names.append(os.readlink(x))
+                except OSError:
+                    pass
+        else:
+            names = subprocess.run(["lsof", "-p", str(pid), "-Fn"], capture_output=True, text=True).stdout.splitlines()
+        return any(re.search(r"/wt-[^/]*\.lock$", n) for n in names)
+    end = time.time() + 60
+    while not waiting(q.pid) and q.poll() is None and time.time() < end:
+        time.sleep(0.1)
+    assert q.poll() is None and waiting(q.pid), q.communicate()[0] if q.poll() is not None else "T-18이 차례를 기다리지 않는다"
     t0 = time.time(); lk = kitpy.upgrade_lock(R, 10); waited = time.time() - t0      # 전에는 두 관문이 끝날 때까지 쥘 수 없었다
     assert lk and waited < 9, waited
     keep = {f: f.read_bytes() for f in (R / "orchestration/tools").glob("*.py")}
@@ -491,9 +507,23 @@ def t_once():
     bare("O-5", "docs/06_evidence/O-5/demo.mp4", "v\n"); rc, o = tool("gate.py", "O-5"); assert rc == 0 and status("O-5") == "merged", (rc, o)
 
 
+def t_envreset():
+    """관문 단계가 rc 127인데 명령 파일은 관문 워크트리에 있다(컨테이너가 옛 경로를 마운트): 구현 탓이 아니다 — 재기동 명령이 없으면 [판단], 있으면 한 번 돌리고 다시."""
+    flag = W / f"{NAME}-up"
+    commit("int/api", "scripts/t.sh", '#!/bin/sh\n[ -f "$ENV_UP" ] || { echo "scripts/t.sh: No such file or directory" >&2; exit 127; }\necho "1 passed"\n', "[L0] 시험 스크립트")
+    conf(test="sh scripts/t.sh")
+    s = task("E-1"); review("E-1", "ctx_e1", "pass", s)
+    rc, o = tool("advance.py", ENV_UP=str(flag))
+    assert "rc 127(명령을 찾지 못함)인데 scripts/t.sh는 관문 워크트리" in o and "flow.gate.env_reset_cmd" in o and status("E-1") != "merged", o
+    assert "test 실패" not in o, o
+    conf(test="sh scripts/t.sh", env_reset_cmd=f"touch {flag}")
+    rc, o = tool("gate.py", "E-1", ENV_UP=str(flag))
+    assert rc == 0 and "flow.gate.env_reset_cmd를 한 번 돌린 뒤 다시 돌린다" in o and status("E-1") == "merged" and flag.exists(), (rc, o)
+
+
 globals()["t_" + NAME]()
 PY
-t13="review base accept revoke before race flaky lock preload light after batch runner reland scope replay once"
+t13="review base accept revoke before race flaky lock preload light after batch runner reland scope replay once envreset"
 for n in $t13; do python3 "$K13/t.py" "$K13" "$R" "$K/skills/orca-orchestration-kit/scripts/kit.py" "$n" > "$K13/$n.out" 2>&1 & eval "p13_$n=$!"; done
 w13() { eval "wait \$p13_$1" || { tail -c 2500 "$K13/$1.out" >&2; return 1; }; }
 c13() { if w13 "$1" 2> "$K13/$1.err"; then ok "$2"; else bad "$2"; sed 's/^/      /' "$K13/$1.err"; fi; }
@@ -513,6 +543,7 @@ c13 runner "배경 줄의 실행기가 같은 통합 브랜치에서 기다리�
 else echo "  skip 배경 줄 묶음: 파일 잠금 없음"; fi
 c13 scope "사전 시험 범위 flow.pretest.scope: imports — import를 거꾸로 따라가 닿는 시험 파일만, 대지 못한 파일은 모듈의 시험 폴더로, 어느 모듈에도 들지 않으면 전체(KF-113)"
 c13 once "light.review: once — 좁은 검토가 막은 뒤의 보완은 다시 검토하지 않는다(advance가 처리해도 · 매니저가 손으로 처리하고 관문을 바로 불러도) · 보완이 배포되는 경로를 건드렸으면 다시 검토"
+c13 envreset "관문 단계가 rc 127인데 명령 파일은 관문 워크트리에 있으면 구현 실패가 아니라 실행 환경 불일치로 본다 — flow.gate.env_reset_cmd가 없으면 [판단], 있으면 한 번 돌리고 다시 돌려 병합(KF: 컨테이너가 옛 워크트리 경로를 마운트)"
 c13 replay "advance: 처리한 메일 기록을 처리한 순서로 남긴다 — ID 글자 순으로 잘라 새 메일이 빠지고 바퀴마다 다시 처리되던 것(현장: 회차 상한 보류·조사·마스터 질문이 2분마다) · 이미 판정한 검토 보고는 다시 판정하지 않는다"
 c13 reland "관문 도중 통합 브랜치가 움직였어도 들어온 커밋이 코드를 바꾸지 않았으면 다시 시험하지 않고 합쳐 반영한다(KF-108)"
 if python3 -c 'import fcntl' 2>/dev/null; then

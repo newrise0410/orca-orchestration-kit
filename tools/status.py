@@ -348,8 +348,27 @@ def slot_state(repo, cfg):
             used = {"-n": f"명령의 -n {top['n']}", "env": f"명령 쪽 {var} {top['n']}"}.get(top.get("nsrc"), f"명령이 잡을 때 {top['n']}")
             cfgd = f"{var} {conf}" if env else f"kit.yaml slots.{name} " + (f"{conf}" if raw not in (None, "") else f"없음(기본 {conf})")
             g["note"] = f"({used} · {cfgd})"
-        g["waiters"].sort(key=lambda e: e["since"])
+        order = slot_order(repo, name)
+        g["order"] = order
+        age = kitlib.cfg_get(cfg, "flow.slot_age_min", 90)
+        try:
+            age = float(90 if age in (None, "") else age)
+        except (TypeError, ValueError):
+            age = 90.0
+        now = time.time()
+        crank = lambda e: 0 if (age > 0 and now - e["since"] >= age * 60) else {"gate": 0, "check": 1}.get(e.get("cls"), 2)
+        # slot.sh와 같은 차례: 부류(오래 기다린 것은 관문과 같게) → 지정 순서 → 온 시각
+        g["waiters"].sort(key=lambda e: (crank(e), order.index(e["id"]) if e.get("id") in order else len(order) + 1, e["since"]))
     return out
+
+
+def slot_order(repo, name):
+    """slot.sh --order로 적은 지정 순서(작업 ID 목록). 없으면 []."""
+    d = kitlib.slots_dir(repo)
+    try:
+        return [x.split()[0] for x in (d / f"{name}.order").read_text(encoding="utf-8").splitlines() if x.strip()] if d else []
+    except OSError:
+        return []
 
 
 def _same_tree(a, b):
@@ -375,11 +394,13 @@ def slot_lines(s):
         ws = g["waiters"]
         if not ws:
             continue
-        longest = (now - ws[0]["since"]) / 60
+        longest = (now - min(w["since"] for w in ws)) / 60
         if len(ws) < g["n"] and longest < SLOT_LONG_MIN:
             continue
         held = ", ".join(f"{h.get('who') or Path(h['worktree']).name} {int((now - h['since']) // 60)}분" for h in g["holders"]) or "?"
         ln = f"슬롯 줄 '{name}': 사용 {len(g['holders'])}/{g['n']}{g.get('note', '')} ({held}) · 대기 {len(ws)}{slot_waits(g)} · 최장 {int(longest)}분"
+        if g.get("order"):
+            ln += f" · 지정 순서 {' → '.join(g['order'][:6])}{' …' if len(g['order']) > 6 else ''} · 다음 {ws[0].get('id') or Path(ws[0]['worktree']).name}"
         sp = s.get("machine") or {}
         if name == "test" and sp.get("suggest", 0) > g["n"]:
             ln += (f" → 이 기계(코어 {sp.get('cores')}·메모리 {sp.get('mem_gib')} GiB) 기준 제안 {sp['suggest']}: "

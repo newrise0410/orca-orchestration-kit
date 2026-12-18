@@ -279,6 +279,8 @@ check "근거 출력(난이도·선택·다음 후보)" bash -c 'grep -q "난이
 check "validate_dag: 잘못된 difficulty 경고" bash -c "python3 $T/validate_dag.py 2>&1 | grep -q 'X-PIN: difficulty'"
 o=$(KIT_RUN=run_x $T/launch.sh --dry-run X-PIN 2>&1)
 check "route: 고정 → codex 계열 최신 gpt-6.2-sol" bash -c 'grep -q "route: codex-sol" <<<"$0" && grep -q -- "--agent codex --model gpt-6.2-sol" <<<"$0"' "$o"
+o=$(KIT_RUN=run_x $T/launch.sh --dry-run --agent codex-sol X-DOC 2>&1)
+check "launch --agent <라우트 이름>: 에이전트로 그대로 넘기지 않고 그 라우트로 푼다(KF: agent_unconfigured)" bash -c 'grep -q "라우트 이름이다" <<<"$0" && grep -q "route: codex-sol (--agent)" <<<"$0" && grep -q -- "--agent codex --model gpt-6.2-sol" <<<"$0" && ! grep -q -- "worker-start.* --agent codex-sol" <<<"$0"' "$o"
 check "계열: models.yaml이 model을 정하면 따라가지 않음 · {effort} 계열은 판별 ID" python3 -c "
 import sys, yaml, tempfile; sys.path.insert(0,'$T'); import routing
 f=tempfile.NamedTemporaryFile('w',suffix='.yaml',delete=False); yaml.safe_dump({'models':{'codex-sol':{'model':'gpt-6.1-sol'}}},f); f.close()
@@ -1190,11 +1192,16 @@ printf '#!/bin/sh\nexec python3 %s "$@"\n' "$W/fake-orca-swp.py" > "$W/fake-orca
 cp orchestration/kit.yaml "$W/kit.yaml.pre-swp"; sedi 's/^  work_run: .*/  work_run: "run_swp"/' orchestration/kit.yaml
 export FAKE_SWP="$SWP" FAKE_SWP_LOG="$W/swp.log" FAKE_SWP_MAIN="$PWD"; : > "$W/swp.log"
 WS="env ORCA_CLI_COMMAND=$W/fake-orca-swp"
+gx="$(git rev-parse --git-common-dir)/info/exclude"; mkdir -p "$(dirname "$gx")"; echo 'out/' >> "$gx"      # 워커가 남긴 실물 원자료(무시 대상)
+mkdir -p "$SWP/x-wa/out/rec"; echo raw > "$SWP/x-wa/out/rec/cam.bag"; echo cache > "$SWP/x-wa/out/rec/meta.json"
 o=$($WS python3 $T/worktree_sweep.py 2>&1)
+check "정리 미리 보기: 무시 대상의 원자료(out/)는 지우지 않고 옮긴다고 알린다" bash -c 'grep -q "^- x-wa .*무시 대상 2개는 지우지 않고 옮긴다(.*orca-kit/kept/x-wa)" <<<"$0"' "$o"
 check "정리 판정: merged·변경 없음 → 정리 · 검토 보고서가 main에 → 정리" bash -c 'grep -q "^- x-wa \[X-WA·new\]: 작업 X-WA merged" <<<"$0" && grep -q "^- x-wa-rv \[X-WA·review\]: 검토 보고서가 main에 들어왔다" <<<"$0"' "$o"
 check "남겨 둠: 진행 중 디스패치 · 고정 · 최근 활동 · 확인 필요: merged인데 변경/머지 안 된 커밋 · 주인 없음(main에 있음)" bash -c 'grep -q "^- x-wc.*진행 중인 디스패치" <<<"$0" && grep -q "^- x-wd.*사용자가 고정함" <<<"$0" && grep -q "^- x-wf.*최근 활동" <<<"$0" && grep -q "^- x-wb.*커밋하지 않은 변경 1개" <<<"$0" && grep -q "^- x-wm.*merged인데 이 워크트리에 기준에 없는 커밋 1개" <<<"$0" && grep -q "^- scratch-e: 어느 작업 것인지 모른다 — HEAD가 main에 들어 있어 --orphans" <<<"$0"' "$o"
 check "미리 보기는 아무것도 지우지 않는다" bash -c '! grep -q "worktree rm" "$0"' "$W/swp.log"
 o=$($WS python3 $T/worktree_sweep.py --apply 2>&1)
+kd="$(cd "$(git rev-parse --git-common-dir)" && pwd)/orca-kit/kept/x-wa"
+check "--apply: 지우기 전에 무시 대상의 원자료를 <git 공용>/orca-kit/kept/<워크트리>로 옮기고 기록에 남긴다(KF: 정리가 out/ 녹화를 지웠다)" bash -c 'test "$(cat "$1/out/rec/cam.bag")" = raw && test -f "$1/out/rec/meta.json" && test -f "$1/KEPT.txt" && ! test -e "$2/x-wa/out/rec/cam.bag" && grep -q "x-wa	X-WA.*kept=$1" orchestration/state/sweep.log' "$o" "$kd" "$SWP"
 check "--apply: '정리'만 지운다(끝난 워커 터미널 해제 → worktree rm --delete-branch), 주인 없는 것은 안 지움" bash -c 'l=$(cat "$1"); grep -q "worker-release --dispatch ctx_wa1" <<<"$l" && grep -q "worktree rm --worktree path:$2/x-wa --delete-branch" <<<"$l" && grep -q "worktree rm --worktree path:$2/x-wa-rv --delete-branch" <<<"$l" && ! grep -q "path:$2/\(x-wb\|x-wc\|x-wd\|x-wf\|x-wm\|scratch-e\) " <<<"$l" && grep -q "정리함 2" <<<"$0" && grep -q "x-wa	X-WA" orchestration/state/sweep.log' "$o" "$W/swp.log" "$SWP"
 : > "$W/swp.log"
 o=$($WS python3 $T/worktree_sweep.py --apply --orphans 2>&1)
@@ -1313,7 +1320,7 @@ if command -v flock >/dev/null; then
   KIT_SLOT_POLL=0.3 $T/slot.sh -n 3 partial -- sh -c "$hold11" "$W/s11.done" 2>/dev/null & s11a=$!
   KIT_SLOT_POLL=0.3 $T/slot.sh -n 3 partial -- sh -c "$hold11" "$W/s11.done" 2>/dev/null & s11b=$!
   for _ in $(seq 1 50); do [ "$(ls "$SD11" 2>/dev/null | grep -c '^partial\.[0-9]*\.holder$')" -ge 2 ] && break; sleep 0.1; done
-  check "slot.sh: 표시 둘째 줄 끝에 이 명령이 실제로 쓰는 슬롯 수와 출처(-n 3)" test "$(sed -n 2p "$SD11/partial.1.holder" | cut -f6- | tr '\t' /)" = "3/-n"
+  check "slot.sh: 표시 둘째 줄 끝에 이 명령이 실제로 쓰는 슬롯 수와 출처(-n 3)" test "$(sed -n 2p "$SD11/partial.1.holder" | cut -f6-7 | tr '\t' /)" = "3/-n"
   sleep 60 & old11=$!
   printf '%s\t%s\t%s\t%s\n#\tworker\t%s\t-\t-\n' "$(date +%s)" "$old11" "$R" "옛 판의 표시(슬롯 수 칸 없음)" "$(date +%s)" > "$SD11/old.1.holder"
   o=$(python3 $T/status.py --no-orca 2>&1)

@@ -566,6 +566,12 @@ def accept(repo, cfg, a):
     if not kitlib.is_gate_target(t, cfg):
         print(f"{tid}: 병합 관문 대상이 아니다(branch {t.get('branch') or '?'} → base {t.get('base') or '?'})", file=sys.stderr)
         return 2
+    who = "manager" if str(getattr(a, "by", "") or "master") == "manager" else "master"
+    nrv = sum(1 for r in routing.read_dispatch(repo, {tid}) if r.get("kit_id") == tid and r.get("mode") == "review")
+    if not nrv and not a.force:   # 한계를 적고 병합은 검토가 남긴 지적을 받는 결정이다. 검토가 한 번도 없으면 받을 지적도 없다(현장: 1회차 부분 완료를 바로 관문에)
+        print(f"{tid}: 검토를 한 번도 받지 않았다 — --accept는 검토 회차 상한에 걸린 작업을 닫는 결정이다. 먼저 검토를 낸다: "
+              f"tools/launch.sh --review {tid} (그래도 검토 없이 병합하려면 --force, 그 까닭을 --limits에)", file=sys.stderr)
+        return 2
     held = str(t.get("hold") or "").strip()
     if held and not held.startswith(CAP_HOLD) and not a.force:
         print(f"{tid}: 다른 사유로 보류 중이다(hold: {held[:80]}) — 그 보류를 먼저 푼다. 그래도 닫으려면 --force", file=sys.stderr)
@@ -584,11 +590,11 @@ def accept(repo, cfg, a):
             c = report.read_card(repo, tid) or {"id": tid}
             c["remaining"] = ([str(x) for x in (c.get("remaining") or [])] + [lim[:200]])[-8:]
             report.write_card(repo, tid, c)
-            report.card_decision(repo, tid, f"한계를 적고 병합: {lim}", who="master")
+            report.card_decision(repo, tid, f"한계를 적고 병합: {lim}" + ("" if nrv else " (검토 없이 — --force)"), who=who)
             report.card_sync(repo, tid, kitlib.all_tasks(repo, cfg)[1].get(tid) or {})
         except Exception:  # noqa: BLE001 — 카드를 못 써도 결정은 기록·병합한다
             pass
-        kitlib.log_event(repo, "advance:상한", tid, stage="accept", text=lim, by="master")
+        kitlib.log_event(repo, "advance:상한", tid, stage="accept", text=lim, by=who)
         try:      # 이 결정은 지금 이 커밋에 대한 것이다. 뒤에 구현 커밋이 더 붙으면 관문이 멈추고 다시 묻는다
             sha = approval.tip(repo, kitlib.git_remote(cfg), str(t.get("branch") or ""))
         except RuntimeError:
@@ -597,7 +603,7 @@ def accept(repo, cfg, a):
             approval.record(repo, tid, sha, "accept", why=lim)
         try:
             import rec
-            rrc, rline = rec.decide(repo, cfg, f"{tid}: 검토 회차 상한 → 남은 지적을 한계로 적고 병합한다. 한계: {lim}", task=tid, area="요구", by="마스터",
+            rrc, rline = rec.decide(repo, cfg, f"{tid}: 검토 회차 상한 → 남은 지적을 한계로 적고 병합한다. 한계: {lim}", task=tid, area="요구", by="마스터" if who == "master" else "매니저",
                                     why="같은 작업의 보완이 상한까지 이어졌다 — 회차를 더 쓰는 것보다 한계를 드러내고 닫는 쪽을 골랐다", do_commit=True, card=False)
         except Exception as e:   # noqa: BLE001
             rrc, rline = 1, str(e)[:120]
@@ -606,7 +612,7 @@ def accept(repo, cfg, a):
         if tid in (st.get("caps") or {}):
             st["caps"] = {k: v for k, v in st["caps"].items() if k != tid}
             store.kv_set(repo, "advance", st, indent=1)
-        lead = "한계를 적고 병합(마스터 결정)"
+        lead = f"한계를 적고 병합({'마스터' if who == 'master' else '매니저'} 결정)"
         if bg:
             jobs_mod.enqueue(repo, "gate", tid, lead=lead, ev={})
             jobs_mod.ensure_runner(repo)
@@ -713,10 +719,13 @@ def main(argv=None):
                                                     "한계 기록 → 지정한 지적만 고치는 보완 투입 (--only 필요, 고치지 않는 지적이 있으면 --limits 필요)")
     ap.add_argument("--only", help="--extend: 이번 회차에 고칠 지적 ID(쉼표로: H1,M1)")
     ap.add_argument("--narrow", action="store_true", help="--decide: 마스터가 승인한 보장 축소(보장 문구를 task_status.py로 먼저 바꾼 뒤). 회차 상한 뒤 한 회차를 더 낸다")
-    ap.add_argument("--force", action="store_true", help="--accept: 다른 사유의 보류도 풀고 닫는다")
+    ap.add_argument("--force", action="store_true", help="--accept: 다른 사유의 보류도 풀고 닫는다 · 검토를 한 번도 받지 않은 작업도 닫는다")
+    ap.add_argument("--by", choices=["master", "manager"], default="master", help="--accept: 결정한 주체(기록에 남는다. 기본 master)")
     ap.add_argument("--investigate", nargs=2, metavar=("ID", "QUESTION"),
                     help="조사 워커에게 질문 하나를 맡긴다(매니저는 코드를 직접 읽지 않는다). 답 한 줄이 다음 --tick 출력과 카드에 온다")
     ap.add_argument("--files", default="", help="--investigate: 볼 파일(쉼표로)")
+    ap.add_argument("--agent", default="", help="--investigate: 조사 워커의 에이전트 또는 라우트 이름(models.yaml의 키). 주지 않으면 라우팅이 고른다")
+    ap.add_argument("--model", default="", help="--investigate: 모델(--agent와 함께)")
     ap.add_argument("--minutes", type=int, help="--investigate: 시간 상한(기본 flow.ask.minutes 10)")
     ap.add_argument("--since", type=float, default=0, help="이 시각(epoch 초) 전에 온 메일은 건너뛴다(처리했다고 적지 않는다)")
     ap.add_argument("--repo"), ap.add_argument("--config")
@@ -738,7 +747,8 @@ def main(argv=None):
         return accept(repo, cfg, a)
     if a.investigate:
         import ask
-        rc_, lines_ = ask.launch(repo, cfg, a.investigate[0], a.investigate[1], [x for x in a.files.split(",") if x.strip()], a.minutes, dry=a.dry_run)
+        rc_, lines_ = ask.launch(repo, cfg, a.investigate[0], a.investigate[1], [x for x in a.files.split(",") if x.strip()], a.minutes,
+                               agent=a.agent, model=a.model, dry=a.dry_run)
         print("\n".join(lines_), file=sys.stderr if rc_ else sys.stdout)
         return rc_
     wr = kitlib.cfg_get(cfg, "orca.work_run", "")
