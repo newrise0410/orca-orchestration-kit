@@ -102,12 +102,20 @@ flow:
     unclaimed_minutes: 15      # 끝난 결과를 이 시간 안에 아무 바퀴도 받지 않으면 '배경 결과 미수령'
     wait_warn_minutes: 30      # 줄에서 이보다 오래 기다리면 정지 점검 '배경 작업 대기'(동시 실행 수·부하와 함께). 0이면 끔
   pretest:                     # 사전 시험(검토 전 gate.py --check)에서 돌릴 시험. 전체 시험은 병합 관문이 돌린다
-    scope: affected            # affected: 바뀐 모듈(modules의 key가 경로 마디에 있다)의 시험 + 늘 도는 시험만 | full: 늘 전체. 어느 모듈에도 들지 않는 변경(공용·계약·설정)이 있으면 affected여도 전체다. 작업에 pretest: full을 적으면 그 작업만 전체
+    scope: affected            # affected: 바뀐 모듈(modules의 key가 경로 마디에 있다)의 시험 + 늘 도는 시험만 | imports: 바뀐 파이썬 파일을 import로 거꾸로 따라가 닿는 시험 파일만(tools/affected.py, 대지 못한 파일은 모듈로) | full: 늘 전체. 어느 모듈에도 들지 않는 변경(공용·계약·설정)이 있으면 affected여도 전체다. 작업에 pretest: full을 적으면 그 작업만 전체
     cmd: ""                    # 시험 경로를 받는 명령. {tests} 자리에 경로들이 들어간다(예: "scripts/test.sh {tests}"). 비우면 test_cmd에서 알아본다 — pytest를 직접 부르거나 인자를 pytest에 넘기는 스크립트("$@")일 때만. 못 알아보면 전체를 돌린다(gate.py --check --dry-run <ID>가 무엇을 돌릴지 보인다)
     always: auto               # 늘 같이 도는 시험: auto(있는 것만: tests/contract(s) · tests/common · tests/shared · common/tests · contracts/tests · tests/ 바로 아래의 시험 파일) | [경로 …]
     map: {}                    # 모듈 → 시험 경로. 비우면 tests/<모듈> · <모듈>/tests · src/<모듈>/tests · tests/unit/<모듈> · tests/test_<모듈>.py 가운데 있는 것. 다른 모듈의 시험도 같이 돌리려면 여기 적는다(예: {perc: [tests/perc, tests/ctrl]})
     full_on: []                # 이 경로(glob)가 바뀌면 전체 시험
     ignore: []                 # 시험과 무관한 변경(glob). 비우면 docs/ · orchestration/ · **/*.md (증적 폴더는 늘 무관)
+  light:                       # 가벼운 작업(v0.36, tools/light.py): 구현이 통과하면 바뀐 파일을 보고 검토·사전 시험을 건너뛴다. 작업에 light: false면 늘 검토, light: true면 아래 paths와 같이 본다. 보기: tools/light.py <ID>
+    docs: true                 # 코드가 안 바뀐 작업(바뀐 파일이 모두 pretest.ignore·증적 폴더·docs_paths): 검토·사전 시험 없이 관문, 관문도 build·test·smoke를 건너뛴다
+    max_lines: 300             # 한 모듈 안의 코드 변경이 이 줄 수(더한 줄 + 뺀 줄) 이하면 검토·사전 시험 없이 관문(관문의 전체 시험은 그대로). 보완(이미 검토를 받은 작업)은 해당 없음. 0이면 끔
+    paths: []                  # 배포되지 않는 경로(예: "tools/demo*/**"). 코드가 모두 여기 있으면 크기와 상관없이 가벼운 작업: 검토는 review, 관문 시험은 test_cmd
+    review: once               # paths 작업의 검토: once(좁은 검토 한 번 — 막는 것은 거짓 성공·남의 자원 침범·보장을 깨는 실행 반례뿐, 보완 뒤 다시 검토하지 않는다) | skip(없음)
+    test_cmd: ""               # paths 작업의 관문 시험(예: 빠른 스모크). 비우면 project.test_cmd(전체)
+    never: []                  # 이 경로(glob)를 건드리면 가벼운 작업으로 보지 않는다(안전·계약·설정 등)
+    docs_paths: ["**/*.mp4", "**/*.webm", "**/*.mov", "**/*.mkv"]   # 코드로 보지 않을 결과물 경로를 더한다
   max_rounds:                  # 검토 회차 상한: 검토가 이 횟수만큼 차단하면 보완을 더 내지 않는다(hold → 조사 워커 → 마스터에 '한계를 적고 병합 | 보장 축소 | 지정한 지적만 한 회차 더'). 0이면 끔. 작업에 max_rounds를 적으면 그것이 먼저다(advance.py --extend가 한 회차 올린다)
     default: 5
     followup: 3                # 후속 작업(ID가 숫자 + 소문자 한 글자로 끝난다: R-1b). 꼴을 바꾸려면 followup_rx
@@ -136,6 +144,7 @@ flow:
     flaky_never: ["*concurren*", "*thread*safe*", "*data_race*", "*deadlock*", "*security*", "*integrity*"]   # 따로 다시 돌려 통과해도 자동으로 넘기지 않을 시험(시험 ID의 glob, 대소문자 무관): 멈추고 사람이 본다(rc 6). 프로젝트의 동시성·보안·무결성 시험 이름을 더한다. []이면 모두 넘긴다
     flaky_cmd: ""              # 다시 돌릴 명령({tests} 자리에 시험 ID). 비우면 pretest.cmd → test_cmd에서 알아본 꼴
     baseline_check: true       # 사전 시험이 떨어지면 떨어진 시험만 통합 브랜치 단독으로 돌려 본다(시험을 골라 돌릴 수 없는 명령이면 같은 단계 전체). 거기서도 떨어지면 구현 실패로 적지 않고 [판단](rc 5)
+    batch: 4                   # 묶음 관문(v0.36): 같은 통합 브랜치에서 기다리는 관문을 이 수까지 한 후보에 합쳐 build·test·smoke를 한 번만 돈다. 떨어지면 떨어진 시험만 작업마다 따로 돌려 원인 작업을 빼고 나머지를 다시 묶는다(가려내지 못하면 하나씩). 0·1이면 묶지 않는다
 
 # 메일함 대기 루프(tools/drive.py): 상주 매니저 세션 없이 정해진 전이를 돌리고 판단만 짧은 새 세션에 넘긴다(DESIGN-NOTES 13.4)
 drive:

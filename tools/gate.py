@@ -25,6 +25,9 @@
 - 종료 코드: 0 통과 · 1 관문 실패(build·test·smoke·범위) · 2 전제 불충족 · 3 충돌 · 4 통합 브랜치가 그 사이 움직임
   · 5 (사전 시험만) 통합 브랜치 단독으로도 같은 단계가 떨어진다 — 구현 탓이 아니다(flow.gate.baseline_check)
   · 6 시험을 통과로도 실패로도 볼 수 없다(사람이 본다) · 7 병합 승인이 없거나 승인한 커밋 뒤에 검토하지 않은 커밋이 있다
+  · 9 아직 병합되지 않은 다른 작업의 커밋을 합쳐 품고 있다(마지막 줄 '앞 작업: A,B' — advance.py가 그 작업이 병합된 뒤 다시 세운다)
+- 묶음 관문(v0.36, --batch, flow.gate.batch): 같은 통합 브랜치의 작업 여럿을 한 후보에 합쳐 build·test·smoke를 한 번만 돈다. 떨어지면 원인 작업을 가려 뺀다.
+- 가벼운 작업(v0.36, light.py): 코드를 바꾸지 않은 작업은 build·test·smoke를 건너뛰고, 배포되지 않는 경로만 바꾼 작업은 flow.light.test_cmd를 돈다.
 - 승인은 커밋에 묶인다(v0.35, 교훈 L-85, approval.py): 병합 직전에 '검토한 커밋 == 지금 합칠 커밋'을 본다. 직접 확인했으면 `gate.py <ID> --approve '<까닭>'`.
 - 흔들림으로 넘기지 않는 시험(v0.35): flow.gate.flaky_never에 맞는 시험(동시성·보안·무결성)은 따로 돌려 통과해도 자동으로 넘기지 않고 멈춘다(6).
 - 긴 시험이 도는 동안에는 업그레이드 잠금을 놓는다(v0.35, 교훈 L-86): 키트 적용이 한 시간 넘는 관문을 기다리지 않는다. 관문은 시작한 판으로 끝까지 돈다.
@@ -40,10 +43,12 @@ import subprocess
 import tempfile
 import sys
 import time
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 T = Path(__file__).resolve().parent
 sys.path.insert(0, str(T))
+if __name__ == "__main__":      # light.py 등이 'import gate'로 디스크에서 다시 읽지 않게: 도는 관문은 시작한 판 하나만 쓴다
+    sys.modules.setdefault("gate", sys.modules[__name__])
 import approval  # noqa: E402
 import jobs  # noqa: E402
 import kitlib  # noqa: E402
@@ -104,7 +109,7 @@ def glob_rx(p):
 
 def in_scope(f, allow):
     for p in allow:
-        p = p.strip()
+        p = p.strip().replace("\\", "/")     # Windows에서 적은 경로(docs\\06_evidence\\X/)도 git 경로와 같은 꼴로 본다(현장 KF-10)
         if not p:
             continue
         if any(c in p for c in "*?["):
@@ -392,23 +397,34 @@ def pretest_scope(cfg, t, tree, changed, test_cmd, ev_root=""):
         return full("시험 명령에 경로를 줄 자리를 모른다", "kit.yaml flow.pretest.cmd: '<시험 명령> {tests}' 를 적으면 바뀐 모듈의 시험만 돈다")
     mp = pc.get("map") if isinstance(pc.get("map"), dict) else {}
     names = list(dict.fromkeys([str(m.get("key")) for m in (cfg.get("modules") if isinstance(cfg.get("modules"), list) else []) if isinstance(m, dict) and m.get("key")] + [str(k) for k in mp]))
-    if not names:
-        return full("kit.yaml에 모듈이 없다(modules) — 변경을 모듈에 대지 못한다")
     ignore = ([str(x) for x in kitlib.as_list(pc.get("ignore"))] or PRETEST_IGNORE) + ([ev_root] if ev_root else [])
     full_on = [str(x) for x in kitlib.as_list(pc.get("full_on"))]
     changed = [f for f in changed if f]
-    touched = []
     for f in changed:
         if full_on and in_scope(f, full_on):
             return full(f"{f}: flow.pretest.full_on")
-        if in_scope(f, ignore):
-            continue
+    code = [f for f in changed if not in_scope(f, ignore)]
+    picked, rest, via = [], code, ""
+    if mode == "imports" and code:
+        # import를 거꾸로 따라가 바뀐 파일에 닿는 시험 파일만(affected.py, KF-113: 모듈 시험 폴더를 통째로 돌려 45~120분). 대지 못한 파일만 모듈로 댄다
+        try:
+            import affected
+            r = affected.select(tree, code)
+        except Exception as e:  # noqa: BLE001 — 고르지 못하면 모듈 단위로
+            r = {"full": True, "why": f"affected 실패: {str(e)[:100]}"}
+        if not r.get("full"):
+            picked, rest = list(r["tests"]), list(r["unmapped"])
+            via = f"import {len(picked)}곳"
+    if rest and not names:
+        return full("kit.yaml에 모듈이 없다(modules) — 변경을 모듈에 대지 못한다")
+    touched = []
+    for f in rest:
         m = next((p for p in f.split("/")[:-1] if p in names), None)
         if not m:
             return full(f"{f}는 어느 모듈에도 들지 않는다(공용·계약·설정 변경은 전체 시험)")
         if m not in touched:
             touched.append(m)
-    tests = []
+    tests = list(picked)
     for m in touched:
         paths = [p for p in ([str(x) for x in kitlib.as_list(mp[m])] if m in mp else [c.replace("{m}", m) for c in MODULE_TESTS]) if tree.exists(p)]
         if not paths:
@@ -420,7 +436,8 @@ def pretest_scope(cfg, t, tree, changed, test_cmd, ev_root=""):
     else:
         always = [p for p in (str(x) for x in kitlib.as_list(al)) if tree.exists(p)]
     tests = list(dict.fromkeys(tests + always))
-    why = (f"모듈 {', '.join(touched)}" if touched else "코드 변경 없음(문서·증적만)") + f" · 변경 {len(changed)}개"
+    why = " · ".join(x for x in (via, f"모듈 {', '.join(touched)}" if touched else "") if x) or ("코드 변경 없음(문서·증적만)" if not code else "닿는 시험 없음")
+    why += f" · 변경 {len(changed)}개"
     if not tests:
         return {"cmd": "", "tests": [], "full": False, "why": why, "hint": ""}
     cmd = tmpl.replace("{tests}", " ".join(shlex.quote(p) for p in tests)) if "{tests}" in tmpl else tmpl
@@ -713,9 +730,80 @@ def print_plan(pl, as_json=False):
     return 0
 
 
+RC_AFTER = 9    # 앞 작업 대기: 작업 브랜치가 아직 병합되지 않은 다른 작업의 커밋을 품고 있다(그 작업이 병합된 뒤 다시 선다)
+DONE = ("merged", "done", "closed", "dropped", "cancelled")
+
+
+def own_commits(repo, d, s):
+    """작업 브랜치(s)에 직접 쌓은 커밋(첫째 부모 줄기)과 합쳐 들어온 커밋으로 나눈다 → (내 것, 남의 것). 통합 브랜치(d)에 있는 것은 뺀다."""
+    allc = set(git(repo, "rev-list", f"{d}..{s}", check=False).stdout.split())
+    fp = set(git(repo, "rev-list", "--first-parent", f"{d}..{s}", check=False).stdout.split())
+    return fp, allc - fp
+
+
+def contains_unmerged(repo, cfg, tasks, tid, s, d, skip=()):
+    """작업 브랜치 끝(s)이 아직 병합되지 않은 다른 작업의 커밋을 합쳐 품고 있는가 → [(작업 ID, 품은 커밋 수)].
+    현장: 데모 작업 넷이 검토 전의 앞 작업 커밋을 자기 브랜치에 합쳐 두었다. 관문은 이를 몰라, 먼저 병합되면 앞 작업의 검토 전 커밋이 같이 들어간다 —
+    마스터가 손으로 보류를 걸어 순서를 맞췄다. 커밋의 주인은 그것을 첫째 부모 줄기에 둔 작업이다(합친 쪽이 아니라 쌓은 쪽):
+    A를 합친 B는 A를 기다리고, A는 B를 기다리지 않는다. 빨리 감기로 합쳤거나 다시 쌓은(rebase·cherry-pick) 것은 알아보지 못한다.
+    skip: 같이 병합하는 작업."""
+    _, foreign = own_commits(repo, d, s)
+    if not foreign:
+        return []
+    rem = kitlib.git_remote(cfg)
+    out = []
+    for oid, o in tasks.items():
+        if oid == tid or oid in skip or str(o.get("status", "")).lower() in DONE or not kitlib.is_gate_target(o, cfg):
+            continue
+        try:
+            ot = tip(repo, rem, str(o.get("branch") or ""))
+        except RuntimeError:
+            continue
+        if not ot or ot == s:
+            continue
+        n = len(foreign & own_commits(repo, d, ot)[0])
+        if n:
+            out.append((oid, n))
+    return out
+
+
+def after_text(found):
+    """앞 작업 대기의 한 줄(advance.py가 '앞 작업: A,B'를 읽어 그 작업들이 병합된 뒤 관문을 다시 세운다)."""
+    return (f"아직 병합되지 않은 작업의 커밋을 품고 있다({', '.join(f'{o} {n}개' for o, n in found)}) — 그 작업이 병합된 뒤 다시 선다\n"
+            f"앞 작업: {','.join(o for o, _ in found)}")
+
+
+def light_kind(repo, cfg, t, d, s):
+    """관문이 쓸 가벼운 작업 등급(light.py) → (등급 | None, 까닭)."""
+    try:
+        import light
+        r = light.classify(repo, cfg, t, d, s)
+        return r["kind"], r["why"]
+    except Exception as e:  # noqa: BLE001 — 판정을 못 하면 보통 관문
+        return None, str(e)[:120]
+
+
+def relandable(repo, cfg, d, now, s):
+    """관문 도중 통합 브랜치가 움직였어도 다시 시험하지 않고 반영해도 되는가 → 까닭 | ''.
+    움직인 커밋이 코드를 바꾸지 않았거나, 이 작업의 변경이 코드가 아니면 시험한 코드가 그대로다(현장 KF-108: 상태·문서 커밋만 들어와 관문이 멈췄다)."""
+    try:
+        import light
+    except Exception:  # noqa: BLE001
+        return ""
+    if git(repo, "merge-base", "--is-ancestor", d, now, check=False).returncode != 0:
+        return ""          # 앞으로 간 것이 아니다(되감김·강제 push): 다시 돈다
+    moved = git(repo, "-c", "core.quotePath=false", "diff", "--name-only", d, now, check=False).stdout.splitlines()
+    if light.is_docs(cfg, moved):
+        return f"들어온 커밋이 코드를 바꾸지 않았다(파일 {len(moved)}개)"
+    own = git(repo, "-c", "core.quotePath=false", "diff", "--name-only", f"{d}...{s}", check=False).stdout.splitlines()
+    if light.is_docs(cfg, own):
+        return "이 작업이 코드를 바꾸지 않았다"
+    return ""
+
+
 def preload():
     """관문이 끝날 때까지 쓸 모듈을 먼저 읽어 둔다: 시험이 도는 사이 키트가 바뀌어도 한 관문에서 두 판이 섞이지 않게(v0.35)."""
-    import handoff, harness, kit_update, rec, report, routing, setup, usage, worktree_sweep  # noqa: E401, F401
+    import affected, handoff, harness, kit_update, light, rec, report, routing, setup, usage, worktree_sweep  # noqa: E401, F401
 
 
 def run_one(repo, cfg, tasks, tid, a):
@@ -761,14 +849,14 @@ def run_one(repo, cfg, tasks, tid, a):
     merged_already = git(repo, "merge-base", "--is-ancestor", s, d, check=False).returncode == 0
     # 범위 밖 변경(교훈 L-08): 쓰기 범위·자기 증적 폴더 밖 파일
     ev_pat = str(kitlib.cfg_get(cfg, "paths.evidence", "docs/06_evidence/{id}/report.md"))
-    ev_root = str(Path(ev_pat.replace("{id}", "\0")).parent).split("\0")[0]      # docs/06_evidence/
+    ev_root = PurePosixPath(ev_pat.replace("{id}", "\0")).parent.as_posix().split("\0")[0]      # docs/06_evidence/
     allow = [str(x) for x in kitlib.as_list(t.get("write_scope"))] + [f"{ev_root}{tid}/"]
     outside = outside_files(repo, d, s, allow)
     # 병합 기록을 둘 증적 폴더: 모듈의 L1 통합 작업. 체계 작업(L0, sys/<ID> → main)은 통합 세션이 없으니 자기 폴더에 둔다
     l1 = tid if str(t.get("layer")) == "L0" else (next((str(x["id"]) for x in tasks.values() if str(x.get("layer")) == "L1"
                                                         and kitlib.task_module(x) == kitlib.task_module(t)), None)
                                                   or "I-" + kitlib.task_module(t).upper())
-    rec = Path(ev_pat.replace("{id}", l1)).parent / f"merge_{tid}.md"
+    rec = PurePosixPath(ev_pat.replace("{id}", l1)).parent / f"merge_{tid}.md"
     if a.dry_run:
         print(f"(dry-run) {src}({s[:9]}) → {dst}({d[:9]})" + (" · 이미 포함됨 → status merged만" if merged_already else ""))
         print(f"  build: {build or '(없음)'}\n  test: {test or '(없음)'}\n  smoke: {smoke or '(없음)'}\n  기록: {rec}\n  반영: 로컬 {dst}" +
@@ -778,6 +866,13 @@ def run_one(repo, cfg, tasks, tid, a):
         if not check and not merged_already:
             ap = approval.check(repo, cfg, tasks, tid, s, d)
             print("  승인: " + (ap["line"] or "보지 않는 작업" if ap["ok"] else ("(멈춘다) " if ap["stop"] else "(경고) ") + ap["why"]))
+            found = contains_unmerged(repo, cfg, tasks, tid, s, d)
+            if found:
+                print("  (멈춘다) " + after_text(found).splitlines()[0])
+        if not merged_already:
+            lk, lw = light_kind(repo, cfg, t, d, s)
+            if lk:
+                print(f"  가벼운 작업: {lk} · {lw}")
         if check and test and not merged_already:
             sc = pretest_scope(cfg, t, GitTree(repo, s), git(repo, "diff", "--name-only", f"{d}...{s}", check=False).stdout.splitlines(), test, ev_root)
             print(f"  사전 시험 범위: {scope_text(sc)}" + (f"\n  실제 명령: {sc['cmd']}" if sc["cmd"] and not sc["full"] else "")
@@ -859,6 +954,9 @@ def run_one(repo, cfg, tasks, tid, a):
                 return stop(approval.RC, f"{ap['why']} → {approval.ways(tid)}")
             if not ap["ok"]:
                 print(f"[참고] {tid}: {ap['why']} (flow.gate.approval: warn이라 진행한다)")
+            found = contains_unmerged(repo, cfg, tasks, tid, s, d, skip=getattr(a, "with_ids", ()))
+            if found:
+                return stop(RC_AFTER, after_text(found))
         for stale in (old_wt, old_wt.with_name(old_wt.name + ".base")):
             if stale != wt and (stale / ".git").exists():
                 git(repo, "worktree", "remove", "--force", str(stale), check=False)
@@ -885,12 +983,34 @@ def run_one(repo, cfg, tasks, tid, a):
         except (TypeError, ValueError):
             flaky_max = 5
         test_run, sc = test, None
-        if check and test:
+        build_run, smoke_run = build, smoke
+        lk, lw = light_kind(repo, cfg, t, d, s)
+        pre = (getattr(a, "pretested", None) or {}).get(tid)
+        if pre and not check and lk != "docs":
+            import light
+            same = git(wt, "-c", "core.quotePath=false", "diff", "--name-only", pre, head, check=False).stdout.splitlines()
+            if not same or light.is_docs(cfg, same):
+                lk, lw = "batch", f"묶음 관문 후보 {pre[:9]}에서 build·test·smoke 통과(코드가 같다)"
+            else:
+                print(f"[참고] {tid}: 묶음 후보 {pre[:9]}와 코드가 다르다({len(same)}개 파일) → 이 작업만으로 다시 시험한다")
+        if lk == "batch":
+            build_run = test_run = smoke_run = ""
+            print(f"[참고] {tid}: {lw}")
+        elif lk == "docs":
+            build_run = test_run = smoke_run = ""
+            print(f"[참고] {tid}: 가벼운 작업({lw}) → build·test·smoke를 건너뛴다(flow.light.docs)")
+        elif lk == "tool" and not check:
+            import light
+            test_run = light.test_cmd(cfg, lk, test)
+            if test_run != test:
+                print(f"[참고] {tid}: 가벼운 작업({lw}) → 관문 시험은 flow.light.test_cmd: {test_run}")
+        if check and test_run:
             # 사전 시험은 바뀐 모듈의 시험과 늘 도는 시험만(전체는 병합 관문이 돌린다). 확실하지 않으면 전체다
             sc = pretest_scope(cfg, t, FsTree(wt), git(wt, "diff", "--name-only", d, head, check=False).stdout.splitlines(), test, ev_root)
             test_run = sc["cmd"]
             print(f"[참고] {tid}: 사전 시험 범위 — {scope_text(sc)}" + (f" · {sc['hint']}" if sc.get("hint") else ""))
-        for name, cmd, slot in (("build", build, False), ("test", test_run, True), ("smoke", smoke, True)):
+        ran_cmd = {"build": build_run, "test": test_run, "smoke": smoke_run}
+        for name, cmd, slot in (("build", build_run, False), ("test", test_run, True), ("smoke", smoke_run, True)):
             if not cmd or (check and name == "smoke"):   # 체계 스모크는 병합 관문에서만
                 continue
             rc, sec, log, out = stage(repo, wt, name, cmd, limit, logdir, slot)
@@ -971,7 +1091,7 @@ def run_one(repo, cfg, tasks, tid, a):
                 return stop(1, f"{name} 실패(rc {rc}{', 시간 제한' if rc == 124 else ''}, {sec:.0f}초) · HEAD {head[:9]} · 로그 {log}{again}\n{tail}")
         if git(wt, "rev-parse", "HEAD") != head or git(wt, "status", "--porcelain", "--untracked-files=no"):
             return stop(1, f"관문이 도는 동안 워크트리가 바뀌었다(HEAD {head[:9]}) — 이 회차는 버린다")
-        summary = " · ".join(f"{n} 통과({sec:.0f}초)" for n, _, sec in res) or "돌린 명령 없음"
+        summary = " · ".join(f"{n} 통과({sec:.0f}초)" for n, _, sec in res) or (lw if lk == "batch" else "코드 변경 없음 → build·test·smoke 건너뜀" if lk == "docs" else "돌린 명령 없음")
         if sc:
             summary += " · 시험 범위 " + ("전체" if sc["full"] else f"{len(sc['tests'])}곳({sc['why']})" if sc["tests"] else "없음")
         if flaky:
@@ -984,7 +1104,8 @@ def run_one(repo, cfg, tasks, tid, a):
         if kitlib.cfg_get(cfg, "flow.gate.evidence", True):
             p = wt / rec
             p.parent.mkdir(parents=True, exist_ok=True)
-            rows = "".join(f"| {n} | 통과 | {sec:.0f}초 | `{c}` |\n" for (n, _, sec), c in zip(res, [c for c in (build, test, smoke) if c]))
+            rows = "".join(f"| {n} | 통과 | {sec:.0f}초 | `{ran_cmd.get(n, '')}` |\n" for n, _, sec in res) \
+                or (f"| (묶음) | 통과 | - | {lw} |\n" if lk == "batch" else f"| (없음) | 건너뜀 | - | 가벼운 작업: {lw} |\n")
             p.write_text(f"# 병합 관문 기록: {src} → {dst}\n\n- 작업: {tid} {t.get('title', '')}\n- 시각: {time.strftime('%Y-%m-%d %H:%M:%S')}\n"
                          f"- 병합 커밋(시험 대상 HEAD): `{head}`\n- 원천: `{src}` `{s[:9]}` · 대상: `{dst}` `{d[:9]}`\n"
                          f"- 승인: {ap.get('line') or ap.get('why') or '보지 않는 작업(검토 없이 가는 작업이거나 flow.gate.approval: off)'}\n- 도구: orchestration/tools/gate.py(판단 없이 순서만)\n\n| 단계 | 결과 | 걸린 시간 | 명령 |\n|---|---|---|---|\n{rows}"
@@ -1001,8 +1122,25 @@ def run_one(repo, cfg, tasks, tid, a):
         if rem and not a.no_push:
             git(repo, "fetch", "-q", rem, check=False)
             now_tip = tip(repo, rem, dst)
+        for _ in range(3):
+            if now_tip == d:
+                break
+            why = relandable(repo, cfg, d, now_tip, s)
+            if not why:
+                return stop(4, f"{dst}가 관문 도중 움직였다({d[:9]} → {now_tip[:9]}). 다시 돌린다")
+            m3 = git(wt, "merge", "-q", "--no-ff", now_tip, "-m", f"[G] Merge {dst} {now_tip[:9]} → 관문 후보({why}){co}", check=False)
+            if m3.returncode != 0:
+                git(wt, "merge", "--abort", check=False)
+                return stop(4, f"{dst}가 관문 도중 움직였고({d[:9]} → {now_tip[:9]}) 합치면 충돌한다. 다시 돌린다")
+            print(f"[참고] {tid}: {dst}가 관문 도중 움직였다({d[:9]} → {now_tip[:9]}) — {why} → 다시 시험하지 않고 합쳐 반영한다")
+            d, new = now_tip, git(wt, "rev-parse", "HEAD")
+            loc = git(repo, "rev-parse", "-q", "--verify", f"refs/heads/{dst}", check=False).stdout.strip()
+            now_tip = tip(repo, rem if not a.no_push else "", dst)
+            if rem and not a.no_push:
+                git(repo, "fetch", "-q", rem, check=False)
+                now_tip = tip(repo, rem, dst)
         if now_tip != d:
-            return stop(4, f"{dst}가 관문 도중 움직였다({d[:9]} → {now_tip[:9]}). 다시 돌린다")
+            return stop(4, f"{dst}가 관문 도중 계속 움직였다({d[:9]} → {now_tip[:9]}). 다시 돌린다")
         w = wt_of(repo, dst)
         if w:
             # 체크아웃에 커밋 안 된 변경이 있어도, 관문이 바꾼 파일과 겹치지 않으면 빨리 감기로 반영한다.
@@ -1036,6 +1174,222 @@ def run_one(repo, cfg, tasks, tid, a):
             late = "?"
         late = f" · [주의] 관문이 도는 동안 {src}에 붙은 커밋 {late}개는 들어가지 않았다" if late not in ("", "0") else ""
     return finish(new, f"{src} → {dst} {new[:9]} · {summary}{pushed}" + (f" · 범위 밖 변경 {len(outside)}개(경고)" if outside else "") + late)
+
+
+# ───────────────────────── 묶음 관문(KF-100, v0.36)
+def batch_order(repo, cfg, tasks, tids):
+    """묶음 안의 순서: 다른 작업의 커밋을 합쳐 품은 작업은 그 작업 뒤로(앞 작업 대기를 묶음 안에서 푼다, contains_unmerged와 같은 기준). 나머지는 받은 순서."""
+    rem = kitlib.git_remote(cfg)
+    try:
+        d = tip(repo, rem, str((tasks.get(tids[0]) or {}).get("base") or "")) if tids else ""
+    except RuntimeError:
+        d = ""
+    own, foreign = {}, {}
+    for x in tids:
+        try:
+            s = tip(repo, rem, str((tasks.get(x) or {}).get("branch") or ""))
+        except RuntimeError:
+            s = ""
+        own[x], foreign[x] = own_commits(repo, d, s) if s and d else (set(), set())
+    order, left = [], list(tids)
+    while left:
+        for x in left:
+            if not any(y != x and foreign[x] & own[y] for y in left):     # 아직 순서에 들지 않은 작업의 커밋을 품고 있지 않다
+                order.append(x)
+                left.remove(x)
+                break
+        else:       # 서로 품는다: 받은 순서로
+            order += left
+            break
+    return order
+
+
+def run_batch(repo, cfg, tasks, tids, a, emit=None):
+    """같은 통합 브랜치로 가는 작업 여럿을 한 후보에 합쳐 build·test·smoke를 한 번만 돈다 → {작업: rc}.
+    통과: 작업마다 보통 관문(run_one)으로 승인·범위·기록·반영을 하되, 후보와 코드가 같으면 시험은 건너뛴다(같으면 다시 돌릴 까닭이 없다).
+    실패: 떨어진 시험만 작업마다 따로(통합 브랜치 + 그 작업) 다시 돌려 원인 작업을 빼고 나머지를 다시 묶는다.
+    가려내지 못하면(빌드·스모크 실패 · 시험 이름을 못 읽음 · 혼자서는 모두 통과) 하나씩 차례로 돈다.
+    emit(작업, rc, 출력): 배경 줄의 작업마다 결과를 남긴다(jobs.py). 없으면 출력에 그대로."""
+    import contextlib
+    import io
+    import light
+    res = {}
+
+    def one(tid, pretested=None):
+        buf = io.StringIO()
+        a2 = argparse.Namespace(**vars(a))
+        a2.pretested, a2.with_ids = pretested or {}, ()
+        _, cur = kitlib.all_tasks(repo, cfg)
+        with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
+            try:
+                rc = run_one(repo, cfg, cur, tid, a2)
+            except Exception as e:  # noqa: BLE001 — 한 작업의 예외가 묶음의 다른 작업을 잃게 하지 않는다
+                print(f"관문 중단({tid}): {type(e).__name__}: {str(e)[:300]}")
+                rc = 2
+        done(tid, rc, buf.getvalue())
+
+    def done(tid, rc, text):
+        res[tid] = rc
+        if emit:
+            emit(tid, rc, text)
+        else:
+            sys.stdout.write(text if text.endswith("\n") else text + "\n")
+
+    def say(msg):
+        print(f"[묶음] {msg}")
+
+    def serial(ids, why):
+        say(f"하나씩 차례로 돈다({why}): {' → '.join(ids)}")
+        for x in ids:
+            one(x)
+        return res
+
+    order = batch_order(repo, cfg, tasks, tids)
+    if len(order) < 2 or a.dry_run:
+        return serial(order, "묶을 것이 하나뿐이다" if len(order) < 2 else "dry-run")
+    rem = kitlib.git_remote(cfg)
+    if rem:
+        git(repo, "fetch", "-q", rem, check=False)
+    dst = str((tasks.get(order[0]) or {}).get("base") or "")
+    if any(str((tasks.get(x) or {}).get("base") or "") != dst for x in order):
+        return serial(order, "통합 브랜치가 서로 다르다")
+    build = str(kitlib.cfg_get(cfg, "project.build_cmd", "") or "").strip()
+    test = str(kitlib.cfg_get(cfg, "project.test_cmd", "") or "").strip()
+    smoke = str(kitlib.cfg_get(cfg, "flow.gate.smoke_cmd", "") or "").strip()
+    limit = int(kitlib.cfg_get(cfg, "flow.gate.timeout_s", 1500) or 1500)
+    common = kitlib.slots_dir(repo).parent
+    slug = re.sub(r"[^A-Za-z0-9._-]+", "-", dst)
+    logdir = common / "gate" / "logs" / ("batch-" + time.strftime("%Y%m%d-%H%M%S"))
+    logdir.mkdir(parents=True, exist_ok=True)
+    SLOT.update(cls="gate", tag=f"gate:{'+'.join(order)}")
+    cand, drop, again = {}, [], []
+    with gate_slot(common, kitlib.gate_root(repo, cfg), slug, False, kitlib.gate_parallel(cfg)) as wt:
+        try:
+            d = tip(repo, rem, dst)
+        except RuntimeError as e:
+            return serial(order, str(e)[:120])
+        if not (wt / ".git").exists():
+            wt.parent.mkdir(parents=True, exist_ok=True)
+            with kitlib.locked(repo, "gatewt", path=common / "gate" / ".wt.lock"):
+                git(repo, "worktree", "prune")
+                git(repo, "worktree", "add", "-q", "--detach", str(wt), d)
+        git(wt, "merge", "--abort", check=False)
+        git(wt, "checkout", "-q", "-f", "--detach", d)
+        git(wt, "clean", "-fdq")
+        kinds = []
+        for x in order:
+            t = tasks.get(x) or {}
+            try:
+                s = tip(repo, rem, str(t.get("branch") or ""))
+            except RuntimeError:
+                s = ""
+            if not s or git(repo, "merge-base", "--is-ancestor", s, d, check=False).returncode == 0:
+                drop.append(x)      # 없거나 이미 들어 있다: 보통 관문이 제 이유로 끝낸다
+                continue
+            m = git(wt, "merge", "-q", "--no-ff", s, "-m", f"[G] 묶음 후보: {t.get('branch')}", check=False)
+            if m.returncode != 0:
+                git(wt, "merge", "--abort", check=False)
+                say(f"{x}: 앞 작업들과 합치면 충돌한다 → 묶음에서 빼고 따로 돈다")
+                drop.append(x)
+                continue
+            cand[x] = git(wt, "rev-parse", "HEAD")
+            kinds.append(light_kind(repo, cfg, t, d, s)[0])
+        pre = None
+        if len(cand) < 2:      # 합쳐진 것이 하나뿐이다: 묶을 까닭이 없다 → 보통 관문
+            drop = list(cand) + drop
+            cand = {}
+            git(wt, "checkout", "-q", "-f", "--detach", d)
+        else:
+            ids = list(cand)
+            head = cand[ids[-1]]
+            if kinds and all(k == "docs" for k in kinds):
+                runs = []
+            else:
+                tc = light.conf(cfg)["test_cmd"] if kinds and all(k in ("docs", "tool") for k in kinds) and light.conf(cfg)["test_cmd"] else test
+                runs = [(n, c, sl) for n, c, sl in (("build", build, False), ("test", tc, True), ("smoke", smoke, True)) if c]
+            say(f"후보 {head[:9]} = {dst}({d[:9]}) + {' + '.join(ids)} · " + (" · ".join(n for n, _, _ in runs) or "코드 변경 없음(시험 없음)"))
+            failed = None
+            for n, c, sl in runs:
+                rc, sec, log, out = stage(repo, wt, n, c, limit, logdir, sl)
+                say(f"{n}: {'통과' if rc == 0 else f'실패(rc {rc})'} {sec:.0f}초 · 로그 {log}")
+                if rc != 0:
+                    failed = (n, rc, log, out)
+                    break
+            if failed is None:
+                git(wt, "checkout", "-q", "-f", "--detach", d)
+                pre = dict(cand)
+            else:
+                pre = None
+                n, rc, log, out = failed
+                ft = failed_tests(log) if n == "test" and not killed(rc) and rc not in (124, 126, 127) else []
+                tmpl = str(kitlib.cfg_get(cfg, "flow.gate.flaky_cmd", "") or "").strip() or str(kitlib.cfg_get(cfg, "flow.pretest.cmd", "") or "").strip() \
+                    or auto_pretest_cmd(test, FsTree(wt))
+                cap = 30
+                if not ft or len(ft) > cap or "{tests}" not in tmpl:
+                    git(wt, "checkout", "-q", "-f", "--detach", d)
+                    why = (f"{n} 실패" if n != "test" else "떨어진 시험을 읽지 못했다" if not ft else f"떨어진 시험 {len(ft)}개 > {cap}" if len(ft) > cap
+                           else "시험 경로를 줄 명령 꼴을 모른다(flow.pretest.cmd)")
+                    say(f"원인 작업을 가려내지 못한다({why}) · 로그 {log}")
+                    culprits, keep = None, ids
+                else:
+                    def run_ft(tree_head, label):
+                        git(wt, "checkout", "-q", "-f", "--detach", tree_head)
+                        git(wt, "clean", "-fdq")
+                        have = [x for x in ft if FsTree(wt).exists(x.split("::", 1)[0])]
+                        if not have:
+                            return None, ""
+                        if build:
+                            brc, _, blog, _ = stage(repo, wt, f"build-{label}", build, limit, logdir, False)
+                            if brc != 0:
+                                return brc, str(blog)
+                        cmd = "export PYTEST_XDIST_AUTO_NUM_WORKERS=1; " + tmpl.replace("{tests}", " ".join(shlex.quote(x) for x in have))
+                        r2, _, l2, _ = stage(repo, wt, f"test-{label}", cmd, limit, logdir, False)
+                        return r2, str(l2)
+                    r_all, _ = run_ft(head, "again")      # 흔들림: 같은 후보에서 떨어진 시험만 다시
+                    never = [x for x in ft if flaky_never(cfg, x)]
+                    if r_all == 0 and not never:
+                        flaky_add(common, "+".join(ids), "gate", ft)
+                        say(f"흔들림 — 떨어진 시험 {len(ft)}개를 같은 후보에서 다시 돌려 통과했다 → 후보 통과로 본다")
+                        git(wt, "checkout", "-q", "-f", "--detach", d)
+                        pre, culprits, keep = dict(cand), [], ids
+                    else:
+                        r_base, _ = run_ft(d, "base")
+                        culprits = []
+                        if r_base not in (0, None):
+                            say(f"떨어진 시험이 {dst}({d[:9]}) 단독으로도 떨어진다 → 원인 작업을 가려낼 수 없다")
+                            culprits, keep = None, ids
+                        else:
+                            for x in ids:
+                                t = tasks.get(x) or {}
+                                git(wt, "checkout", "-q", "-f", "--detach", d)
+                                git(wt, "merge", "-q", "--no-ff", tip(repo, rem, str(t.get("branch") or "")), "-m", f"[G] 묶음 가려내기: {x}", check=False)
+                                r1, l1 = run_ft(git(wt, "rev-parse", "HEAD"), x)
+                                if r1 not in (0, None):
+                                    culprits.append((x, l1))
+                            keep = [x for x in ids if x not in {c for c, _ in culprits}]
+                        git(wt, "checkout", "-q", "-f", "--detach", d)
+                if pre is None:
+                    for x, l1 in (culprits or []):
+                        done(x, 1, f"관문 실패({x}): 묶음 관문에서 떨어진 시험이 이 작업만 합친 상태에서도 떨어진다"
+                                   f"({', '.join(y[-60:] for y in ft[:3])}{' …' if len(ft) > 3 else ''}) · 묶음 로그 {log} · 이 작업만 돌린 로그 {l1}\n")
+                    if culprits and len(keep) >= 2:
+                        drop = [x for x in drop if x not in keep]
+                        say(f"원인 작업 {', '.join(c for c, _ in culprits)}을 빼고 나머지 {len(keep)}개를 다시 묶는다")
+                        again, keep = keep, []      # 관문 자리를 놓은 뒤에 묶는다(쥔 채로 부르면 같은 자리를 기다리며 멈춘다)
+                    elif culprits is not None and not culprits:
+                        say("혼자서는 모두 통과한다(작업끼리 만나야 떨어진다) → 하나씩 차례로")
+                    cand = {}
+                    for x in keep:
+                        drop.append(x)
+    if cand:       # 후보 통과: 보통 관문으로 하나씩 반영(시험은 후보와 코드가 같으면 건너뛴다)
+        for x in cand:
+            one(x, pretested=pre)
+    if again:
+        res.update(run_batch(repo, cfg, kitlib.all_tasks(repo, cfg)[1], again, a, emit))
+    for x in drop:
+        if x not in res:
+            one(x)
+    return res
 
 
 def clean_tail(log):
@@ -1078,6 +1432,9 @@ def main(argv=None):
     ap.add_argument("--approve", metavar="까닭", help="지정한 작업의 지금 커밋을 직접 확인했다고 적고 병합한다(검토 판정·마스터 승인 대신. 누가 왜인지 적는다)")
     ap.add_argument("--force", action="store_true", help="status가 review·running이 아니어도 돈다")
     ap.add_argument("--flaky", action="store_true", help="흔들린 시험(떨어졌다가 따로 다시 돌려 통과한 것) 목록 — 최근 7일")
+    ap.add_argument("--batch", action="store_true", help="묶음 관문: 주어진 작업(같은 통합 브랜치)을 한 후보에 합쳐 build·test·smoke를 한 번만 돈다. 떨어지면 원인 작업을 가려 빼고 나머지를 다시 묶는다")
+    ap.add_argument("--emit-jobs", dest="emit_jobs", action="store_true", help=argparse.SUPPRESS)
+    ap.add_argument("--emit-dir", dest="emit_dir", help=argparse.SUPPRESS)      # 바퀴 안에서 묶을 때(advance.py): 작업마다 <폴더>/<ID>.rc · <ID>.out   # 배경 줄(jobs.py)이 띄울 때: 첫 작업 말고는 작업마다 줄의 결과 파일에 남긴다
     ap.add_argument("--repo"), ap.add_argument("--config")
     a = ap.parse_args(argv)
     kitlib.set_dry(a.dry_run or a.plan)
@@ -1103,6 +1460,37 @@ def main(argv=None):
         return print_plan(plan_order(repo, cfg, tasks, a.tasks or None), as_json=a.json)
     if not a.tasks and not a.ready:
         ap.error("작업 ID를 주거나 --ready 또는 --plan을 지정한다")
+    if a.batch:
+        if a.check or a.ready or a.approve is not None:
+            ap.error("--batch는 작업 ID만 받는다(--check·--ready·--approve와 함께 쓰지 않는다)")
+        lead, emit = {}, None
+        if a.emit_dir:
+            od = Path(a.emit_dir)
+            od.mkdir(parents=True, exist_ok=True)
+
+            def emit(tid, rc, text):
+                (od / f"{tid}.out").write_text(text, encoding="utf-8")
+                (od / f"{tid}.rc").write_text(str(int(rc)), encoding="utf-8")
+                print(f"[묶음] {tid}: rc {rc}")
+        elif a.emit_jobs:
+            first = a.tasks[0]
+            jobs.member_start(repo, a.tasks[1:])
+
+            def emit(tid, rc, text):
+                if tid == first:
+                    lead.update(rc=rc, text=text)
+                else:
+                    jobs.member_done(repo, tid, rc, text)
+        r = run_batch(repo, cfg, tasks, list(dict.fromkeys(a.tasks)), a, emit)
+        if a.emit_dir:
+            return 0
+        if a.emit_jobs:
+            for x in a.tasks[1:]:        # 결과를 남기지 못한 작업(예외 등)은 중단으로 남긴다: 줄이 '결과 없음'으로 두 번 다시 세우지 않게
+                if x not in r:
+                    jobs.member_done(repo, x, 2, f"관문 중단({x}): 묶음 관문이 이 작업의 결과를 남기지 못했다 — 직접 돌려 본다\n")
+            sys.stdout.write(lead.get("text") or f"관문 중단({a.tasks[0]}): 묶음 관문이 결과를 남기지 못했다\n")
+            return int(lead.get("rc", 2))
+        return next((v for v in r.values() if v), 0)
     if len(a.tasks) == 1 and not a.ready:
         return run_one(repo, cfg, tasks, a.tasks[0], a)
     want = a.tasks or None

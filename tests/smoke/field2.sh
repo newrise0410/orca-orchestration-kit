@@ -1161,6 +1161,7 @@ repo = kitlib.repo_root()
 store.kv_set(repo, "transient", {})
 assert status.transient_match("doing things\n⚠ Error: resource-exhausted: the model is at capacity, try again later") .startswith("Error: resource-exhausted")
 assert status.transient_match("API Error: 529 overloaded_error") and status.transient_match("all good\n3 passed") is None
+assert status.transient_match("Error: HTTP 429 Too Many Requests") and status.transient_match("ResourceExhausted: try later") and status.transient_match("ran 429 tests") is None
 assert status.transient_match("resource-exhausted\n" + "\n".join(f"line {i}" for i in range(20))) is None      # 끝 12줄만 본다
 iso = lambda t: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t))
 now = time.time()

@@ -29,7 +29,7 @@ import re
 import subprocess
 import sys
 import tempfile
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 TOOLS = Path(__file__).resolve().parent
 sys.path.insert(0, str(TOOLS))
@@ -65,7 +65,7 @@ def hidden_paths(repo, cfg, commit):
     """가릴 것 → (파일 목록, 보여 줄 요약). 자체 판정과 그 근거, 세션 지시문, 지난 채점 보고서. 원 요구 문서(grade.source)는 어떤 무늬에 걸려도 남긴다."""
     docs = str(kitlib.cfg_get(cfg, "paths.docs", "docs")).strip("/")
     ev = str(kitlib.cfg_get(cfg, "paths.evidence", "docs/06_evidence/{id}/report.md"))
-    ev_root = str(Path(ev.replace("{id}", "\0")).parent).split("\0")[0].rstrip("/")
+    ev_root = PurePosixPath(ev.replace("{id}", "\0")).parent.as_posix().split("\0")[0].rstrip("/")
     pats = ["orchestration", "AGENTS.md", "CLAUDE.md", "GEMINI.md", ev_root, f"{docs}/05_reports", f"{docs}/07_process",
             str(gcfg(cfg, "report", "GRADE.md") or "GRADE.md"), str(kitlib.cfg_get(cfg, "paths.rtm", "") or ""), str(gcfg(cfg, "table", "") or "")]
     pats += [str(x) for x in kitlib.as_list(gcfg(cfg, "hide", []))]

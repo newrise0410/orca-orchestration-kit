@@ -282,6 +282,7 @@ def transitions(s, now=None):
     moving, orphan = [], []
     seat = s.get("seat_wait") or {}
     jobbed = {str(j.get("tid")) for j in ((s.get("jobs") or {}).get("items") or [])}   # 배경 사전 시험·관문을 기다린다(결과는 다음 advance가 받는다)
+    jobbed |= set(s.get("gate_after") or {})      # 앞 작업 대기: 앞 작업이 병합되면 advance가 관문을 다시 세운다
     for i in s.get("running") or []:
         if i in live or i in seat or i in jobbed:   # 자리 대기: 검토·보완 투입이 구독 상한 때문에 미뤄져 있다(다음 advance가 낸다)
             continue
@@ -323,7 +324,9 @@ def slot_waits(g):
 
 
 def slot_state(repo, cfg):
-    """slot.sh 줄 → {이름: {n, holders[], waiters[]}}. 각 항목 {since, pid, worktree, cmd, slot}. 죽은 프로세스의 표시는 뺀다."""
+    """slot.sh 줄 → {이름: {n, conf, note, holders[], waiters[]}}. 각 항목 {since, pid, worktree, cmd, slot, n, nsrc}. 죽은 프로세스의 표시는 뺀다.
+    n = 실제로 쓰는 슬롯 수: 표시에 적힌 수(잡은 것·기다리는 것 중 가장 큰 것), 적힌 것이 없으면(옛 판) 설정 conf(KIT_SLOTS_<이름> → kit.yaml slots.<이름> → 1).
+    둘이 다르면 note에 출처를 적는다(현장: 워커가 -n 3을 주고 kit.yaml에는 없어 '사용 3/1'로 보였다)."""
     out = {}
     for ent in kitlib.slot_entries(repo):
         g = out.setdefault(ent.pop("name"), {"n": 1, "holders": [], "waiters": []})
@@ -332,11 +335,19 @@ def slot_state(repo, cfg):
             ent["who"] = f"{SLOT_CLASS.get(k, k)} {t}"
         (g["holders"] if ent["slot"] else g["waiters"]).append(ent)
     for name, g in out.items():
-        env = os.environ.get("KIT_SLOTS_" + re.sub(r"[^A-Za-z0-9_]", "_", name))
+        var = "KIT_SLOTS_" + re.sub(r"[^A-Za-z0-9_]", "_", name)
+        env = os.environ.get(var)
+        raw = kitlib.cfg_get(cfg, f"slots.{name}", None)
         try:
-            g["n"] = max(1, int(env or kitlib.cfg_get(cfg, f"slots.{name}", 1) or 1))
+            conf = max(1, int(env or (1 if raw in (None, "") else raw) or 1))
         except (TypeError, ValueError):
-            g["n"] = 1
+            conf = 1
+        top = max((e for e in g["holders"] + g["waiters"] if e.get("n")), key=lambda e: e["n"], default=None)
+        g["conf"], g["n"], g["note"] = conf, (top["n"] if top else conf), ""
+        if top and top["n"] != conf:
+            used = {"-n": f"명령의 -n {top['n']}", "env": f"명령 쪽 {var} {top['n']}"}.get(top.get("nsrc"), f"명령이 잡을 때 {top['n']}")
+            cfgd = f"{var} {conf}" if env else f"kit.yaml slots.{name} " + (f"{conf}" if raw not in (None, "") else f"없음(기본 {conf})")
+            g["note"] = f"({used} · {cfgd})"
         g["waiters"].sort(key=lambda e: e["since"])
     return out
 
@@ -368,7 +379,7 @@ def slot_lines(s):
         if len(ws) < g["n"] and longest < SLOT_LONG_MIN:
             continue
         held = ", ".join(f"{h.get('who') or Path(h['worktree']).name} {int((now - h['since']) // 60)}분" for h in g["holders"]) or "?"
-        ln = f"슬롯 줄 '{name}': 사용 {len(g['holders'])}/{g['n']} ({held}) · 대기 {len(ws)}{slot_waits(g)} · 최장 {int(longest)}분"
+        ln = f"슬롯 줄 '{name}': 사용 {len(g['holders'])}/{g['n']}{g.get('note', '')} ({held}) · 대기 {len(ws)}{slot_waits(g)} · 최장 {int(longest)}분"
         sp = s.get("machine") or {}
         if name == "test" and sp.get("suggest", 0) > g["n"]:
             ln += (f" → 이 기계(코어 {sp.get('cores')}·메모리 {sp.get('mem_gib')} GiB) 기준 제안 {sp['suggest']}: "
@@ -419,6 +430,10 @@ def collect(repo, cfg, a):
         out["seat_wait"] = {str(w["tid"]): {"kind": w.get("kind"), "since": w.get("ts")} for w in wl if isinstance(w, dict) and w.get("tid")}
     except Exception:  # noqa: BLE001
         out["seat_wait"] = {}
+    try:   # 앞 작업 대기(gate.py rc 9): 아직 병합되지 않은 작업의 커밋을 품어 관문이 멈췄다 → 앞 작업이 병합되면 advance가 다시 세운다
+        out["gate_after"] = {str(k): v for k, v in (store.kv_get(repo, "gate_after", {}) or {}).items() if isinstance(v, dict)}
+    except Exception:  # noqa: BLE001
+        out["gate_after"] = {}
     try:   # 배경 작업 줄(병합 관문·사전 시험: jobs.py)과 지금 도는 키트 도구 — 사전 시험을 기다리는 작업을 고아·전이 누락으로 보지 않는다
         import jobs
         out["jobs"] = jobs.snapshot(repo)
@@ -687,7 +702,7 @@ QUOTA_NOISE_RX = re.compile(r"Error:|Exception|Traceback|assert|FAILED|must |sho
 # 같은 워커를 잠깐 뒤에 다시 돌리면 이어진다. 한도 문구(QUOTA_SCREEN_RX)를 먼저 보고, 그다음에 이것을 본다.
 TRANSIENT_RX = re.compile(r"resource[-_ ]?exhausted|\boverloaded(?:_error)?\b|at capacity|capacity (?:error|exceeded|reached|limit|constraints?)|"
                           r"insufficient capacity|(?:temporarily|currently) unavailable|service unavailable|server (?:is )?busy|"
-                          r"try again (?:later|shortly|in a (?:few )?(?:moment|second|minute)s?)", re.I)
+                          r"try again (?:later|shortly|in a (?:few )?(?:moment|second|minute)s?)|(?:http|status|error|code)[ :]*429\b|too many requests", re.I)
 
 
 def transient_match(lo):
@@ -1364,6 +1379,10 @@ def print_report(s, a):
         kn = {"review": "검토", "retry": "보완", "new": "작업"}
         print("- 자리 대기 " + ", ".join(f"{i}({kn.get(v.get('kind'), v.get('kind') or '?')})" for i, v in sorted(sw_.items()))
               + ": 구독이 모두 동시 상한·한도라 투입을 미뤘다 → 자리가 나면 advance.py가 낸다(손으로 내지 않는다)")
+    ga_ = s.get("gate_after") or {}
+    if ga_:
+        print("- 앞 작업 대기 " + ", ".join(f"{i} → {', '.join(v.get('after') or ['?'])}" for i, v in sorted(ga_.items()))
+              + ": 앞 작업의 병합되지 않은 커밋을 품고 있다 → 앞 작업이 병합되면 advance.py가 관문을 다시 세운다(손으로 보류를 걸지 않는다)")
     try:
         import jobs
         jb = jobs.brief(s.get("jobs") or {})
@@ -1388,7 +1407,7 @@ def print_report(s, a):
         print(f"## {s['kit_update']}")
     for name, g in sorted((s.get("slots") or {}).items()):
         ws = g["waiters"]
-        print(f"## 슬롯 '{name}': 사용 {len(g['holders'])}/{g['n']} · 대기 {len(ws)}"
+        print(f"## 슬롯 '{name}': 사용 {len(g['holders'])}/{g['n']}{g.get('note', '')} · 대기 {len(ws)}"
               + (f" (최장 {int((time.time() - ws[0]['since']) // 60)}분)" if ws else ""))
     print("## 정지 점검")
     for ln in stall_lines(s, a.stale_min):

@@ -995,11 +995,17 @@ def bootstrap_dashboard(target, cfg, gdir, a):
             if rc:
                 return rc
         else:
-            cmd = f"setsid nohup {shlex.quote(str(target))}/orchestration/tools/dashboard/serve.sh --orca -p {port} > {shlex.quote(str(log))} 2>&1 &"
-            print(f"  $ {cmd}")
+            serve = target / "orchestration" / "tools" / "dashboard" / "serve.sh"
+            print(f"  $ nohup {shlex.quote(str(serve))} --orca -p {port} > {shlex.quote(str(log))} 2>&1 &")
             if not dry:
+                # 새 세션에서 띄운다(이 셸·터미널이 닫혀도 남는다). setsid 명령은 macOS에 없다 — v0.35.1까지 macOS에서 대시보드가 뜨지 않았다
                 kdir.mkdir(parents=True, exist_ok=True)
-                subprocess.Popen(["bash", "-c", cmd], cwd=target, env={**os.environ, "ORCA_CLI_COMMAND": orca_cmd()})
+                with open(log, "w", encoding="utf-8") as lf:
+                    try:
+                        subprocess.Popen([str(serve), "--orca", "-p", str(port)], cwd=target, env={**os.environ, "ORCA_CLI_COMMAND": orca_cmd()},
+                                         stdin=subprocess.DEVNULL, stdout=lf, stderr=subprocess.STDOUT, start_new_session=True)
+                    except OSError as e:      # 실행 권한이 없다 등: 아래 응답 확인이 오류로 끝내고 이 줄을 보인다
+                        lf.write(f"띄우지 못했다: {e}\n")
         if not dry:
             ok, why = _dash_wait(url, cfg, float(os.environ.get("KIT_DASH_WAIT", "40")))
             if not ok:

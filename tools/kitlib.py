@@ -205,6 +205,16 @@ class locked:
         return False
 
 
+def gate_batch(cfg):
+    """묶음 관문(v0.36, KF-100): 같은 통합 브랜치에서 기다리는 병합 관문을 몇 개까지 한 후보에 합쳐 시험을 한 번만 도는가.
+    kit.yaml flow.gate.batch(기본 4) · 0·1이면 묶지 않는다. 환경 변수 KIT_GATE_BATCH가 앞선다."""
+    v = os.environ.get("KIT_GATE_BATCH", "").strip() or cfg_get(cfg or {}, "flow.gate.batch", 4)
+    try:
+        return max(0, min(16, int(v or 0)))
+    except (TypeError, ValueError):
+        return 0
+
+
 def gate_parallel(cfg):
     """관문·사전 시험을 한 번에 몇 개까지 돌리는가(교훈 L-66). kit.yaml flow.gate.parallel: auto(기본) = 시험 자리 수(slots.test) · 숫자 · 1이면 끔.
     시험 단계는 어차피 slot.sh test 안에서 돈다 — 자리 수보다 많이 띄워도 자리 앞에서 기다릴 뿐이다. 환경 변수 KIT_GATE_PARALLEL이 앞선다."""
@@ -687,9 +697,10 @@ def pid_live(pid, start=""):
 
 
 def slot_entries(repo):
-    """slot.sh의 표시 → [{name, slot(잡은 번호 | None = 대기), since, pid, worktree, cmd, cls, tag}]. 죽은 것은 뺀다:
+    """slot.sh의 표시 → [{name, slot(잡은 번호 | None = 대기), since, pid, worktree, cmd, cls, tag, n, nsrc}]. 죽은 것은 뺀다:
     둘째 줄의 시작 표식이 지금 그 pid의 것과 다르면 pid가 다른 프로세스에 다시 쓰인 것이다(현장: 46시간 된 대기로 보였다).
-    둘째 줄이 없는 옛 판의 표시는 그 pid의 명령이 slot.sh일 때만 산 것으로 본다."""
+    둘째 줄이 없는 옛 판의 표시는 그 pid의 명령이 slot.sh일 때만 산 것으로 본다.
+    n·nsrc: 그 명령이 실제로 쓰는 슬롯 수와 출처('-n'·'env'·'cfg'). 그 칸이 없는 옛 판의 표시는 None·''."""
     d = slots_dir(repo)
     out = []
     for f in sorted(d.iterdir()) if d and d.is_dir() else []:
@@ -699,9 +710,10 @@ def slot_entries(repo):
         try:
             text, _, meta = f.read_text(encoding="utf-8", errors="replace").rstrip("\n").partition("\n#\t")
             ts, pid, wt, cmd = (text.split("\t", 3) + ["", "", "", ""])[:4]
-            cls, _beat, start, tag = (meta.split("\t") + ["", "", "", ""])[:4]
+            cls, _beat, start, tag, cap, src = (meta.split("\t") + [""] * 6)[:6]
             e = {"name": m.group(1), "slot": int(m.group(2)) if m.group(2) else None, "since": float(ts), "pid": int(pid), "worktree": wt, "cmd": cmd,
-                 "cls": cls or "worker", "tag": "" if tag in ("", "-") else tag}
+                 "cls": cls or "worker", "tag": "" if tag in ("", "-") else tag,
+                 "n": int(cap) if cap.isdigit() and int(cap) > 0 else None, "nsrc": src.strip() if cap.isdigit() else ""}
         except (OSError, ValueError):
             continue
         if not _alive(e["pid"]):

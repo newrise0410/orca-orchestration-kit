@@ -25,7 +25,9 @@ VAR_NONASCII = re.compile(rb"(?<![\\$])\$([A-Za-z_][A-Za-z0-9_]*)(?=[\x80-\xff])
 BASH4 = re.compile(rb"\$\{[A-Za-z_][A-Za-z0-9_]*(\^\^?|,,?)\}|\$\{[A-Za-z_][A-Za-z0-9_]*@[QEPAa]\}|\b(declare|local|typeset) -A\b|\b(mapfile|readarray|coproc)\b"
                    rb"|&>>|\|&|;;&|\bwait -n\b|\[\[ -v |shopt -s (globstar|lastpipe)|\$EPOCH(SECONDS|REALTIME)")
 # GNU 전용 옵션(macOS BSD 도구에 없다). sed -i 뒤에 빈 접미사('')가 없으면 GNU 꼴. GNU·BSD를 가르는 줄(sed --version)은 뺀다
-GNU_ONLY = re.compile(rb"\bsed -i(?!\s*(''|\"\"))|\bdate -d\b|\bcp --parents\b|\breadlink -f\b|\bstat -c\b")
+GNU_ONLY = re.compile(rb"\bsed -i(?!\s*(''|\"\"))|\bdate -d\b|\bcp --parents\b|\breadlink -f\b|\bstat -c\b|\bsetsid\b")
+# Python이 셸에 넘기는 명령 문자열 안의 GNU 전용 명령(v0.35.1: kit.py의 'setsid nohup …'이 macOS에서 대시보드를 못 띄웠다)
+PY_GNU = re.compile(rb"""["'][^"'#]*\bsetsid\b""")
 # BSD에서 다르게 도는 꼴: 한 줄 sed의 `s/…/…/}`(BSD는 } 앞에 ;가 있어야 한다) · 빈칸이 붙는 BSD wc의 수를 문자열로 견주기(-eq로, 또는 tr -d ' ')
 BSD_DIFF = re.compile(rb"\bsedi? [^|]*\{[^}]*\bs/(?:[^/\\]|\\.)*/(?:[^/\\]|\\.)*/[gp0-9]*\}|\$\([^()|]*\bwc -[lc][^()|]*\)\"? ==? \"?[0-9]")
 TRAIL_COMMENT = re.compile(rb"\s#\s.*$")
@@ -130,6 +132,10 @@ def main(argv):
     pys = [str(f) for f in fs if f.suffix == ".py"]
     for f in pys:
         for i, ln in enumerate(Path(f).read_bytes().split(b"\n"), 1):
+            if not ln.lstrip().startswith(b"#"):
+                for m in PY_GNU.finditer(ln):
+                    problems.append("%s:%d: 셸 명령 문자열에 GNU 전용 %r — macOS에 없다(subprocess의 start_new_session=True로)"
+                                    % (Path(f).relative_to(root), i, m.group(0).decode("utf-8", "replace")[-40:]))
             if len(ln) > LONG_LINE and re.search(rb"[\x80-\xff]", ln):
                 problems.append("%s:%d: 비ASCII가 든 %d바이트 줄 → 나눠 쓴다(Python 3.9가 스크립트로 실행할 때 Non-UTF-8 code SyntaxError)"
                                 % (Path(f).relative_to(root), i, len(ln)))
