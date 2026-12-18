@@ -191,4 +191,5 @@
 - (v0.35.0) **다음 판부터 긴 관문을 기다리지 않고 적용된다.** 이번에 올릴 때 이미 돌고 있는 관문은 옛 판이라 잠금을 쥐고 있다 — 이번 한 번은 전처럼 관문 사이에 올리거나 `--no-lock`을 쓴다.
 - (v0.35.0) 통합 브랜치가 관문의 마지막 순간에 움직이면 덮어쓰지 않고 rc 4로 멈춘다(`jobs.py --requeue <ID>`). 통합 브랜치가 `project.main_branch`인 작업은 키트 적용 커밋도 그 브랜치를 움직인다.
 - (v0.35.0) 새 파일 `orchestration/state/approvals.json`은 Git에 넣지 않는다(`.gitignore`는 upgrade가 맞춘다).
-- 커밋: `[L0] orchestration kit v0.35.0 upgrade`(apply 출력의 경로만)
+- (v0.35.1) 할 일 없음. macOS에서 대시보드가 뜨는 데 오래 걸리던 것을 고쳤다. 이미 떠 있는 대시보드는 다시 띄울 때부터 달라진다.
+- 커밋: `[L0] orchestration kit v0.35.1 upgrade`(apply 출력의 경로만)

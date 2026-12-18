@@ -21,7 +21,7 @@ if [ -z "$jobs" ]; then
   jobs=$(python3 -c 'import os; print(max(1, (os.cpu_count() or 2) // 2))'); [ "$jobs" -le ${#parts[@]} ] || jobs=${#parts[@]}
 fi
 own=""; D="${KIT_SMOKE_DIR:-}"; [ -n "$D" ] || { D=$(mktemp -d); own=1; }
-mkdir -p "$D"
+mkdir -p "$D" && D=$(cd "$D" && pwd -P)      # 도구는 정리된 경로(git 최상위)로 말한다: `..`나 링크(macOS /var → /private/var)가 남으면 견주는 시험이 어긋난다
 t0=$(date +%s)
 echo "묶음 ${#parts[@]}개(${parts[*]}) · 함께 ${jobs}개 · 작업 폴더 $D"
 export S D
