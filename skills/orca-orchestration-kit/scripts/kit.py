@@ -1186,8 +1186,11 @@ def kit_commit():
     return f"{c}{'+dirty' if dirty else ''}" if c else None
 
 
-def base_text(e, v, want_sha, hint):
-    """설치(또는 마지막 반영) 당시 키트가 렌더링한 원본을 키트 git 이력에서 되살린다. sha가 맞을 때만 쓴다."""
+def base_text(e, v, want_sha, hint, v_old=None):
+    """설치(또는 마지막 반영) 당시 키트가 렌더링한 원본을 키트 git 이력에서 되살린다. sha가 맞을 때만 쓴다.
+    v_old: 설치 당시 답변으로 만든 값. 지금 값(kit.yaml이 정본)으로는 sha가 맞지 않으면 이것으로 그때의 원본을 찾고,
+    찾은 그 원본(같은 키트 커밋)을 지금 값으로 다시 렌더링해 기준으로 쓴다 — 프로젝트가 kit.yaml에서 바꾼 값(빌드·시험 명령 등)을
+    본문에도 손으로 고쳐 둔 줄은 '사용자 수정'이 아니게 되어, 키트가 같은 줄을 고쳐도 판마다 충돌하지 않는다."""
     if not e.get("src"):            # kit.py가 생성한 파일(tasks.yaml 초안)은 원본이 없다
         return None
     commits = []
@@ -1195,14 +1198,20 @@ def base_text(e, v, want_sha, hint):
         commits.append(hint.split("+")[0])
     log = git(KIT_ROOT, "log", "--format=%H", "-n", "300", "--", e["src"]) or ""
     commits += [c for c in log.split() if c not in commits]
+    keep = set(e.get("keep") or [])
+    alts = [v] + ([v_old] if e.get("render") and v_old is not None and v_old != v else [])
     for c in commits:
         old = git(KIT_ROOT, "show", f"{c}:{e['src']}")
         if old is None:
             continue
-        text = render(old + "\n", v, keep=set(e.get("keep") or []))[0] if e.get("render") else old + "\n"
-        for cand in (text, text[:-1]):   # git show는 끝 줄바꿈을 뗀다
-            if sha(cand) == want_sha:
-                return cand
+        for vv in alts:
+            text = render(old + "\n", vv, keep=keep)[0] if e.get("render") else old + "\n"
+            for cut, cand in ((False, text), (True, text[:-1])):   # git show는 끝 줄바꿈을 뗀다
+                if sha(cand) == want_sha:
+                    if vv is v:
+                        return cand
+                    now = render(old + "\n", v, keep=keep)[0]
+                    return now[:-1] if cut else now
     return None
 
 
@@ -1227,6 +1236,7 @@ def upgrade_plan(target, include_seed=False):
         raise SystemExit(f"{INSTALLED}가 없다. 먼저 init")
     inst = json.loads(ip.read_text(encoding="utf-8"))
     ans = inst["answers"]
+    ans0 = json.loads(json.dumps(ans))      # 설치(또는 마지막 반영) 당시 답변: 그때 렌더링한 원본을 찾는 데 쓴다(base_text)
     cfg = yaml.safe_load((target / "orchestration/kit.yaml").read_text(encoding="utf-8"))
     # kit.yaml이 정본: 사용자가 바꾼 값(이름·모듈·메인 브랜치·원격)을 반영한다
     proj = cfg.get("project") or {}
@@ -1241,8 +1251,12 @@ def upgrade_plan(target, include_seed=False):
         ans["protected"] = proj["protected_branches"]
     if proj.get("gate_push"):
         ans["gate_push"] = proj["gate_push"]
+    for k in ("build_cmd", "test_cmd"):      # 설치 뒤 kit.yaml에서 바꾼 빌드·시험 명령으로 문서(작업 명세·통합 명세 등)를 렌더링한다
+        if str(proj.get(k) or "").strip():
+            ans[k] = str(proj[k]).strip()
     ans["modules"] = [m for m in cfg.get("modules") or ans["modules"] if m.get("key") not in ("common", "system")]
     v = build_vars(ans, dt.date.fromisoformat(inst["installed"]))
+    v_old = build_vars(ans0, dt.date.fromisoformat(inst["installed"]))
     files, man, _ = plan_files(ans, v)
     base = inst.get("files") or {}
     print(f"키트 v{inst['kit_version']} → v{v['KIT_VERSION']} ({target})")
@@ -1264,7 +1278,7 @@ def upgrade_plan(target, include_seed=False):
             continue                                   # 사용자 수정, 키트 변경 없음
         else:
             state = "충돌(사용자 수정 + 키트 변경)"
-            bt = base_text(e, v, base[dst], inst.get("kit_commit"))
+            bt = base_text(e, v, base[dst], inst.get("kit_commit"), v_old)
             if bt is not None:
                 merged, nconf = merge3(cur, bt, new)
                 state = "자동 병합(사용자 수정 + 키트 변경, 겹침 없음)" if nconf == 0 else f"충돌 {nconf}곳(병합 표시를 넣은 .kit-new)"
