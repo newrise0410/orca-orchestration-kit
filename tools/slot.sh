@@ -7,6 +7,9 @@
 #     바로 쓰고, 줄이면 돌던 것은 그대로 끝나고 새로 잡는 쪽부터 지킨다(번호가 아니라 지금 잡힌 수를 센다)
 #   차례: 병합 관문(KIT_SLOT_CLASS=gate) → 사전 시험(check) → 그 밖(worker), 같은 부류는 온 순서. kit.yaml flow.slot_age_min(기본 90)분 넘게 기다린 것은
 #     관문과 같은 부류로 올린다(관문이 이어져도 워커가 끝없이 밀리지 않게. 0이면 올리지 않는다)
+#   지정 순서: slot.sh --order <이름> <ID> <ID> … 로 적으면 같은 부류 안에서는 그 작업들이 적힌 순서로 먼저 받는다(적히지 않은 것은 그 뒤에 온 순서).
+#     slot.sh --order <이름> 은 지금 순서와 줄을 보이고, slot.sh --order <이름> - 는 지운다. 작업 ID는 워크트리 브랜치(req/<ID>, 검토는 <ID>-RV…)에서 읽는다
+#     (마스터가 정한 heavy 순서를 빈자리가 날 때마다 손으로 지키던 것). 기다리는 동안 차례가 바뀌면 몇 번째인지·바로 앞이 누구인지 적는다
 #   --max-load N (또는 KIT_SLOT_MAX_LOAD): 장비의 load average(1분)가 N보다 높으면 내려갈 때까지 시작을 미룬다(같은 장비의 다른
 #     프로젝트 부하로 타이밍에 민감한 시험이 헛실패하는 것을 줄인다). KIT_SLOT_LOAD_WAIT초(기본 1800)를 넘기면 알리고 그대로 시작한다.
 #   부분 시험처럼 가벼운 명령에는 쓰지 않는다. 실행 격리 모듈(scripts/run)을 쓰면 RUN_HEAVY가 같은 일을 한다.
@@ -16,17 +19,31 @@
 # → status.py가 '슬롯 대기'로 보여 준다(그냥 보면 '진행 중'으로만 보인다). 슬롯 수는 이 명령이 실제로 쓰는 수다
 #   (현장: 워커가 -n 3을 주고 kit.yaml에는 없어 현황이 '사용 3/1'로 보였다 → status.py가 적힌 수를 보이고 kit.yaml과 다르면 그렇다고 적는다).
 set -uo pipefail
-n=""; maxload="${KIT_SLOT_MAX_LOAD:-}"
+n=""; maxload="${KIT_SLOT_MAX_LOAD:-}"; ordermode=0
 while :; do
   case "${1:-}" in
+    --order) ordermode=1; shift ;;
     -n) n=${2:?-n 뒤에 슬롯 수가 필요하다}; shift 2 ;;
     --max-load) maxload=${2:?--max-load 뒤에 숫자가 필요하다}; shift 2 ;;
     *) break ;;
   esac
 done
 name=${1:?이름이 필요하다}; shift
+if [ "$ordermode" = 1 ]; then
+  gd=$(git rev-parse --git-common-dir 2>/dev/null) || { echo "slot: git 저장소 밖이다" >&2; exit 2; }
+  od="$(cd "$gd" && pwd)/orca-kit/slots"; mkdir -p "$od"; of="$od/$name.order"
+  if [ "${1:-}" = "-" ]; then rm -f "$of"; echo "slot: '$name' 지정 순서를 지웠다(온 순서로 받는다)"; exit 0; fi
+  if [ $# -gt 0 ]; then printf '%s\n' "$@" > "$of.$$" && mv -f "$of.$$" "$of"; echo "slot: '$name' 지정 순서: $(tr '\n' ' ' < "$of")"; exit 0; fi
+  if [ -s "$of" ]; then echo "slot: '$name' 지정 순서: $(tr '\n' ' ' < "$of")"; else echo "slot: '$name' 지정 순서 없음(온 순서)"; fi
+  for f in "$od/$name".wait.*; do
+    [ -f "$f" ] || continue
+    { IFS=$'\t' read -r ts _p wtp _c; IFS=$'\t' read -r _h cl _b _s _t _n _r wid; } < "$f" 2>/dev/null
+    echo "  대기: ${wid:--} ($cl, $(( $(date +%s) - ${ts:-0} ))초째) $wtp"
+  done
+  exit 0
+fi
 [ "${1:-}" = "--" ] && shift
-[ $# -gt 0 ] || { sed -n '2,15p' "$0"; exit 2; }
+[ $# -gt 0 ] || { sed -n '2,18p' "$0"; exit 2; }
 if [ -n "$maxload" ] && ! [[ "$maxload" =~ ^[0-9]+([.][0-9]+)?$ ]]; then echo "slot: --max-load는 숫자다: $maxload" >&2; exit 2; fi
 command -v flock >/dev/null || { echo "slot: flock이 없어 제한 없이 실행한다(macOS: brew install flock · Linux: util-linux). status.py --stall이 '슬롯 제한 꺼짐'으로 알린다" >&2; exec "$@"; }
 gd=$(git rev-parse --git-common-dir 2>/dev/null) || { echo "slot: git 저장소 밖이라 제한 없이 실행한다" >&2; exec "$@"; }
@@ -53,6 +70,13 @@ class=${KIT_SLOT_CLASS:-worker}; tag=${KIT_SLOT_TAG:--}
 case "$class" in gate|check) ;; *) class=worker ;; esac
 unset KIT_SLOT_CLASS KIT_SLOT_TAG       # 감싼 명령이 안에서 slot.sh를 또 부르면 그것은 그것대로 정한다
 cmd="$*"; cmd=${cmd//$'\n'/ }
+# 지정 순서에 쓰는 작업 ID: 관문·사전 시험은 꼬리표(gate:<ID>)에서, 워커는 워크트리 브랜치(req/<ID>, 검토 req/<ID>-RV…)에서
+wid=""
+case "$tag" in *:*) wid=${tag#*:} ;; esac
+if [ -z "$wid" ]; then
+  wid=$(git symbolic-ref --short -q HEAD 2>/dev/null || true); wid=${wid#req/}; wid=${wid%%-RV*}
+fi
+[ -n "$wid" ] || wid=-
 poll=${KIT_SLOT_POLL:-5}
 pstart() {  # 프로세스 시작 표식(Linux: 부팅 뒤 틱, 그 밖: ps의 시작 시각). 같은 pid라도 다른 프로세스면 다르다
   local s
@@ -67,8 +91,8 @@ pstart() {  # 프로세스 시작 표식(Linux: 부팅 뒤 틱, 그 밖: ps의 �
 }
 me=$(pstart "$$")
 mark=""
-put() {     # put <파일> <시작 시각> <부류> <명령>: 표시를 적는다(읽는 쪽이 반쯤 적힌 것을 보지 않게 옮겨 넣는다). 슬롯 수·출처는 맨 뒤(옛 판이 읽어도 그대로)
-  printf '%s\t%s\t%s\t%s\n#\t%s\t%s\t%s\t%s\t%s\t%s\n' "$2" "$$" "$wt" "$4" "$3" "$(date +%s)" "$me" "$tag" "$n" "$nsrc" > "$dir/.put.$$" && mv -f "$dir/.put.$$" "$1"
+put() {     # put <파일> <시작 시각> <부류> <명령>: 표시를 적는다(읽는 쪽이 반쯤 적힌 것을 보지 않게 옮겨 넣는다). 슬롯 수·출처·작업 ID는 맨 뒤(옛 판이 읽어도 그대로)
+  printf '%s\t%s\t%s\t%s\n#\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$2" "$$" "$wt" "$4" "$3" "$(date +%s)" "$me" "$tag" "$n" "$nsrc" "$wid" > "$dir/.put.$$" && mv -f "$dir/.put.$$" "$1"
 }
 trap 'rm -f "$dir/.put.$$"; [ -n "$mark" ] && rm -f "$mark"' EXIT
 trap 'exit 130' INT; trap 'exit 143' TERM
@@ -77,15 +101,26 @@ rank() {    # rank <부류> <시작 시각> <지금> → 작을수록 먼저
   if [ "$age" -gt 0 ] && [ $(( $3 - $2 )) -ge $(( age * 60 )) ]; then printf 0; return; fi
   case "$1" in gate) printf 0 ;; check) printf 1 ;; *) printf 2 ;; esac
 }
-ahead() {   # 나보다 먼저인 대기의 수. 죽은 대기의 표시는 치운다
-  local f ts pid _wt _cmd h cl beat _st _tag _rest now k=0 mine r stale
-  now=$(date +%s); mine=$(rank "$class" "$start" "$now")
+opos() {    # opos <작업 ID> → 지정 순서(<이름>.order)의 자리(1부터), 없으면 99999
+  local i=0 x
+  if [ -n "$1" ] && [ "$1" != - ] && [ -s "$dir/$name.order" ]; then
+    while IFS= read -r x || [ -n "$x" ]; do
+      x=${x%%[[:space:]]*}; [ -n "$x" ] || continue
+      i=$((i + 1)); [ "$x" = "$1" ] && { printf '%s' "$i"; return; }
+    done < "$dir/$name.order"
+  fi
+  printf 99999
+}
+ahead() {   # '나보다 먼저인 대기의 수 바로 앞의 이름'. 죽은 대기의 표시는 치운다. 차례: 부류 → 지정 순서 → 온 시각
+  local f ts pid _wt _cmd h cl beat _st _tag _n _src owid now k=0 mine r stale myo o best="" first=""
+  now=$(date +%s); mine=$(rank "$class" "$start" "$now"); myo=$(opos "$wid")
   stale=$(awk -v p="$poll" 'BEGIN { s = p * 6; print int(s > 60 ? s : 60) }')
   for f in "$dir/$name".wait.*; do
     [ -f "$f" ] || continue
     [ "$f" = "$dir/$name.wait.$$" ] && continue
     ts=""; pid=""; h=""; cl=""; beat=""
-    { IFS=$'\t' read -r ts pid _wt _cmd; IFS=$'\t' read -r h cl beat _st _tag _rest; } < "$f" 2>/dev/null
+    ts=""; pid=""; h=""; cl=""; beat=""; owid=""
+    { IFS=$'\t' read -r ts pid _wt _cmd; IFS=$'\t' read -r h cl beat _st _tag _n _src owid; } < "$f" 2>/dev/null
     [[ "$ts" =~ ^[0-9]+$ ]] && [[ "$pid" =~ ^[0-9]+$ ]] || continue
     if [ "$h" != "#" ] || ! [[ "$beat" =~ ^[0-9]+$ ]]; then
       # 옛 판의 slot.sh가 쓴 표시: 차례를 따지지 않는다(그쪽도 우리를 보지 않는다). 그 pid가 slot.sh가 아니면 남은 찌꺼기다
@@ -97,10 +132,14 @@ ahead() {   # 나보다 먼저인 대기의 수. 죽은 대기의 표시는 치�
       continue
     fi
     [ "$cl" = load ] && continue                       # 부하가 내려가기를 기다리는 중: 아직 줄에 선 것이 아니다
-    r=$(rank "$cl" "$ts" "$now")
-    if [ "$r" -lt "$mine" ] || { [ "$r" -eq "$mine" ] && { [ "$ts" -lt "$start" ] || { [ "$ts" -eq "$start" ] && [ "$pid" -lt "$$" ]; }; }; }; then k=$((k + 1)); fi
+    r=$(rank "$cl" "$ts" "$now"); o=$(opos "$owid")
+    if [ "$r" -lt "$mine" ] || { [ "$r" -eq "$mine" ] && { [ "$o" -lt "$myo" ] || { [ "$o" -eq "$myo" ] && { [ "$ts" -lt "$start" ] || { [ "$ts" -eq "$start" ] && [ "$pid" -lt "$$" ]; }; }; }; }; }; then
+      k=$((k + 1))
+      # 바로 앞: 나보다 먼저인 것 가운데 가장 늦은 차례(같은 비교를 거꾸로)
+      if [ -z "$best" ] || [ "$r$(printf %06d "$o")$ts" \> "$best" ]; then best="$r$(printf %06d "$o")$ts"; first="${owid:--}"; [ "$first" = - ] && first=$(basename "${_wt:-?}"); fi
+    fi
   done
-  printf '%s' "$k"
+  printf '%s %s' "$k" "${first:--}"
 }
 grab() {    # 한 번에 하나만 줄을 본다(.<이름>.mutex): 지금 잡힌 수를 세고, 빈자리가 나보다 먼저인 대기보다 많을 때만 잡는다
   local i f held=0 rc=1
@@ -111,7 +150,8 @@ grab() {    # 한 번에 하나만 줄을 본다(.<이름>.mutex): 지금 잡힌
     [ -e "$f" ] || continue
     ( flock -n 7 ) 7>>"$f" 8>&- || held=$((held + 1))
   done
-  if [ "$held" -lt "$n" ] && [ "$(ahead 8>&-)" -lt $(( n - held )) ]; then
+  local a; a=$(ahead 8>&-)
+  if [ "$held" -lt "$n" ] && [ "${a%% *}" -lt $(( n - held )) ]; then
     for i in $(seq 1 "$n"); do
       exec 9>"$dir/$name.$i.lock"
       if flock -n 9; then got=$i; rc=0; break; fi
@@ -153,7 +193,15 @@ if ! grab; then
   mark="$dir/$name.wait.$$"
   put "$mark" "$start" "$class" "$cmd"
   echo "slot: '$name' 슬롯 ${n}개가 모두 사용 중이다. 하나라도 비면 잡는다 ($dir)" >&2
-  until grab; do sleep "$poll"; put "$mark" "$start" "$class" "$cmd"; done
+  seen=""
+  until grab; do
+    sleep "$poll"; put "$mark" "$start" "$class" "$cmd"
+    a=$(ahead 8>&-); k=${a%% *}; first=${a#* }; now_s="$k/$first"
+    if [ "$now_s" != "$seen" ]; then   # 차례가 바뀌었을 때만 적는다(워커가 순서를 알고 기다리게)
+      seen=$now_s
+      echo "slot: '$name' 차례 $((k + 1))번째$([ "$k" -gt 0 ] && printf '(바로 앞: %s)' "$first")$([ "$(opos "$wid")" -lt 99999 ] && printf ' · 지정 순서 %s번' "$(opos "$wid")")" >&2
+    fi
+  done
   rm -f "$mark"
   echo "slot: $(( $(date +%s) - start ))초 기다려 슬롯 $got/$n" >&2
 fi

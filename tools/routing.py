@@ -266,6 +266,23 @@ def effort_model(catalog, agent, model):
     return None
 
 
+def route_entry(repo, name, catalog=None):
+    """--agent에 준 이름이 에이전트가 아니라 라우트 이름(models.yaml models의 키, 예: codex-terra)이면 그 항목(최신 판으로 푼 것), 아니면 None.
+    라우트 이름을 Orca 에이전트로 그대로 넘기면 agent_unconfigured로 실패한다(현장)."""
+    name = str(name or "")
+    try:
+        catalog = catalog or load(repo)[0]
+    except Exception:  # noqa: BLE001
+        return None
+    if not name or name in catalog.get("agents", {}) or name not in catalog.get("models", {}):
+        return None
+    try:
+        catalog = resolve_catalog(catalog, discover(repo, catalog))
+    except Exception:  # noqa: BLE001
+        pass
+    return catalog["models"][name]
+
+
 def resolve_catalog(catalog, disc):
     """discover 결과로 모든 family 항목을 최신 판으로 맞추고, 벤치 점수가 있으면 품질을 그것으로 바꾼 카탈로그 사본."""
     models = {k: resolve_model(m, (disc.get(m.get("agent")) or {}).get("models")) for k, m in catalog["models"].items()}

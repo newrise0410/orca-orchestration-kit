@@ -94,8 +94,11 @@ Then at most {MAX_EV} lines of evidence, each `path:line — what it shows`. No 
 def pick(repo, cfg, tasks):
     """조사에 쓸 구독: 검토 라우팅으로 고른다(쉬운 일로 본다) → 결정 dict | None, 설명."""
     catalog, pol = routing.load(repo)
+    import launch as launch_mod
+    # 동시 상한은 Orca가 진행 중이라고 보는 워커로 센다(launch.sh·status.py와 같게). 빼면 tasks.yaml running으로 어림해 현황과 달랐다(현장: 2/4인데 상한 4로 거부)
+    live = launch_mod.live_dispatches(str(kitlib.cfg_get(cfg, "orca.work_run", "") or ""), True)
     probe = {"__ASK__": {"id": "__ASK__", "title": "조사(한 줄 답)", "layer": "L2", "kind": "review", "acceptance": "질문 하나에 한 줄로 답한다", "write_scope": []}}
-    dec = routing.route(repo, cfg, "__ASK__", dict(tasks, **probe), "review", catalog=catalog, pol=pol)
+    dec = routing.route(repo, cfg, "__ASK__", dict(tasks, **probe), "review", live_dids=live, catalog=catalog, pol=pol)
     if dec.get("key"):
         return dec, routing.describe(dec)
     return None, routing.describe(dec)
@@ -134,11 +137,15 @@ def launch(repo, cfg, tid, q, files=(), minutes=None, ref="", agent="", model=""
         return 1, [f"{tid}: 조사할 브랜치가 없다({t.get('branch') or '?'}·{t.get('base') or '?'}·{main_b}) → --ref <브랜치>"]
     files = [f for f in (str(x).strip() for x in files) if f][:12]
     if agent:
-        dec, why = {"agent": agent, "model": model, "effort": effort, "key": ""}, f"직접 고름: {agent} {model or ''}"
+        m = routing.route_entry(repo, agent)
+        if m:      # 라우트 이름(models.yaml의 키)을 주면 그 에이전트·모델로 푼다
+            dec, why = {"agent": m.get("agent"), "model": model or m.get("model"), "effort": effort, "key": agent}, f"직접 고름: 라우트 {agent} → {m.get('agent')} {model or m.get('model') or ''}"
+        else:
+            dec, why = {"agent": agent, "model": model, "effort": effort, "key": ""}, f"직접 고름: {agent} {model or ''}"
     else:
         dec, why = pick(repo, cfg, tasks)
         if not dec:
-            return 1, [f"{tid}: 조사에 쓸 구독이 없다 — {why}. 자리가 난 뒤 다시 내거나 --agent로 고른다"]
+            return 1, [f"{tid}: 조사에 쓸 구독이 없다 — {why}. 자리가 난 뒤 다시 내거나 advance.py --investigate {tid} '<질문>' --agent <에이전트|라우트 이름>로 고른다"]
         dec = dict(dec, model=model or dec.get("model"), effort=effort or dec.get("effort"))
     spec = spec_text(cfg, tid, t, n, q, files, minutes, base)
     title, name = f"ASK {tid} q{n}", re.sub(r"[^a-z0-9._-]", "-", f"ask-{tid}-q{n}".lower())

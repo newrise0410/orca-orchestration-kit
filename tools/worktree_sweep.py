@@ -36,11 +36,77 @@ import routing  # noqa: E402
 import status  # noqa: E402
 
 SAFE, CHECK, KEEP = "정리", "확인 필요", "남겨 둠"
+# 정리할 때 지우지 않고 옮기는 무시 대상(git이 보지 않는 파일). 워커가 남긴 실물 녹화·측정 원자료가 워크트리와 함께 사라진 사례(KF: out/ 아래 녹화)
+KEEP_IGNORED = ["out/", "data/", "recordings/", "*.bag", "*.mcap", "*.db3", "*.mp4", "*.mkv", "*.avi", "*.mov", "*.h264", "*.h265"]
 
 
 def git(repo, *a):
     p = subprocess.run(["git", "-C", str(repo), *a], capture_output=True, text=True)
     return p.returncode, p.stdout.strip()
+
+
+def keep_patterns(cfg):
+    v = kitlib.cfg_get(cfg, "cleanup.keep_ignored", None)
+    if v is None:
+        return list(KEEP_IGNORED)
+    return [str(x).strip() for x in (v if isinstance(v, list) else [v]) if str(x).strip()]
+
+
+def kept_dir(repo, cfg):
+    """옮길 곳. cleanup.kept_dir가 빈 문자열이면 옮기지 않는다(None → 그 워크트리를 지우지 않고 '확인 필요'로 남긴다)."""
+    v = kitlib.cfg_get(cfg, "cleanup.kept_dir", None)
+    if v is None:
+        ld = kitlib.lock_dir(repo)      # <git 공용 폴더>/orca-kit/locks
+        return (ld.parent if ld else kitlib.main_repo_root(repo) / ".git" / "orca-kit") / "kept"
+    v = str(v).strip()
+    if not v:
+        return None
+    p = Path(os.path.expanduser(v))
+    return p if p.is_absolute() else kitlib.main_repo_root(repo) / p
+
+
+def kept_ignored(path, cfg):
+    """워크트리의 무시 대상 가운데 cleanup.keep_ignored에 드는 파일(워크트리 기준 경로). 'out/' 꼴은 그 폴더 아래 전부, '*.mp4' 꼴은 어느 깊이든."""
+    specs = []
+    for pat in keep_patterns(cfg):
+        pat = pat.replace("\\", "/").lstrip("/")
+        if pat.endswith("/"):
+            specs.append(f":(glob){pat}**")
+        elif "/" in pat:
+            specs.append(f":(glob){pat}")
+        else:
+            specs.append(f":(glob)**/{pat}")
+    if not specs or not Path(path).is_dir():
+        return []
+    p = subprocess.run(["git", "-C", str(path), "ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--", *specs],
+                       capture_output=True, text=True)
+    return [x for x in p.stdout.split("\0") if x] if p.returncode == 0 else []
+
+
+def keep_files(repo, cfg, info, dry=False):
+    """지우기 전에 남길 파일을 kept_dir/<워크트리 이름>/으로 옮긴다 → (옮긴 수, 옮긴 곳, 오류)."""
+    import shutil
+    files = info.get("kept") if info.get("kept") is not None else kept_ignored(info["path"], cfg)
+    if not files:
+        return 0, "", ""
+    dst = kept_dir(repo, cfg)
+    if dst is None:
+        return 0, "", f"무시 대상에 남길 파일 {len(files)}개가 있는데 cleanup.kept_dir가 비어 있다"
+    base = dst / info["name"]
+    if base.exists():
+        base = dst / f"{info['name']}-{time.strftime('%Y%m%d-%H%M%S')}"
+    if dry:
+        return len(files), str(base), ""
+    try:
+        for f in files:
+            src, to = Path(info["path"]) / f, base / f
+            to.parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(src), str(to))
+        (base / "KEPT.txt").write_text(f"워크트리 {info['path']} (브랜치 {info.get('branch') or '?'}, 작업 {info.get('kit_id') or '?'})를 "
+                                       f"{time.strftime('%F %T')}에 정리하면서 옮긴 무시 대상 {len(files)}개\n", encoding="utf-8")
+    except OSError as e:
+        return 0, str(base), f"옮기지 못했다: {e}"
+    return len(files), str(base), ""
 
 
 def ref(repo, cfg, b):
@@ -203,6 +269,11 @@ def classify(repo, cfg, tasks, workers, wts, idle_min=60, now=None, merged_idle_
             out.append((CHECK if info["kit_id"] and str(tasks[info["kit_id"]].get("status")).lower() == "merged" else KEEP,
                         f"커밋하지 않은 변경 {len(dirty.splitlines())}개", info))
             continue
+        info["kept"] = kept_ignored(path, cfg)
+        if info["kept"] and kept_dir(repo, cfg) is None:
+            out.append((CHECK, f"무시 대상에 남길 파일 {len(info['kept'])}개({', '.join(info['kept'][:3])}{' …' if len(info['kept']) > 3 else ''}) — "
+                               "cleanup.kept_dir가 비어 있어 지우지 않는다", info))
+            continue
         last = float(wt.get("lastActivityAt") or 0) / 1000
         idle = merged_idle_min if info["kit_id"] and str(tasks[info["kit_id"]].get("status", "")).lower() == "merged" else idle_min
         if last and now - last < idle * 60:
@@ -248,6 +319,12 @@ def classify(repo, cfg, tasks, workers, wts, idle_min=60, now=None, merged_idle_
 
 
 def remove(repo, cfg, info, log):
+    if Path(info["path"]).is_dir():      # 워커가 남긴 원자료(무시 대상)는 지우지 않고 옮긴다. 못 옮기면 지우지 않는다
+        n, where, err = keep_files(repo, cfg, info)
+        if err:
+            return False, err
+        if n:
+            info["kept_to"] = where
     for d in info["dispatches"]:
         if d.get("terminal") != "released":
             status.orca_json(["orchestration", "worker-release", "--dispatch", d["dispatch"]])
@@ -277,7 +354,8 @@ def remove(repo, cfg, info, log):
         _, wips = git(repo, "for-each-ref", "--format=%(refname:short)", f"refs/heads/wip/{info['kit_id']}-quota-*")
         for b in wips.split():
             git(repo, "branch", "-q", "-D", b)
-    log.write("\t".join([dt.datetime.now().strftime("%F %T"), info["name"], info.get("kit_id") or "", info["branch"]]) + "\n")
+    log.write("\t".join([dt.datetime.now().strftime("%F %T"), info["name"], info.get("kit_id") or "", info["branch"]]
+                         + ([f"kept={info['kept_to']}"] if info.get("kept_to") else [])) + "\n")
     return True, ""
 
 
@@ -495,9 +573,22 @@ def main(argv=None):
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--merged", nargs=2, metavar=("HEAD", "REF"),
                     help="HEAD가 REF에 들어 있는지만 본다: 'ancestor'(그대로 병합) 또는 'content'(내용만 옮김)를 찍고 0, 아니면 1 (cleanup_worker.sh가 쓴다)")
+    ap.add_argument("--keep", metavar="WORKTREE", help="그 워크트리의 무시 대상 가운데 cleanup.keep_ignored에 드는 파일을 cleanup.kept_dir로 옮긴다"
+                    "(cleanup_worker.sh가 지우기 전에 부른다). --dry-run이면 옮길 것만. 못 옮기면 1")
+    ap.add_argument("--dry-run", dest="dry_run", action="store_true")
     ap.add_argument("--repo"), ap.add_argument("--config")
     a = ap.parse_args(argv)
     repo = kitlib.repo_root(a.repo)
+    if a.keep:
+        cfg = kitlib.load_config(repo, a.config)
+        wt = str(Path(a.keep).resolve())
+        n, where, err = keep_files(repo, cfg, {"path": wt, "name": os.path.basename(wt), "branch": "", "kit_id": None}, dry=a.dry_run)
+        if err:
+            print(f"보류: {err}", file=sys.stderr)
+            return 1
+        if n:
+            print(f"{'옮길 것' if a.dry_run else '옮김'}: 무시 대상 {n}개 → {where}")
+        return 0
     if a.merged:
         ok, how = merged_into(repo, a.merged[0], a.merged[1])
         print(how)
@@ -526,7 +617,8 @@ def main(argv=None):
         if a.brief and label == KEEP:
             continue
         for why, i in g:
-            print(f"- {i['name']}" + (f" [{i['kit_id']}{'·' + i['mode'] if i.get('mode') else ''}]" if i.get("kit_id") else "") + f": {why}")
+            print(f"- {i['name']}" + (f" [{i['kit_id']}{'·' + i['mode'] if i.get('mode') else ''}]" if i.get("kit_id") else "") + f": {why}"
+                  + (f" · 무시 대상 {len(i['kept'])}개는 지우지 않고 옮긴다({kept_dir(repo, cfg)}/{i['name']})" if label == SAFE and i.get("kept") else ""))
     if not res:
         print("이 저장소의 워커 워크트리 없음")
     if a.apply:

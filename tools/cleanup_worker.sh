@@ -35,6 +35,9 @@ if [ -z "$how" ] && [ "$upr" != "$up" ] && git rev-parse -q --verify "refs/heads
 fi
 [ -n "$how" ] || { echo "보류 $n: ${upr}에 들어 있지 않다(조상이 아니고, 내용도 다 들어 있지 않다)"; exit 1; }
 [ -z "$(git -C "$d" status --porcelain)" ] || { echo "보류 $n: 작업 트리에 변경이 있다"; exit 1; }
+# 워커가 남긴 원자료(무시 대상 out/·data/·녹화 파일)는 지우지 않고 옮긴다(cleanup.keep_ignored · cleanup.kept_dir). 못 옮기면 지우지 않는다
+if [ $DRY = 1 ]; then python3 $T/worktree_sweep.py --keep "$d" --dry-run || exit 1
+else python3 $T/worktree_sweep.py --keep "$d" || { echo "보류 $n: 남길 원자료를 옮기지 못했다"; exit 1; }; fi
 # 워커가 100개를 넘는 Run도 있으므로 페이지를 넘겨 전부 읽는다(status.all_workers)
 wl=$(python3 -c "
 import json,sys; sys.path.insert(0,'$T'); import status

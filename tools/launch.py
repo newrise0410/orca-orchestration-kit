@@ -423,16 +423,21 @@ def main(argv=None):
         catalog, pol = routing.load(repo)
         catalog = routing.resolve_catalog(catalog, routing.discover(repo, catalog))
         pinned = t.get("route") if mode not in ("review", "handoff") else None
-        if pinned and not (agent or model):
+        by_arg = bool(agent) and str(agent) not in catalog["agents"] and str(agent) in catalog["models"]
+        if by_arg:   # 라우트 이름(models.yaml의 키)을 Orca 에이전트로 그대로 넘기면 agent_unconfigured로 실패한다(현장) → 그 라우트로 푼다
+            print(f"  참고: --agent {agent}는 에이전트가 아니라 라우트 이름이다 → 그 라우트로 띄운다")
+            pinned, agent = str(agent), None
+        if pinned and (by_arg or not (agent or model)):
             m = catalog["models"].get(str(pinned))
             if m is None:
                 print(f"  보류: route: {pinned}는 카탈로그에 없다 (models.py discover)", file=sys.stderr)
                 rc = 1
                 continue
             c = routing.classify(t, tasks, pol, mode)
-            e2, model, _ = routing.pick_effort(m, c["difficulty"], routing.rcfg(pol, "objective", "balanced"), float(m.get("quality", 3)))
+            e2, m2, _ = routing.pick_effort(m, c["difficulty"], routing.rcfg(pol, "objective", "balanced"), float(m.get("quality", 3)))
+            model = model or m2
             agent, effort, rkey, rdiff = m.get("agent"), effort or e2, str(pinned), f"{c['difficulty']:.1f}"
-            print(f"  라우팅: route: {pinned} (작업 항목) → {agent} {model}" + (f" · {effort}" if effort else ""))
+            print(f"  라우팅: route: {pinned} ({'--agent' if by_arg else '작업 항목'}) → {agent} {model}" + (f" · {effort}" if effort else ""))
         elif not (agent or model) and not a.no_route and routing.enabled(pol):
             if live is None:
                 live = live_dispatches(run_id, a.dry_run)

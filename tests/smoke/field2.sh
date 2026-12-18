@@ -618,6 +618,8 @@ check "init: kit.yaml에 새 키(harness.guard · keep.hooks · flow.ask · mana
 echo '{}' > "$W/kf3-inbox.json"; : > "$W/kf3.log"; rm -f orchestration/state/ask.json
 o=$($K5 python3 $T/advance.py --investigate X-C1 'load()가 data/ 밖 경로를 받는가? 받으면 어느 줄에서' --files api/c1.py --dry-run 2>&1)
 check "advance --investigate --dry-run: 무엇을 어디서 띄울지만 보인다(Orca를 부르지 않는다)" bash -c 'grep -q "^(dry-run) 조사 투입: ASK X-C1 q1 · 브랜치 req/X-C1 · " <<<"$0" && grep -q "상한 10분" <<<"$0" && ! grep -q "worker-start" "$1" && test ! -e orchestration/state/ask.json' "$o" "$W/kf3.log"
+o=$($K5 python3 $T/advance.py --investigate X-C1 'load()가 data/ 밖 경로를 받는가? 받으면 어느 줄에서' --agent claude-sonnet --dry-run 2>&1)
+check "advance --investigate --agent: 에이전트나 라우트 이름으로 조사 워커를 고른다(라우트 이름은 그 에이전트·모델로 푼다)" bash -c 'grep -q "직접 고름: 라우트 claude-sonnet → claude " <<<"$0" && grep -q -- "--agent claude --model " <<<"$0" && ! grep -q -- "--agent claude-sonnet" <<<"$0"' "$o"
 o=$($K5 python3 $T/advance.py --investigate X-C1 'load()가 data/ 밖 경로를 받는가? 받으면 어느 줄에서' --files api/c1.py 2>&1); rc=$?
 check "advance --investigate: 읽기 전용 조사 워커를 그 작업의 브랜치에서 띄우고 기록한다(작업 status는 그대로)" bash -c 'test "$1" = 0 && grep -q "^조사 투입: ASK X-C1 q1 ctx_ab" <<<"$0" && grep -q "^orchestration worker-start --spec-file - --task-title ASK X-C1 q1 .* --base-branch req/X-C1 --name ask-x-c1-q1 .* --run run_w3" "$2" && grep -q "^ASK X-C1 q1	" orchestration/state/dispatch.tsv && grep -A14 "id: X-C1" orchestration/tasks.yaml | grep -q "status: review" && python3 -c "
 import json; r = json.load(open(\"orchestration/state/ask.json\"))[\"runs\"]; assert len(r) == 1 and r[0][\"tid\"] == \"X-C1\" and r[0][\"files\"] == [\"api/c1.py\"] and r[0][\"answer\"] == \"\", r"' "$o" "$rc" "$W/kf3.log"
@@ -1275,6 +1277,9 @@ check "회차 상한: 조사 답이 오면 마스터에 선택지 셋(한계를 
 o1=$($K6 python3 $T/advance.py --decide X-R1b --note '한 번 더 조인다' 2>&1); r1=$?; o2=$($K6 python3 $T/advance.py --accept X-R1b 2>&1); r2=$?
 o3=$($K6 python3 $T/advance.py --accept X-R1b --limits 'dict 입력은 시험 하네스에서만 온다 — 형 검사는 다음 작업으로' --dry-run 2>&1)
 check "회차 상한에 걸린 작업: 조이는 결정(--decide)으로 보완을 또 내지 못한다 · --accept는 한계 한 줄이 있어야 한다 · --dry-run은 그대로" bash -c 'test "$1" = 2 && grep -q "검토 회차 상한에 걸린 작업이다" <<<"$0" && test "$3" = 2 && grep -q -- "--limits" <<<"$2" && grep -q "^\[자동\] X-R1b: 한계를 적고 병합 → 보류 해제 · 한계 기록 · 병합 관문(배경)(dry-run)" <<<"$4" && grep -A16 "id: X-R1b" orchestration/tasks.yaml | grep -q "hold:"' "$o1" "$r1" "$o2" "$r2" "$o3"
+o1=$($K6 python3 $T/advance.py --accept X-B2 --limits '한계' --dry-run 2>&1); r1=$?
+o2=$($K6 python3 $T/advance.py --accept X-B2 --limits '한계' --force --by manager --dry-run 2>&1); r2=$?
+check "advance --accept: 검토를 한 번도 받지 않은 작업은 닫지 않는다(검토를 먼저) · --force면 닫는다(KF: 1회차 부분 완료가 검토 없이 관문에)" bash -c 'test "$1" = 2 && grep -q "X-B2: 검토를 한 번도 받지 않았다 .*launch.sh --review X-B2" <<<"$0" && test "$3" = 0 && grep -q "^\[자동\] X-B2: 한계를 적고 병합 →" <<<"$2"' "$o1" "$r1" "$o2" "$r2"
 o=$($K6 KIT_GATE_SYNC=1 python3 $T/advance.py --accept X-R1b --limits 'dict 입력은 시험 하네스에서만 온다 — 형 검사는 다음 작업으로' 2>&1); rc=$?
 check "advance --accept: 보류 해제 → 한계를 카드·의사결정기록에 → 병합 관문 → merged · 추적표는 ◐에 그 한계(표시가 그대로여도 한계는 적힌다)" bash -c 'test "$1" = 0 && grep -q "^\[자동\] X-R1b: 의사결정기록 D-[0-9]* 기록: " <<<"$0" && grep -q "^\[자동\] X-R1b: 한계를 적고 병합(마스터 결정) → 병합 관문 통과 · status merged" <<<"$0" && grep -A16 "id: X-R1b" orchestration/tasks.yaml | grep -q "status: merged" && ! grep -A16 "id: X-R1b" orchestration/tasks.yaml | grep -q "hold:" && grep -q "한계: dict 입력은 시험 하네스에서만 온다" docs/07_process/02_의사결정기록_*.md && grep -q "dict 입력은 시험 하네스에서만 온다" orchestration/state/cards/X-R1b.yaml && grep -q "R-WEB-001 ① ◐ — dict 입력은 시험 하네스에서만 온다" docs/01_requirements/01_요구사항추적표_*.md && python3 -c "
 import json; assert \"X-R1b\" not in (json.load(open(\"orchestration/state/advance.json\")).get(\"caps\") or {})"' "$o" "$rc"
@@ -1336,13 +1341,15 @@ PY
 # ── 사전 시험 범위
 mkdir -p "$W/kf7-tree"/{api,web,common,contracts,docs,scripts,tests/api,tests/web,tests/contract,pay,configs}
 ( cd "$W/kf7-tree" && : > api/a.py && : > tests/api/test_a.py && : > tests/web/test_w.py && : > tests/contract/test_c.py && : > tests/test_root.py && : > tests/helper.py \
-  && printf '#!/bin/sh\nset -eu\nuv run pytest -q "$@"\n' > scripts/test.sh && printf '#!/bin/sh\nmake check\n' > scripts/other.sh && : > pay/p.py )
+  && printf '#!/bin/sh\nset -eu\nuv run pytest -q "$@"\n' > scripts/test.sh && printf '#!/bin/sh\nmake check\n' > scripts/other.sh && : > pay/p.py \
+  && printf '#!/bin/sh\n# pytest "$@"\ndev_enter test.sh "$@"\nwhich=${1:-all}\npython -m pytest -q common/tests\n' > scripts/wrap.sh )
 check "gate.auto_pretest_cmd: pytest를 직접 부르는 명령·인자를 pytest에 넘기는 스크립트만 알아본다 — 이미 경로를 준 명령·셸 연산자·다른 도구는 짐작하지 않는다" python3 - "$W/kf7-tree" <<'PY'
 import sys; sys.path.insert(0, "orchestration/tools")
 import gate
 t = gate.FsTree(sys.argv[1])
 ok = ["pytest -q", "uv run --locked pytest -q -n 4", "python -m pytest -x", "FOO=1 python3 -m pytest", "scripts/test.sh", "sh scripts/test.sh -x"]
-no = ["pytest tests", "pytest -q tests/api", "npm test", "make test", "pytest -q && echo ok", "scripts/other.sh", "scripts/missing.sh", "pytest $(ls)", "", "scripts/test.sh tests/api"]
+no = ["pytest tests", "pytest -q tests/api", "npm test", "make test", "pytest -q && echo ok", "scripts/other.sh", "scripts/missing.sh", "pytest $(ls)", "", "scripts/test.sh tests/api",
+      "scripts/wrap.sh"]   # "$@"를 다른 줄(컨테이너로 넘기기)에 쓰고 pytest에는 경로를 넘기지 않는 스크립트(KF: rc 2 사용법)
 for c in ok:
     assert gate.auto_pretest_cmd(c, t) == c + " {tests}", c
 for c in no:
@@ -1381,6 +1388,7 @@ cat > "$W/kf7-test.sh" <<'SH'
 # 시험 대역: 받은 인자(시험 경로)를 적는다. web/FAIL_ME가 있으면 떨어지고, api/NO_TESTS가 있고 경로를 받았으면 '모은 시험 0건'(rc 5)
 echo "$(basename "$PWD") args=[$*]" >> "$KF7_LOG"
 [ -n "${KF7_SLEEP:-}" ] && { echo "start $(basename "$PWD") $(date +%s.%N)" >> "$KF7_LOG"; sleep "$KF7_SLEEP"; echo "end $(basename "$PWD") $(date +%s.%N)" >> "$KF7_LOG"; }
+if [ -f api/USAGE_ONLY ] && [ $# -gt 0 ]; then echo "사용: test.sh [all|unit]" >&2; exit 2; fi
 if [ -f api/NO_TESTS ] && [ $# -gt 0 ]; then echo "collected 0 items"; echo "no tests ran in 0.01s"; exit 5; fi
 if [ -f web/FAIL_ME ]; then echo "1 failed, 2 passed in 0.10s"; exit 1; fi
 echo "3 passed in 0.10s"
@@ -1417,7 +1425,7 @@ YAML
 }
 git rev-parse -q --verify refs/heads/int/web >/dev/null || git branch int/web main
 task7 Y-A1 api int/api review; task7 Y-A2 api int/api review; task7 Y-W1 web int/web review
-task7 Y-C1 api int/api running; task7 Y-N1 api int/api running; task7 Y-F1 web int/web running
+task7 Y-C1 api int/api running; task7 Y-N1 api int/api running; task7 Y-U1 api int/api running; task7 Y-F1 web int/web running
 rm -rf "$W/kf7-wt"; git worktree add -q "$W/kf7-wt" --detach int/api 2>/dev/null
 mk7() {   # ID 기준브랜치 명령…
   local id=$1 base=$2; shift 2
@@ -1428,6 +1436,7 @@ mk7 Y-A2 int/api 'mkdir -p api tests/api && echo "x = 2" > api/ya2.py && echo "d
 mk7 Y-W1 int/web 'mkdir -p web tests/web && echo "x = 1" > web/yw1.js && echo "t" > tests/web/yw1.test.js'
 mk7 Y-C1 int/api 'mkdir -p api shared && echo "x = 3" > api/yc1.py && echo "u = 1" > shared/util.py'
 mk7 Y-N1 int/api 'mkdir -p api tests/api && echo "x = 4" > api/yn1.py && : > api/NO_TESTS && : > tests/api/.keep'
+mk7 Y-U1 int/api 'mkdir -p api tests/api && echo "x = 6" > api/yu1.py && : > api/USAGE_ONLY && : > tests/api/.keep'
 mk7 Y-F1 int/web 'mkdir -p web tests/web && echo "x = 5" > web/yf1.js && : > web/FAIL_ME && echo "t" > tests/web/yf1.test.js'
 git worktree remove --force "$W/kf7-wt" 2>/dev/null
 git add -A orchestration >/dev/null 2>&1; git commit -qm "kf7 setup" >/dev/null 2>&1
@@ -1441,6 +1450,9 @@ check "gate --check: 바뀐 모듈의 시험만 돌린다(tests/api) — 공용 
 : > "$KF7_LOG"
 o=$($K7 python3 $T/gate.py --check Y-N1 2>&1); rc=$?
 check "gate --check: 고른 경로에 시험이 하나도 없으면(모은 시험 0건) 실패로 적지 않고 전체로 다시 돌린다" bash -c 'test "$1" = 0 && grep -q "^\[참고\] Y-N1: 고른 경로에 시험이 없다(모은 시험 0건) → 전체 시험으로 다시 돌린다" <<<"$0" && grep -q "^사전 시험 통과(Y-N1): .*시험 범위 전체" <<<"$0" && test "$(sed -n 1p "$2")" = "int-api args=[tests/api]" && test "$(sed -n 2p "$2")" = "int-api args=[]"' "$o" "$rc" "$KF7_LOG"
+: > "$KF7_LOG"
+o=$($K7 python3 $T/gate.py --check Y-U1 2>&1); rc=$?
+check "gate --check: 좁힌 명령이 시험 결과 없이 떨어지면(경로를 받지 않는 명령 · rc 2 사용법) 통합 브랜치 탓으로 보지 않고 전체로 다시 돌린다(KF)" bash -c 'test "$1" = 0 && grep -q "^\[참고\] Y-U1: 범위를 좁힌 시험 명령이 시험 결과 없이 rc 2로 끝났다 .*flow.pretest.cmd" <<<"$0" && grep -q "^사전 시험 통과(Y-U1): .*시험 범위 전체" <<<"$0" && ! grep -q "단독으로도" <<<"$0" && test "$(sed -n 1p "$2")" = "int-api args=[tests/api]" && test "$(sed -n 2p "$2")" = "int-api args=[]"' "$o" "$rc" "$KF7_LOG"
 : > "$KF7_LOG"
 o=$($K7 python3 $T/gate.py --check Y-F1 2>&1); rc=$?
 check "gate --check: 고른 시험이 떨어지면 실패(rc 1) — 그 시험 경로가 통합 브랜치 단독에는 없으면 기준 확인을 돌리지 않는다('기준도 깨졌다'로 잘못 읽지 않는다)" bash -c 'test "$1" = 1 && grep -q "^사전 시험 실패(Y-F1): test 실패(rc 1" <<<"$0" && ! grep -q "단독으로도" <<<"$0" && test "$(cat "$2")" = "int-web args=[tests/web]" && test ! -d "$3/"*/int-web.base' "$o" "$rc" "$KF7_LOG" "$W/kf7-gate"
@@ -2170,6 +2182,26 @@ print(len(g["holders"]), len(g["waiters"]), status.slot_waits(g), [w.get("who") 
 PY
  wait)
 check "slot.sh: 빈자리는 병합 관문 → 사전 시험 → 워커 순으로 받는다(늦게 온 관문이 먼저) · 현황은 부류별 대기 수와 무엇의 관문인지 보인다 · 감싼 명령에는 부류를 물려주지 않는다" bash -c 'test "$(tr "\n" " " < "$0/order")" = "gate check worker " && grep -qF "1 3 (관문 1 · 사전 시험 1 · 워커 1) ['"'관문 Q-1'"'] {'"'gate:Q-1'"'}" "$0/state"' "$K10"
+# 지정 순서(slot.sh --order): 같은 부류 안에서는 적힌 작업이 적힌 순서로 먼저 받는다 — 늦게 온 R-2가 먼저 온 R-9보다, R-1이 R-2보다 앞
+for b in R-9 R-2 R-1; do git -C "$K10/r" worktree add -q "$K10/w-$b" -b "req/$b" 2>/dev/null; done
+(cd "$K10/r"; export KIT_SLOT_POLL=0.3; L="$K10/order2"; : > "$L"
+ "$ST" --order test R-1 R-2 > "$K10/order-set" 2>&1
+ "$ST" test -- sleep 4 2>/dev/null & sleep 0.6
+ (cd "$K10/w-R-9" && exec "$ST" test -- sh -c "echo R-9 >> $L") 2>/dev/null & waits10 1
+ (cd "$K10/w-R-2" && exec "$ST" test -- sh -c "echo R-2 >> $L") 2>"$K10/r2.err" & waits10 2
+ (cd "$K10/w-R-1" && exec "$ST" test -- sh -c "echo R-1 >> $L") 2>/dev/null & waits10 3
+ sleep 0.8
+ "$ST" --order test > "$K10/order-show" 2>&1
+ python3 - "$K10/r" > "$K10/state2" <<'PY'
+import sys; sys.path.insert(0, "orchestration/tools")
+from pathlib import Path
+import kitlib, status
+r = Path(sys.argv[1]); g = status.slot_state(r, kitlib.load_config(r))["test"]
+print([w["id"] for w in g["waiters"]], g["order"])
+PY
+ wait
+ "$ST" --order test - > /dev/null; test -e "$SD/test.order" && echo left >> "$K10/order-set")
+check "slot.sh --order: 같은 부류 안에서는 지정한 작업이 그 순서로 먼저 받는다(적히지 않은 것은 뒤에 온 순서) · 대기는 몇 번째·바로 앞을 적는다 · 현황도 같은 차례 · --order <이름>은 순서와 줄을 보이고 -는 지운다(KF: heavy 순서)" bash -c 'test "$(tr "\n" " " < "$0/order2")" = "R-1 R-2 R-9 " && grep -q "지정 순서: R-1 R-2" "$0/order-set" && ! grep -q left "$0/order-set" && grep -q "차례 [0-9]번째.* · 지정 순서 2번" "$0/r2.err" && grep -q "대기: R-9 (worker" "$0/order-show" && grep -qF "['"'"'R-1'"'"', '"'"'R-2'"'"', '"'"'R-9'"'"'] ['"'"'R-1'"'"', '"'"'R-2'"'"']" "$0/state2"' "$K10"
 (cd "$K10/r"; export KIT_SLOT_POLL=0.3
  "$ST" test -- sleep 6 2>/dev/null & sleep 0.6
  (cd "$K10/wt" && exec "$ST" test -- sh -c "date +%s > $K10/up" 2>/dev/null) & p=$!; waits10 1

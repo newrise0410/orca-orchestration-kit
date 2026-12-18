@@ -557,7 +557,7 @@ cat > "$W/fake-systemctl" <<SH
 echo "\$*" >> "$W/kf-sys.log"
 case "\$*" in
   *is-active*) if [ -f "$W/kf-unit-on" ]; then echo active; else echo inactive; exit 3; fi ;;
-  *restart*) : > "$W/kf-unit-on"; cd "$G" && nohup orchestration/tools/dashboard/serve.sh -i 0 > "$W/kf-unit.log" 2>&1 & ;;
+  *restart*) : > "$W/kf-unit-on"; cd "$G" && python3 -c 'import subprocess, sys; subprocess.Popen(sys.argv[2:], stdout=open(sys.argv[1], "w"), stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True)' "$W/kf-unit.log" orchestration/tools/dashboard/serve.sh -i 0 ;;   # nohup은 macOS CI에서 떼어 내지 못하고 끝난다
   *disable*) rm -f "$W/kf-unit-on" ;;
 esac
 exit 0
@@ -612,7 +612,7 @@ o=$($DB $KIT bootstrap --target "$G" --step dashboard --stop --tailnet 2>&1)
 check "bootstrap dashboard --stop --tailnet: PID 파일의 서버와 공개를 내린다" bash -c 'grep -q "serve --https=8445 off" "$1" && ! kill -0 "$2" 2>/dev/null && ! test -f "$3" && grep -q "이전 서버를 내린다: pid $2" <<<"$0"' "$o" "$W/kf-ts.json.log" "$sp" "$PF"
 o=$($DB $KIT bootstrap --target "$G" --step dashboard --persist 2>&1); rc=$?
 U="$W/kf-xdg/systemd/user/$(python3 orchestration/tools/kitcfg.py project.slug)-dashboard.service"
-check "bootstrap dashboard --persist: 유닛을 깔고 켠 뒤 응답을 확인한다(linger가 꺼져 있으면 켠다)" bash -c 'test "$1" = 0 && grep -q "ExecStart=$2/orchestration/tools/dashboard/serve.sh" "$3" && ! grep -q "@REPO@\|@ORCA@" "$3" && grep -q -- "--user daemon-reload" "$4" && grep -q -- "--user enable " "$4" && grep -q "^enable-linger" "$5" && grep -q "linger: 켰다" <<<"$0" && grep -q "(systemd user .*-dashboard.service).*응답 확인" <<<"$0" || { { echo "rc $1"; tail -12 <<<"$0"; echo "-- 유닛 로그"; tail -8 "$7" 2>&1; } > "$8"; exit 1; }' "$o" "$rc" "$G" "$U" "$W/kf-sys.log" "$W/kf-login.log" "$W/kf-unit.log" "$W/kf-diag"
+check "bootstrap dashboard --persist: 유닛을 깔고 켠 뒤 응답을 확인한다(linger가 꺼져 있으면 켠다)" bash -c 'test "$1" = 0 && grep -q "ExecStart=$2/orchestration/tools/dashboard/serve.sh" "$3" && ! grep -q "@REPO@\|@ORCA@" "$3" && grep -q -- "--user daemon-reload" "$4" && grep -q -- "--user enable " "$4" && grep -q "^enable-linger" "$5" && grep -q "linger: 켰다" <<<"$0" && grep -q "(systemd user .*-dashboard.service).*응답 확인" <<<"$0" || { { echo "rc $1"; tail -12 <<<"$0"; echo "-- 유닛 로그"; tail -8 "$6" 2>&1; } > "$7"; exit 1; }' "$o" "$rc" "$G" "$U" "$W/kf-sys.log" "$W/kf-login.log" "$W/kf-unit.log" "$W/kf-diag"
 [ -s "$W/kf-diag" ] && sed 's/^/      /' "$W/kf-diag"; rm -f "$W/kf-diag"      # check는 출력을 버린다: 떨어진 까닭을 로그에 남긴다(macOS CI)
 o=$($DB $KIT bootstrap --target "$G" --step dashboard --force 2>&1); rc=$?
 check "bootstrap dashboard --force: systemd 유닛이 관리하는 서버는 PID로 끄지 않는다" bash -c 'test "$1" = 1 && grep -q "systemd 유닛 .* 떠 있다" <<<"$0" && kill -0 "$(cat "$2")" || { { echo "rc $1 · pid 파일: $(cat "$2" 2>&1)"; tail -6 <<<"$0"; } > "$3"; exit 1; }' "$o" "$rc" "$PF" "$W/kf-diag"
