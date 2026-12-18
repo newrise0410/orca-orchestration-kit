@@ -8,7 +8,8 @@
   review  검토 판정 '통과'(advance.py가 적는다). 커밋은 검토 보고서 머리 칸의 target, 없으면 검토를 낼 때의 브랜치 끝
   accept  마스터가 한계를 적고 병합하기로 함(advance.py --accept)
   hand    사람·매니저가 직접 확인함(gate.py <ID> --approve '<까닭>' · jobs.py --requeue <ID> gate --approve '<까닭>')
-  light   가벼운 작업이라 검토 없이 간다(advance.py가 light.py로 판정한 그 커밋, v0.36)
+  light   가벼운 작업이라 검토 없이 간다(advance.py가 light.py로 판정한 그 커밋, v0.36). 판정 기록이 없으면(매니저가 보고를
+          손으로 처리하고 관문을 바로 불렀다) 관문이 같은 규칙으로 지금 브랜치 끝을 판정한다 — 기록하지 않고 그 자리에서만(v0.36.2)
 
 승인한 커밋 뒤에 붙은 것은 이렇게 본다(통합 브랜치에 이미 있는 커밋은 세지 않는다).
   통합 브랜치를 합친 병합 커밋   받는다. 손으로 푼 파일이 있으면 관문 기록에 적는다
@@ -155,6 +156,35 @@ def _report_target(repo, cfg, title):
     return ""
 
 
+def light_now(repo, cfg, tasks, tid, s, d, last):
+    """advance를 거치지 않고 관문에 온 가벼운 작업(매니저가 보고를 손으로 처리했다) → 지금 브랜치 끝(s)을 승인으로 보면 그 승인, 아니면 None.
+    advance와 같은 규칙(light.py): 검토를 건너뛰는 등급(코드 변경 없음 · 작은 코드 변경 · review: skip인 배포되지 않는 경로)이거나,
+    review: once인 배포되지 않는 경로가 좁은 검토의 판정을 받았고 그 뒤에 보완이 나갔을 때(보완 뒤에는 다시 검토하지 않는다).
+    판정이 아직 없는 검토 · 차단된 그 커밋 그대로는 승인이 아니다. 현장: once 작업의 보완을 손으로 처리하자 관문이 다시 검토를 요구했다."""
+    if not s or not d:
+        return None
+    try:
+        import light
+        import routing
+        rows = [r for r in routing.read_dispatch(repo, set(tasks)) if r["kit_id"] == tid]
+        r = light.classify(repo, cfg, tasks.get(tid) or {}, d, s, reviewed=last is not None)
+        k = r.get("kind")
+        if not k:
+            return None
+        name = light.NAMES[k]
+        if not light.skips_review(cfg, k):
+            if k != "tool" or last is None:
+                return None
+            li = max(i for i, x in enumerate(rows) if x is last or x["did"] == last["did"])
+            judged = any(f.get("did") == last["did"] for f in routing.read_feedback(repo) if f["kit_id"] == tid)
+            if not judged or not any(x["mode"] in ("retry", "handoff", "new") for x in rows[li + 1:]):
+                return None
+            name += " · 좁은 검토 뒤 보완"
+    except Exception:  # noqa: BLE001 — 판정을 못 하면 승인이 아니다(지금처럼 멈춘다)
+        return None
+    return {"sha": s, "by": "light", "did": "", "why": f"{name}: {r['why']} (관문이 판정 — advance의 기록 없음)", "ts": time.strftime("%Y-%m-%d %H:%M:%S")}
+
+
 def lookup(repo, cfg, tasks, tid, branch_tip, base_tip=""):
     """이 작업의 승인 → ({sha('' = 모른다), by, did, why, ts} | None, 없으면 그 까닭)."""
     e = (store.kv_get(repo, KV, {}) or {}).get(str(tid)) or {}
@@ -163,6 +193,9 @@ def lookup(repo, cfg, tasks, tid, branch_tip, base_tip=""):
     ok, why, last = review_state(repo, cfg, tasks, tid)
     if ok:      # 승인 기록을 남기지 않던 판에서 통과한 검토
         return {"sha": reviewed_commit(repo, tid, last["did"], _report_target(repo, cfg, last["title"]), branch_tip, base_tip), "by": "review", "did": last["did"], "ts": last["ts"]}, ""
+    lt = light_now(repo, cfg, tasks, tid, branch_tip, base_tip, last)
+    if lt:
+        return lt, ""
     acc = [x for x in store.events(repo, "advance:상한") if str(x.get("task")) == str(tid) and x.get("stage") == "accept"]
     if acc:
         import routing
