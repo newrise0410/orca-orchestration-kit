@@ -298,7 +298,14 @@ def main(argv=None):
     for ln in transient(repo, cfg, s, a.dry_run or a.due):   # 일시 용량 오류: 넘기지 않고 같은 워커를 한 번 재개
         if not a.due:
             print(ln)
+    acct = [w for w in s.get("turn_stops") or [] if w.get("kind") == "account"]
+    for w in acct:   # 계정 확인 창(KF-27): 넘길 일이 아니다 — 사람이 창을 넘기면 그 자리에서 이어 간다
+        if not a.due:
+            print(f"[계정 확인 창] {w.get('kit_id') or w.get('title') or '?'} ({w['dispatch']}): {status.account_fix()}")
+    stalls = [q for q in stalls if q["dispatch"] not in {w["dispatch"] for w in acct}]
     for w in s.get("turn_stops") or []:   # 필터 중단: 한도 정지와 같은 꼴로
+        if w.get("kind") == "account":
+            continue
         key = w.get("key") or (routing.key_of_row({"agent": w.get("agent", ""), "model": w.get("model_id", "")}, rcat["models"]) or "")
         stalls.append({"dispatch": w["dispatch"], "kit_id": w.get("kit_id"), "title": w.get("title"), "mode": w.get("mode") or "new",
                        "agent": w.get("agent", ""), "key": key, "workspace": w.get("workspace"), "windows": [], "resets": None,

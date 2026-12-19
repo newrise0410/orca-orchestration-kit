@@ -20,6 +20,9 @@
   긴 명령     진행 중 워커의 워크트리에서 시험·빌드 명령(watch.long_cmd_pattern)이 시간 제한 없이 watch.long_cmd_min(기본 30)분 넘게
               돈다(Linux /proc) → 화면 확인, 멈췄으면 `kill -ABRT <pytest pid>`로 스택을 남기고 끝낸다. run_logged.sh로 띄운 것은
               제한이 있어 줄에 '제한 N분'만 붙이고, 제한을 넘겨도 돌면 '긴 명령 제한 넘김'
+  계정 확인 창 계정 전환(orca account select) 뒤 Claude 세션이 'This session belongs to another account' 창에 서 있다(화면 끝).
+              한도 정지·확인 창 대기보다 먼저 본다(그 무렵 한도 조회는 옛 계정 값일 수 있다) → 사람이 'Copy to … and continue'를 고른다.
+              Enter를 보내지 않는다(기본 선택이 Exit). 다음부터는 account_check.py(KF-27)
   확인 창 대기 워커가 사람만 답할 수 있는 확인 창에 서 있다(Orca worker-show waitingOnHuman·observation.agentWait).
               빈 변수 의심 rm이면 고쳐 쓸 꼴과 deny 명령을 같이 보인다(quota_watch 예약 점검이 승인 ID를 알면 스스로 거절한다)
   문맥 큼     진행 중 워커의 지금 문맥(세션 기록의 마지막 호출)이 status.context_warn_k(기본 300)천 토큰을 넘음 → 남은 일을 다음 차수로 자른다
@@ -572,6 +575,8 @@ def collect(repo, cfg, a):
             pass
         out["turn_stops"], out["error_stops"] = ([], []) if getattr(a, "no_read", False) else \
             turn_stops(repo, o, rows, {q["dispatch"] for q in out["quota_stalls"]}, tasks)
+        acct = {x["dispatch"] for x in out["turn_stops"] if x.get("kind") == "account"}
+        out["quota_stalls"] = [q for q in out["quota_stalls"] if q["dispatch"] not in acct]
         out["runs"] = run_marks(repo)
         out["long_cmds"] = long_cmds(cfg, o["workers"], out["runs"], out.get("slots"))
         ctx_warn = float(kitlib.cfg_get(cfg, "status.context_warn_k", 300) or 300) * 1000
@@ -696,13 +701,43 @@ def turn_stop(did, tail=2, screen=True):
             if FILTER_RX.search(ln):
                 return {"kind": "filter", "evidence": " ".join(ln.split())[:160], "source": "응답"}
     if screen:
-        d = orca_json(["orchestration", "worker-read", "--dispatch", did, "--source", "terminal", "--limit", "80"])
-        if d.get("ok"):
-            r = d.get("result") or {}
-            tail = (r.get("terminal") or {}).get("tail") if isinstance(r.get("terminal"), dict) else None   # 실제 꼴: terminal.tail = 화면 줄 목록
-            ev = screen_match("\n".join(map(str, tail)) if isinstance(tail, list) else "\n".join(_strings(r)))
-            if ev:
-                return {"kind": "filter", "evidence": ev, "source": "화면"}
+        txt = screen_text(did)
+        ev = account_match(txt)
+        if ev:
+            return {"kind": "account", "evidence": ev, "source": "화면"}
+        ev = screen_match(txt)
+        if ev:
+            return {"kind": "filter", "evidence": ev, "source": "화면"}
+    return None
+
+
+def account_fix():
+    try:
+        import account_check
+        return account_check.FIX
+    except Exception:  # noqa: BLE001
+        return "사람이 그 터미널에서 'Copy to … and continue'를 고른다(Enter를 보내지 않는다)"
+
+
+def screen_text(did):
+    """워커 터미널 화면 끝(글) — 못 읽으면 빈 글."""
+    d = orca_json(["orchestration", "worker-read", "--dispatch", did, "--source", "terminal", "--limit", "80"])
+    if not d.get("ok"):
+        return ""
+    r = d.get("result") or {}
+    tail = (r.get("terminal") or {}).get("tail") if isinstance(r.get("terminal"), dict) else None   # 실제 꼴: terminal.tail = 화면 줄 목록
+    return "\n".join(map(str, tail)) if isinstance(tail, list) else "\n".join(_strings(r))
+
+
+# 계정 전환 뒤 Claude Code가 띄우는 확인 창(KF-27). 화면 끝 30줄에서만 본다(대화 속 인용과 섞이지 않게)
+ACCOUNT_RX = re.compile(r"This session belongs to another account", re.I)
+
+
+def account_match(text):
+    lines = [ln for ln in str(text or "").splitlines() if ln.strip()][-30:]
+    for ln in lines:
+        if ACCOUNT_RX.search(ln) and len(ln) < 200:
+            return " ".join(re.sub(r"^[\sⓘℹ•*>\-│|]+", "", ln).split())[:160]
     return None
 
 
@@ -772,6 +807,7 @@ def turn_stops(repo, o, rows, skip, tasks=None):
         return bool(r.get("kit_id")) and str((tasks or {}).get(r["kit_id"], {}).get("status", "")).lower() == "merged"
     found, errs = {}, {}
     live = {w["dispatch"] for w in o.get("workers") or []}
+    switched = routing.read_switches(repo)
     try:   # 일시 용량 오류로 한 번 재개시킨 기록(quota_switch.transient) {dispatch: {ts, ...}}
         import store
         resumed = store.kv_get(repo, "transient", {}) or {}
@@ -779,9 +815,18 @@ def turn_stops(repo, o, rows, skip, tasks=None):
         resumed = {}
     for m in o.get("escalations") or []:
         did = kitlib.msg_payload(m).get("dispatchId")
-        if not did or did in done or did in found or stale(did) or not errored(m) or closed(did):
+        if not did or did in switched or did in found or stale(did) or not errored(m) or closed(did):
             continue
+        if did in done and not (did in live and account_match(last_output(m.get("body")))):
+            continue   # 한도 정지로 잡힌 워커도 계정 확인 창이면 그것이 먼저다(아래 화면 확인과 같은 까닭)
         lo = last_output(m.get("body"))
+        ac = account_match(lo) if did in live else None
+        if ac:
+            # 메일은 남는다: 지금 화면을 읽을 수 있으면 화면으로 확인하고(창이 이미 넘어갔으면 끝난 일), 못 읽으면 처리 안 된 메일만 믿는다
+            scr = screen_text(did)
+            if (account_match(scr) if scr.strip() else not kitlib.msg_handled(m)):
+                found[did] = dict(info(did), kind="account", evidence=ac, source="메일 Last output", message=m.get("id"))
+            continue
         ev = screen_match(lo)
         qm = None if ev else QUOTA_SCREEN_RX.search(lo)
         if qm:
@@ -810,7 +855,14 @@ def turn_stops(repo, o, rows, skip, tasks=None):
         else:
             errs[did] = dict(info(did), message=m.get("id"), handled=kitlib.msg_handled(m))
     for did in live:
-        if did in done or did in found:
+        if did in switched or did in found:
+            continue
+        if did in done:
+            # 사용량 조회가 '한도 정지'로 잡은 워커: 계정을 바꾼 직후면 조회 값이 옛 계정 것이고, 워커는 사실 계정 확인 창에 서 있다(KF-27)
+            ac = account_match(screen_text(did))
+            if ac:
+                found[did] = dict(info(did), kind="account", evidence=ac, source="화면")
+                errs.pop(did, None)
             continue
         ts = turn_stop(did, screen=True)
         if ts:
@@ -1097,10 +1149,22 @@ def quota_stalls(repo, catalog, pol, workers, quota=None):
     모델 키가 없으면(직접 고른 agent/model) 공급자 공통 창만 본다. 한도를 못 읽으면 빈 목록."""
     if not routing.quota_cfg(pol)["enabled"]:
         return []
+    cached = quota is None
     quota = routing.read_quota(repo) if quota is None else quota
     if not quota:
         return []
     rcat = routing.resolve_catalog(catalog, routing.discover(repo, catalog))
+    out = _stalled(rcat, workers, quota)
+    if out and cached and routing.quota_age(repo) > 60:
+        # 캐시(5분)로 찾은 한도 정지는 새로 읽어 확인한다: 계정을 바꾼 직후의 캐시는 옛 계정의 값이다
+        # (현장 KF-27: 새 계정 주간 82%인데 '주간 100%'로 적고 quota_switch를 권했다)
+        fresh = routing.read_quota(repo, refresh=True)
+        if fresh:
+            out = _stalled(rcat, workers, fresh)
+    return out
+
+
+def _stalled(rcat, workers, quota):
     out = []
     for w in workers:
         if not w.get("agent"):
@@ -1227,6 +1291,10 @@ def stall_lines(s, stale_min):
         if x.get("kind") == "quota_screen":
             lines.append(f"한도 정지 {who_}: \"{x['evidence']}\" ({x.get('source', '?')}, 사용량 조회에는 안 잡힘) · {x.get('model') or x.get('agent') or '?'} → "
                          "python3 orchestration/tools/quota_switch.py (다른 구독으로 이어받기, 이 구독은 쿨다운)")
+            continue
+        if x.get("kind") == "account":
+            lines.append(f"계정 확인 창 {who_}: \"{x['evidence']}\" ({x.get('source', '?')}) — 계정 전환 뒤 이 세션이 멈춰 있다(한도 정지 아님) → "
+                         + account_fix())
             continue
         if x.get("kind") == "capacity":
             lines.append(f"용량 오류 반복 {who_}: \"{x['evidence']}\" (한 번 재개시켰는데 다시 멈췄다) · {x.get('model') or x.get('agent') or '?'} → "
@@ -1439,6 +1507,8 @@ def print_report(s, a):
         print(f"## {ln}")
     if s.get("kit_update"):
         print(f"## {s['kit_update']}")
+    if s.get("account_note"):
+        print(f"## {s['account_note']} · 켜지 않기로 정했으면 kit.yaml status.account_dialog_check: false")
     for name, g in sorted((s.get("slots") or {}).items()):
         ws = g["waiters"]
         print(f"## 슬롯 '{name}': 사용 {len(g['holders'])}/{g['n']}{g.get('note', '')} · 대기 {len(ws)}"
@@ -1521,6 +1591,13 @@ def main(argv=None):
             s["kit_update"] = kit_update.line(repo, cfg)
         except Exception:  # noqa: BLE001 — 현황은 나와야 한다
             s["kit_update"] = ""
+        s["account_note"] = ""
+        if kitlib.cfg_get(cfg, "status.account_dialog_check", True) not in (False, 0, "off", "false"):
+            try:   # 계정 확인 창 설정(KF-27): 없으면 사용자에게 켤지 묻게 한 줄. 꺼 두기로 정했으면 status.account_dialog_check: false
+                import account_check
+                s["account_note"] = account_check.note()
+            except Exception:  # noqa: BLE001
+                pass
     if a.json:
         s["stall"] = stall_lines(s, a.stale_min)
         s.pop("_cfg", None)

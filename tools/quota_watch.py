@@ -68,7 +68,7 @@ def write_state(repo, d):
     p.write_text(json.dumps(d, ensure_ascii=False, indent=1), encoding="utf-8")
 
 
-WAKE_KINDS = ("긴 명령 제한 넘김", "긴 명령", "확인 창 대기", "커밋 없음")
+WAKE_KINDS = ("긴 명령 제한 넘김", "긴 명령", "계정 확인 창", "확인 창 대기", "커밋 없음")
 
 
 def wake_lines(s, cfg):

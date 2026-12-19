@@ -874,7 +874,7 @@ def batch_unready(repo, cfg, tasks, tid, s, d, mates, force=False):
 
 def preload():
     """관문이 끝날 때까지 쓸 모듈을 먼저 읽어 둔다: 시험이 도는 사이 키트가 바뀌어도 한 관문에서 두 판이 섞이지 않게(v0.35)."""
-    import affected, handoff, harness, inttest, kit_update, light, rec, report, routing, setup, usage, worktree_sweep  # noqa: E401, F401
+    import account_check, affected, handoff, harness, inttest, kit_update, light, rec, report, routing, setup, usage, worktree_sweep  # noqa: E401, F401
 
 
 def run_one(repo, cfg, tasks, tid, a):

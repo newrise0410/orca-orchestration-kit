@@ -7,7 +7,7 @@ KITSRC="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 W="${1:-$(mktemp -d)}"; mkdir -p "$W"
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=dev@t.invalid GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=dev@t.invalid
 # 하네스 설정(tools/harness.py)이 이 장비의 실제 Claude 설정을 읽지 않게 한다(빈 설정 폴더). 측정도 대역으로
-mkdir -p "$W/hhome"; export KIT_HARNESS_HOMES="$W/hhome"; export KIT_HARNESS_MEASURE_CMD="echo '{\"usage\": {\"input_tokens\": 100, \"cache_creation_input_tokens\": 30000}}'"
+mkdir -p "$W/hhome"; export KIT_HARNESS_HOMES="$W/hhome"; export KIT_CLAUDE_HOMES=""; export KIT_HARNESS_MEASURE_CMD="echo '{\"usage\": {\"input_tokens\": 100, \"cache_creation_input_tokens\": 30000}}'"
 unset ORCA_TERMINAL_HANDLE
 export ORCA_CLI_COMMAND="$W/no-orca"; printf '#!/bin/sh\necho "{\\"ok\\":false}"; exit 1\n' > "$ORCA_CLI_COMMAND"; chmod +x "$ORCA_CLI_COMMAND"
 # 구독 CLI 대역(모델 목록만 답한다) — 라우팅 시험을 이 머신의 실제 구독과 떼어 놓는다
