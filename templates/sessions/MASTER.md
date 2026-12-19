@@ -50,7 +50,9 @@
 
 ### 2.2 장비 전체에 번지는 조작 (하기 전에 확인)
 - **계정 전환(`orca account select`)은 그 장비의 그 구독 세션을 다른 프로젝트 것까지 모두 다시 띄운다**(`--resume`). 도는 전체 시험이 끊기고, push 전 커밋이 남고, 터미널 ID가 바뀐다. 키트는 계정을 바꾸지 않는다. 사람이 바꿀 때는:
-  1. 전: `status.py --stall`에서 진행 중 워커 0·배경 시험 0(슬롯·'긴 명령' 줄 없음)을 확인하고, 같은 장비의 다른 프로젝트 세션도 다시 뜬다는 것을 사용자에게 알린다.
+  1. 전: `status.py --stall`에서 진행 중 워커 0·배경 시험 0(슬롯·'긴 명령' 줄 없음)을 확인한다. 그리고 `python3 orchestration/tools/account_check.py`로 이 장비에서 도는 Claude 세션(다른 프로젝트 것까지)과 계정 확인 창 설정을 본다 — 다른 프로젝트 세션이 있으면 사용자에게 알린다.
+     - **계정 확인 창:** 설정(`CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG`)이 없으면 바꾼 뒤 열린 Claude 세션마다 'This session belongs to another account' 창에서 멈춘다. 켤지는 사용자에게 묻는다(계정 확인을 끄는 설정이다 — 대화가 섞이면 안 되는 계정이 있으면 켜지 않는다). 정하면 `account_check.py --enable`(Claude 설정 폴더마다 넣는다. 새로 여는 세션부터).
+     - **이미 뜬 창에 Enter를 보내지 않는다**(자동 승인 금지): 기본 선택이 'Exit Claude Code'라 세션이 꺼진다. 사람이 'Copy to … and continue'를 고른다. 정지 점검이 '계정 확인 창'으로 알린다.
   2. 후: `orca terminal list`로 터미널 ID를 다시 확인하고 `kit.py bootstrap --step attach`를 다시 한다(옛 터미널 ID로 `orchestration check`를 하면 메일을 놓친다).
   3. 매니저에게 끊긴 일을 확인시킨다: push가 안 된 커밋, 다시 돌려야 할 전체 시험.
 - **세션에 `/model`을 보내면 그 계정의 새 세션 기본 모델도 바뀐다**("saved as your default for new sessions"). 그 계정에서 모델을 지정하지 않고 띄우는 세션이 모두 그 모델로 뜬다. 매니저·워커 터미널에 `/model`을 보내지 않는다. 워커의 모델은 투입 때 정하고(`setup.py`·`models.yaml`), 매니저의 모델을 바꾸려면 새 매니저 세션으로 넘긴다(2.3 `--handover`). `launch.sh`가 "모델을 지정하지 않고 띄운다"고 알리면 `kit.yaml orca.model`을 적게 한다.

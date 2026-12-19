@@ -598,6 +598,77 @@ if python3 -c 'import fcntl' 2>/dev/null; then
 c13 lock "긴 시험이 도는 관문·차례를 기다리는 관문은 키트 적용을 막지 않는다 — 도는 동안 도구가 통째로 바뀌어도 시작한 판으로 병합을 마치고, 적용이 끝나기 전에는 반영하지 않는다 · advance는 전처럼 막는다"
 else echo "  skip 업그레이드 잠금: 파일 잠금 없음"; fi
 
+echo "[kf27] v0.38.1 계정 전환 뒤 계정 확인 창(KF-27)"
+K27="$W/k27"; mkdir -p "$K27/h1" "$K27/h2" "$K27/h3"
+printf '{"model": "opus", "env": {"FOO": "1"}}\n' > "$K27/h1/settings.json"
+printf '{"env": {"CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG": "1"}}\n' > "$K27/h2/settings.json"
+check "account_check: 설정 폴더마다 계정 확인 창 설정을 본다 · --enable은 없는 곳에만 넣고 다른 키는 그대로 · 도는 세션을 프로젝트별로 묶는다 · 현황·설치 안내 줄" python3 - "$R" "$K27" <<'PY'
+import json, os, subprocess, sys
+from pathlib import Path
+R, D = Path(sys.argv[1]), Path(sys.argv[2])
+sys.path.insert(0, str(R / "orchestration/tools"))
+os.environ["KIT_CLAUDE_HOMES"] = os.pathsep.join(str(D / h) for h in ("h1", "h2", "h3", "nope"))
+os.environ.pop("CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG", None)
+import account_check as ac
+st = ac.dialog_state()
+assert list(st.values()) == [False, True, False] and ac.dialog_off() is False and "2/3" in ac.note() and "--enable" in ac.note(), (st, ac.note())
+assert ac.sessions([{"pid": 1, "cwd": "/x/orca/workspaces/alpha/r-1"}, {"pid": 2, "cwd": "/x/orca/projects/alpha"},
+                    {"pid": 3, "cwd": "/x/orca/projects/beta"}, {"pid": 4, "cwd": ""}]) == {"alpha": [1, 2], "beta": [3], "?": [4]}
+p = subprocess.run([sys.executable, str(R / "orchestration/tools/account_check.py"), "--enable", "--dry-run"], capture_output=True, text=True)
+assert p.returncode == 0 and "넣음" in p.stdout and not json.loads((D / "h1/settings.json").read_text()).get("env", {}).get(ac.ENV), p.stdout
+p = subprocess.run([sys.executable, str(R / "orchestration/tools/account_check.py"), "--enable"], capture_output=True, text=True)
+h1, h3 = json.loads((D / "h1/settings.json").read_text()), json.loads((D / "h3/settings.json").read_text())
+assert p.returncode == 0 and h1 == {"model": "opus", "env": {"FOO": "1", ac.ENV: "1"}} and h3 == {"env": {ac.ENV: "1"}} and "이미" in p.stdout, (p.stdout, h1, h3)
+assert ac.dialog_off() is True and ac.note() == ""
+os.environ["KIT_CLAUDE_HOMES"] = ""
+assert ac.note() == "" and ac.dialog_off() is None
+PY
+check "정지 점검: 계정 확인 창(화면·메일 Last output)은 한도 정지·확인 창 대기보다 먼저 · quota_switch로 넘기지 않는다 · 캐시로 찾은 한도 정지는 새로 읽어 확인한다" python3 - "$R" <<'PY'
+import sys, time
+from pathlib import Path
+R = Path(sys.argv[1])
+sys.path.insert(0, str(R / "orchestration/tools"))
+import status, routing
+DLG = ["", "  This session belongs to another account", "  ❯ 1. Exit Claude Code", "    2. Copy to this account and continue", ""]
+def fake(args):
+    if "--source" in args:
+        did = args[args.index("--dispatch") + 1]
+        return {"ok": True, "result": {"terminal": {"tail": DLG if did in ("d1", "d2") else ["$ pytest", "3 passed"]}}}
+    return {"ok": True, "result": {"transcript": {"messages": []}}}
+status.orca_json = fake
+w = lambda did: {"dispatch": did, "kit_id": "T-" + did, "title": "T-" + did, "state": "running", "liveness": "alive", "attention": [], "last_commit": None, "workspace": ""}
+o = {"workers": [w("d1"), w("d2"), w("d3")], "escalations": [], "by_dispatch": {d: w(d) for d in ("d1", "d2", "d3")}, "mail": {}}
+found, errs = status.turn_stops(R, o, {}, {"d2"}, {})
+k = {x["dispatch"]: x["kind"] for x in found}
+assert k == {"d1": "account", "d2": "account"}, k        # d2는 사용량 조회가 '한도 정지'로 잡은 워커
+assert status.account_match("\n".join(DLG)) and not status.account_match("검토 대상 글: This session belongs to another account 라는 창이 …" + "x" * 200)
+s = {"orca": dict(o, workers=[dict(w("d2"), human_wait={"evidence": "waitingOnHuman", "text": ""})]), "turn_stops": found, "quota_stalls": [],
+     "ready": [], "gates_ready": [], "_cfg": {}}
+lines = status.stall_lines(s, 60)
+assert any(ln.startswith("계정 확인 창 T-d1 (d1)") and "Copy to" in ln and "Enter" in ln for ln in lines), lines
+assert not any(ln.startswith(("한도 정지", "확인 창 대기")) for ln in lines), lines
+# 메일(errored escalation)의 Last output에 창이 찍혀 있어도 계정 확인 창
+m = {"id": "m1", "subject": "Worker stopped on an error", "body": "ended its turn on an error\nLast output:\n" + "\n".join(DLG), "payload": {"dispatchId": "d3"}}
+status.orca_json = lambda a: {"ok": False} if "--source" in a else {"ok": True, "result": {"transcript": {"messages": []}}}   # 화면을 못 읽으면 처리 안 된 메일을 믿는다
+found2, _ = status.turn_stops(R, dict(o, escalations=[m]), {}, set(), {})
+assert {x["dispatch"]: x["kind"] for x in found2}.get("d3") == "account", found2
+status.orca_json = lambda a: {"ok": True, "result": {"transcript": {"messages": []}, "terminal": {"tail": ["$ pytest", "3 passed"]}}}
+found3, errs3 = status.turn_stops(R, dict(o, escalations=[m]), {}, set(), {})
+assert not found3 and not errs3, (found3, errs3)     # 화면에 창이 없다: 이미 넘어갔다(남은 메일로 다시 알리지 않는다)
+# 캐시로 찾은 한도 정지는 새로 읽어 확인한다(계정을 바꾼 직후의 캐시는 옛 계정 값)
+calls = []
+full = {"claude": {"status": "ok", "windows": {"weekly": {"used": 100.0, "resets": time.time() + 86400, "minutes": 10080}}}}
+fresh = {"claude": {"status": "ok", "windows": {"weekly": {"used": 82.0, "resets": time.time() + 86400, "minutes": 10080}}}}
+routing.read_quota = lambda repo, refresh=False, **kw: (calls.append(refresh), fresh if refresh else full)[1]
+routing.quota_age = lambda repo: 120
+cat, pol = routing.load(R)
+pol.setdefault("routing", {}).setdefault("quota", {})["enabled"] = True
+ws = [{"dispatch": "d9", "agent": "claude", "kit_id": "T-9"}]
+assert status.quota_stalls(R, cat, pol, ws) == [] and calls == [False, True], calls
+calls.clear(); routing.quota_age = lambda repo: 10
+assert status.quota_stalls(R, cat, pol, ws) and calls == [False], calls     # 방금 읽은 캐시면 그대로 믿는다
+PY
+
 # 시험 묶음 실행기: 떨어진 것·도중에 끝난 묶음을 통과로 세지 않는다 · CI가 모든 묶음을 돌린다
 mkdir -p "$K13/run/smoke"; cp "$KITSRC/tests/smoke.sh" "$K13/run/"
 printf 'echo "  ok   a"; echo; echo "결과: 통과 3 · 실패 0  (x)"\n' > "$K13/run/smoke/a.sh"

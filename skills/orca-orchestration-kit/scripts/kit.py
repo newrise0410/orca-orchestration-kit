@@ -255,6 +255,13 @@ def machine_check():
                   "여러 워커를 돌릴 장비면 미리 올린다: sudo sysctl fs.inotify.max_user_instances=512 (재부팅 뒤에도: /etc/sysctl.d/에 같은 줄)")
         if ln:
             out.append(ln)
+    try:   # 계정 확인 창 설정(KF-27): 계정을 바꾸면 열린 Claude 세션이 멈춘다 — 켤지는 사용자가 정한다
+        import account_check
+        ln = account_check.note()
+        if ln:
+            out.append(ln)
+    except Exception:  # noqa: BLE001 — 설치는 이것 때문에 멈추지 않는다
+        pass
     return out
 
 
