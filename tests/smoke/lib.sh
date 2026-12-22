@@ -110,6 +110,22 @@ if cmd == "orchestration task-create":
 if cmd == "orchestration worker-start":
     n = sum(1 for ln in open(os.environ.get("FAKE2_LOG", os.devnull)) if ln.startswith("orchestration worker-start"))
     out({"dispatchId": "ctx_ab%05d" % n, "taskId": arg("--task") or "task_mgr"})
+if cmd == "orchestration worker-show":
+    w = next((x for x in load("FAKE2_WORKERS", []) if x.get("dispatchId") == arg("--dispatch")), None)
+    if w:
+        out(w)
+if cmd == "orchestration run-show":
+    out({"run": {"id": arg("--id"), "coordinator_handle": load("FAKE2_RUNS", {}).get(arg("--id"))}})
+if cmd == "orchestration run-current":
+    out({"runId": os.environ.get("FAKE2_BOUND") or None})
+if cmd == "orchestration run-use":
+    out({"runId": arg("--id")})
+if cmd == "terminal list" and os.environ.get("FAKE2_TERMS"):
+    out({"terminals": [{"handle": h} for h in load("FAKE2_TERMS", [])]})
+if cmd == "terminal close" and os.environ.get("FAKE2_TERMS"):
+    if arg("--terminal") in load("FAKE2_STUCK", []):
+        print(json.dumps({"ok": False, "error": {"message": "terminal_handle_stale"}})); sys.exit(1)
+    json.dump([h for h in load("FAKE2_TERMS", []) if h != arg("--terminal")], open(os.environ["FAKE2_TERMS"], "w"))
 if cmd in ("orchestration worker-abandon", "orchestration worker-release", "terminal close", "orchestration send", "orchestration reply", "repo add"):
     out({"id": "msg_out0001"})
 if cmd == "worktree list":

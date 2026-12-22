@@ -6,7 +6,7 @@
 #   module: core(항상) / run(실행 격리) / ros2(ROS 2 프로필)  (검토 단계 review는 kit.py가 kit.yaml·docs/README.md에 렌더링)
 #   render: true면 {{...}}를 채운다. keep: 설치 때 남겨 둘 자리표시자(부트스트랩에서 채움)
 #   mode:  실행 권한 등 (기본 644)
-version: 0.38.1
+version: 0.38.2
 auto_update: true    # false로 바꿔 main에 올리면 자동 업데이트(tools/kit_update.py)를 켠 모든 설치본이 이 판을 스스로 적용하지 않는다(결함이 드러난 판을 멈출 때)
 
 files:

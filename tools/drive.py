@@ -52,6 +52,32 @@ def orca(args, timeout=60):
         return {"ok": False, "error": {"message": str(e)[:200]}}
 
 
+def ensure_bound(wr, term, log):
+    """이 터미널이 작업 Run에 묶여 있게 한다 → '' 또는 멈출 까닭.
+    drive.py는 그 일만 하는 전용 터미널에서 돈다. 묶이지 않았으면 스스로 run-use를 한다 — 상주 매니저를 내리고 새 터미널에서
+    띄웠더니 판단 세션 투입이 매번 'worker-start needs the coordinator bound to the Run'으로 실패했다(현장).
+    다른 살아 있는 터미널이 그 Run을 쥐고 있으면 가져오지 않는다(매니저를 내리지 않고 띄웠다: 메일을 둘이 나눠 받는다)."""
+    if not term:
+        return ""          # Orca 터미널 밖(시험·예약 실행): 묶을 대상이 없다
+    cur = orca(["orchestration", "run-current"])
+    if (cur.get("result") or {}).get("runId") == wr:
+        return ""
+    holder = str((((orca(["orchestration", "run-show", "--id", wr, "--full"]).get("result") or {}).get("run")) or {}).get("coordinator_handle") or "")
+    if holder and holder != term:
+        tl = orca(["terminal", "list", "--limit", "1000"])
+        live = {str(t.get("handle")) for t in (tl.get("result") or {}).get("terminals") or []} if tl.get("ok") else None
+        if live is None or holder in live:
+            return (f"작업 Run {wr}을 다른 터미널 {holder}가 쥐고 있다(상주 매니저가 살아 있나?) → 그 세션을 내린 뒤"
+                    f"(인계 메모 → 터미널 닫기) 다시 띄운다. 그 터미널이 매니저가 아니면: orca orchestration run-use --id {wr} 뒤 drive.py")
+    r = orca(["orchestration", "run-use", "--id", wr])
+    if not r.get("ok"):
+        log(f"작업 Run {wr}에 이 터미널을 묶지 못했다({(r.get('error') or {}).get('message') or '?'}) — 판단 세션 투입이 실패한다. "
+            f"orca orchestration run-use --id {wr} 를 손으로 한 뒤 다시 띄운다")
+        return ""
+    log(f"이 터미널({term})을 작업 Run {wr}에 묶었다(run-use)")
+    return ""
+
+
 def run(args, cwd, merge=False):
     """merge=True: stdout·stderr를 나온 순서대로 한 줄기로 받는다(작업별 머리 줄과 실패 사유의 순서가 필요할 때)."""
     if merge:
@@ -896,6 +922,12 @@ def main(argv=None):
         if not wr:
             print("kit.yaml orca.work_run이 비어 있다(--create-run을 주거나 orca orchestration run-create 뒤 적는다)", file=sys.stderr)
             return 1
+        term = os.environ.get("ORCA_TERMINAL_HANDLE", "")
+        if not a.dry_run:
+            why = ensure_bound(wr, term, stamp)
+            if why:
+                print(why, file=sys.stderr)
+                return 3
         with kitlib.locked(repo, "drive", dry=a.dry_run):
             r = tick(repo, cfg, dry=a.dry_run, log=stamp, replay=a.replay)
         a.replay = False   # 한 번만(시작점은 상태에 남는다)
@@ -906,7 +938,6 @@ def main(argv=None):
             return 0
         if r == "done" and kitlib.cfg_get(cfg, "drive.exit_when_done", True):
             return 0
-        term = os.environ.get("ORCA_TERMINAL_HANDLE", "")
         wait = int(kitlib.cfg_get(cfg, "drive.tick_s", 300) or 300)
         if not term:
             time.sleep(min(wait, 30))        # Orca 터미널 밖: 짧게 쉬고 다시 본다

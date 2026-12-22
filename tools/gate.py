@@ -58,7 +58,9 @@ from approval import tip  # noqa: E402
 
 
 def git(repo, *args, check=True):
-    p = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True)
+    # 경로를 따옴표·8진 이스케이프 없이 받는다(KF-21: 한글 파일 이름이 pretest ignore·모듈 판별에 맞지 않아 사전 시험이 전체로 돌았다).
+    # 경로를 내는 git 명령(diff --name-only·status --porcelain·ls-tree)을 부르는 곳이 여럿이라 여기서 한 번에 켠다
+    p = subprocess.run(["git", "-C", str(repo), "-c", "core.quotePath=false", *args], capture_output=True, text=True)
     if check and p.returncode != 0:
         raise RuntimeError(f"git {' '.join(args)}: {(p.stderr or p.stdout).strip()}")
     return p.stdout.strip() if check else p
@@ -587,6 +589,29 @@ def killed(rc):
     return rc < 0 or rc > 128
 
 
+def env_retry(repo, cfg, wt, name, cmd, res, limit, logdir, slot, module="", who=""):
+    """단계 결과 res=(rc, sec, log, out)가 실행 환경 불일치(env_mismatch)면 flow.gate.env_reset_cmd를 한 번 돌리고 그 단계를 다시 돈다
+    → (rc, sec, log, out, 남은 불일치 파일 | ''). 단독 관문만 하던 일을 통합 시험(--full)·묶음 관문도 한다
+    (KF-26: 통합 시험이 옛 컨테이너를 그대로 써 build가 1초 만에 떨어졌다)."""
+    rc, sec, log, out = res
+    miss = env_mismatch(wt, cmd, rc, out)
+    reset = str(kitlib.cfg_get(cfg, "flow.gate.env_reset_cmd", "") or "").strip()
+    if not miss or not reset:
+        return rc, sec, log, out, miss
+    rcmd = reset.replace("{module}", shlex.quote(module)).replace("{worktree}", shlex.quote(str(wt)))
+    print(f"[참고] {who}: {name}가 rc 127인데 {miss}는 워크트리에 있다 — 실행 환경이 옛 경로를 보는 것으로 보고 "
+          f"flow.gate.env_reset_cmd를 한 번 돌린 뒤 다시 돌린다 · 앞 로그 {log}", flush=True)
+    rr, _s, _l, _o = stage(repo, wt, f"{name}-env-reset", rcmd, limit, logdir, False)
+    kitlib.log_event(repo, "gate", who, stage="env-reset", text=f"{name} rc 127 · {miss} · 재기동 rc {rr}")
+    rc, sec, log, out = stage(repo, wt, name, cmd, limit, logdir, slot)
+    return rc, sec, log, out, env_mismatch(wt, cmd, rc, out)
+
+
+def env_hint(cfg):
+    return ("" if str(kitlib.cfg_get(cfg, "flow.gate.env_reset_cmd", "") or "").strip() else
+            " · 자동으로 하려면 kit.yaml flow.gate.env_reset_cmd에 그 명령을 적는다({module}·{worktree} 자리)")
+
+
 def stage(repo, wt, name, cmd, limit, logdir, slot):
     """명령 하나를 run_logged로. (rc, 초, 로그 경로, 출력 끝)"""
     log = logdir / f"{name}.log"
@@ -1042,7 +1067,7 @@ def run_one(repo, cfg, tasks, tid, a):
             git(wt, "clean", "-fdq")                           # 추적 안 된 것만(무시되는 빌드 산출물은 남긴다)
         m = git(wt, "merge", "-q", "--no-ff", s, "-m", f"[G] Merge {src} → {dst}{co}", check=False)
         if m.returncode != 0:
-            files = git(wt, "diff", "--name-only", "--diff-filter=U", check=False).stdout.split()
+            files = [x for x in git(wt, "diff", "--name-only", "--diff-filter=U", check=False).stdout.splitlines() if x]   # 공백이 든 이름도 한 줄
             git(wt, "merge", "--abort", check=False)
             return stop(3, f"충돌 {src} → {dst}: " + (", ".join(files[:8]) or (m.stderr or m.stdout).strip()[:200]))
         head = git(wt, "rev-parse", "HEAD")
@@ -1099,23 +1124,12 @@ def run_one(repo, cfg, tasks, tid, a):
                 kitlib.log_event(repo, "pretest", tid, stage="scope-mismatch", text=f"rc {rc} · {sc.get('cmd', '')[:120]}")
                 sc = dict(sc, full=True, cmd=test, tests=[], why="좁힌 명령이 시험을 돌리지 않았다")
                 rc, sec, log, out = stage(repo, wt, name, test, limit, logdir, slot)
-            miss = env_mismatch(wt, cmd, rc, out)
+            rc, sec, log, out, miss = env_retry(repo, cfg, wt, name, cmd, (rc, sec, log, out), limit, logdir, slot,
+                                                module=str(t.get("module") or ""), who=tid)
             if miss:
-                reset = str(kitlib.cfg_get(cfg, "flow.gate.env_reset_cmd", "") or "").strip()
-                if reset:
-                    rcmd = reset.replace("{module}", shlex.quote(str(t.get("module") or ""))).replace("{worktree}", shlex.quote(str(wt)))
-                    print(f"[참고] {tid}: {name}가 rc 127인데 {miss}는 워크트리에 있다 — 실행 환경이 옛 경로를 보는 것으로 보고 "
-                          f"flow.gate.env_reset_cmd를 한 번 돌린 뒤 다시 돌린다 · 앞 로그 {log}")
-                    rr, _s, rlog, _o = stage(repo, wt, f"{name}-env-reset", rcmd, limit, logdir, False)
-                    kitlib.log_event(repo, "gate", tid, stage="env-reset", text=f"{name} rc 127 · {miss} · 재기동 rc {rr}")
-                    rc, sec, log, out = stage(repo, wt, name, cmd, limit, logdir, slot)
-                    miss = env_mismatch(wt, cmd, rc, out)
-                if miss:
-                    return stop(6, f"{name}가 rc 127(명령을 찾지 못함)인데 {miss}는 관문 워크트리({wt})에 있다 — 구현 탓이 아니라 실행 환경 불일치다"
-                                   f"(컨테이너가 옛 워크트리 경로를 마운트하는 등). 환경을 이 워크트리로 다시 띄운 뒤 관문을 다시 부른다"
-                                   + ("" if str(kitlib.cfg_get(cfg, "flow.gate.env_reset_cmd", "") or "").strip() else
-                                      " · 자동으로 하려면 kit.yaml flow.gate.env_reset_cmd에 그 명령을 적는다({module}·{worktree} 자리)")
-                                   + f" · 로그 {log}\n" + "\n".join(out.splitlines()[-4:]))
+                return stop(6, f"{name}가 rc 127(명령을 찾지 못함)인데 {miss}는 관문 워크트리({wt})에 있다 — 구현 탓이 아니라 실행 환경 불일치다"
+                               f"(컨테이너가 옛 워크트리 경로를 마운트하는 등). 환경을 이 워크트리로 다시 띄운 뒤 관문을 다시 부른다"
+                               + env_hint(cfg) + f" · 로그 {log}\n" + "\n".join(out.splitlines()[-4:]))
             if killed(rc):   # 사람이 멈췄거나 메모리가 모자라 죽었다: 시험 결과가 아니다 → 다시 돌리거나 기준과 견주지 않고 알린다
                 return stop(1, f"{name} 실패(rc {rc}, 신호로 끝남, {sec:.0f}초) · HEAD {head[:9]} · 로그 {log} — 시험 결과가 아니다(손으로 멈춤·메모리 부족)")
             if rc not in (0, 124, 126, 127) and name == "test" and tmp_vanished(log):
@@ -1243,7 +1257,7 @@ def run_one(repo, cfg, tasks, tid, a):
             # 체크아웃에 커밋 안 된 변경이 있어도, 관문이 바꾼 파일과 겹치지 않으면 빨리 감기로 반영한다.
             # main이 매니저 체크아웃이면 도구가 쓰는 상태 파일(tasks.yaml·실적 기록)이 늘 바뀌어 있다 — 전부 막으면 체계 작업 관문이 돌 수 없다
             dirty = {ln[3:].split(" -> ")[-1].strip('"') for ln in git(w, "status", "--porcelain", "--untracked-files=no").splitlines() if len(ln) > 3}
-            touched = set(git(repo, "diff", "--name-only", d, new).split())
+            touched = {x for x in git(repo, "diff", "--name-only", d, new).splitlines() if x}
             clash = sorted(dirty & touched)
             if clash:
                 return stop(4, f"{dst}가 체크아웃된 {w}에 관문이 바꾼 파일의 커밋 안 된 변경이 있다: {', '.join(clash[:5])} "
@@ -1420,6 +1434,10 @@ def run_batch(repo, cfg, tasks, tids, a, emit=None):
             failed = None
             for n, c, sl in runs:
                 rc, sec, log, out = stage(repo, wt, n, c, limit, logdir, sl)
+                rc, sec, log, out, miss = env_retry(repo, cfg, wt, n, c, (rc, sec, log, out), limit, logdir, sl,
+                                                    module=dst.split("/", 1)[1] if "/" in dst else "", who="+".join(ids))
+                if miss:
+                    say(f"{n}: rc 127인데 {miss}는 관문 워크트리에 있다 — 실행 환경 불일치(구현 탓 아님). 환경을 다시 띄운 뒤 관문을 다시 부른다{env_hint(cfg)}")
                 if n == "test" and rc != 0 and bsc and not bsc["full"] and not killed(rc) and (no_tests_ran(log) or no_test_output(log)):
                     say(f"좁힌 시험 명령이 시험을 돌리지 않았다(rc {rc}) → 전체 시험으로 다시 돈다 · 앞 로그 {log}")
                     rc, sec, log, out = stage(repo, wt, n, test, limit, logdir, sl)
@@ -1557,8 +1575,14 @@ def run_full(repo, cfg, branch, a):
             if not c:
                 continue
             r, sec, lg, out = stage(repo, wt, n, c, limit, logdir, sl)
+            r, sec, lg, out, miss = env_retry(repo, cfg, wt, n, c, (r, sec, lg, out), limit, logdir, sl,
+                                              module=branch.split("/", 1)[1] if "/" in branch else "", who=f"full:{branch}")
             print(f"{n}: {'통과' if r == 0 else f'실패(rc {r})'} {sec:.0f}초 · 로그 {lg}")
             log = str(lg)
+            if miss:     # 구현 탓이 아니다 → 실패(1)가 아니라 중단(2)으로, 그 까닭을 적어 매니저가 반영을 의심하지 않게
+                rc, fail = 2, (f"{n} rc {r}: 실행 환경 불일치 — {miss}는 워크트리에 있는데 명령을 찾지 못했다(컨테이너가 옛 경로를 보는 등). "
+                               f"환경을 다시 띄운 뒤 gate.py --full {branch}{env_hint(cfg)}")
+                break
             if r != 0:
                 rc, fail = (2 if killed(r) else 1), f"{n} rc {r}\n" + "\n".join(out.splitlines()[-10:])
                 break

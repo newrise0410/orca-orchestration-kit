@@ -295,7 +295,9 @@ def cmd_stats(a):
             s, n = lv.get((k, b), (0, 0))
             cells.append(f"{s / n:4.2f} ({n:2d})" if n else "    -     ")
         print(f"{k:20} {cnt.get(k, 0):4}  " + "   ".join(cells))
-    print("(칸: 평균 결과 점수 1=한 번에 머지, 0.6=검토 지적 뒤 머지, 0=다시 띄움. 괄호는 건수)")
+    # 점수 산식은 routing.outcomes: 단순 1/0.6/0이 아니다 — 보완 투입의 앞 회차 0.5, 검토 판정(route_feedback.tsv)이 그 투입의 점수를 덮는다(KF-135)
+    print("(칸: 평균 결과 점수 1=한 번에 머지 · 0.6=검토 지적 뒤 머지 · 0.5=보완 투입의 앞 회차 · 0=다시 띄움/되돌림 · "
+          "검토 판정 점수가 있으면 그 투입은 그 값. 괄호는 건수, 한도 전환으로 멈춘 투입은 빼고 센다)")
     jcfg = routing.jev_cfg(pol)
     jo = [o for o in outs if o.get("jev")]
     if jcfg.get("enabled") or jo:

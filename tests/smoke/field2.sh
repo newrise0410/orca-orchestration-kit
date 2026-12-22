@@ -2202,6 +2202,35 @@ PY
  wait
  "$ST" --order test - > /dev/null; test -e "$SD/test.order" && echo left >> "$K10/order-set")
 check "slot.sh --order: 같은 부류 안에서는 지정한 작업이 그 순서로 먼저 받는다(적히지 않은 것은 뒤에 온 순서) · 대기는 몇 번째·바로 앞을 적는다 · 현황도 같은 차례 · --order <이름>은 순서와 줄을 보이고 -는 지운다(KF: heavy 순서)" bash -c 'test "$(tr "\n" " " < "$0/order2")" = "R-1 R-2 R-9 " && grep -q "지정 순서: R-1 R-2" "$0/order-set" && ! grep -q left "$0/order-set" && grep -q "차례 [0-9]번째.* · 지정 순서 2번" "$0/r2.err" && grep -q "대기: R-9 (worker" "$0/order-show" && grep -qF "['"'"'R-1'"'"', '"'"'R-2'"'"', '"'"'R-9'"'"'] ['"'"'R-1'"'"', '"'"'R-2'"'"']" "$0/state2"' "$K10"
+# KF-21: 관문이 읽는 변경 목록의 한글 파일 이름이 따옴표·8진 이스케이프로 오지 않는다(core.quotePath를 관문 git 호출 전부에서 끈다)
+K21="$W/kf21"; rm -rf "${K21:?}"; git init -q "$K21" && git -C "$K21" -c user.name=t -c user.email=t@t commit -q --allow-empty -m init
+mkdir -p "$K21/문서" "$K21/api"; echo a > "$K21/문서/설명.md"; echo b > "$K21/api/한글 파일.py"
+git -C "$K21" add -A && git -C "$K21" -c user.name=t -c user.email=t@t commit -q -m two
+o=$(python3 - "$T" "$K21" <<'PY' 2>&1
+import sys; sys.path.insert(0, sys.argv[1])
+import gate
+names = gate.git(sys.argv[2], "diff", "--name-only", "HEAD~1", "HEAD").splitlines()
+assert sorted(names) == ["api/한글 파일.py", "문서/설명.md"], names
+cfg = {"flow": {"pretest": {"scope": "affected"}}, "modules": []}
+sc = gate.pretest_scope(cfg, {}, gate.FsTree(sys.argv[2]), ["문서/설명.md"], "pytest", "")
+assert not sc["full"], sc
+print("ok")
+PY
+)
+check "관문 git(KF-21): 한글·공백 파일 이름을 따옴표 없이 읽어 문서 변경은 pretest ignore(**/*.md)에 맞는다" test "$o" = ok
+# KF-19: Orca 워커 브랜치는 <사용자>/<id 소문자>(검토 -rv, 보완 -retry-N) — 그래도 지정 순서의 작업 ID로 읽는다
+for b in u/r-9 u/r-2-rv u/r-1-retry-2; do git -C "$K10/r" worktree add -q "$K10/w-${b//\//_}" -b "$b" 2>/dev/null; done
+(cd "$K10/r"; export KIT_SLOT_POLL=0.3; L="$K10/order3"; : > "$L"
+ "$ST" --order test R-1 R-2 > /dev/null 2>&1
+ "$ST" test -- sleep 4 2>/dev/null & sleep 0.6
+ (cd "$K10/w-u_r-9" && exec "$ST" test -- sh -c "echo R-9 >> $L") 2>/dev/null & waits10 1
+ (cd "$K10/w-u_r-2-rv" && exec "$ST" test -- sh -c "echo R-2 >> $L") 2>/dev/null & waits10 2
+ (cd "$K10/w-u_r-1-retry-2" && exec "$ST" test -- sh -c "echo R-1 >> $L") 2>/dev/null & waits10 3
+ sleep 0.8
+ "$ST" --order test > "$K10/order-show3" 2>&1
+ wait
+ "$ST" --order test - > /dev/null)
+check "slot.sh --order(KF-19): Orca 워커 브랜치(<사용자>/r-1-retry-2 · r-2-rv)에서도 작업 ID를 읽어 지정 순서대로 받는다(대소문자 무시)" bash -c 'test "$(tr "\n" " " < "$0/order3")" = "R-1 R-2 R-9 " && grep -q "대기: R-9 (worker" "$0/order-show3"' "$K10"
 (cd "$K10/r"; export KIT_SLOT_POLL=0.3
  "$ST" test -- sleep 6 2>/dev/null & sleep 0.6
  (cd "$K10/wt" && exec "$ST" test -- sh -c "date +%s > $K10/up" 2>/dev/null) & p=$!; waits10 1

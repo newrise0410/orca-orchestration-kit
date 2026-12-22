@@ -8,7 +8,7 @@
 #   차례: 병합 관문(KIT_SLOT_CLASS=gate) → 사전 시험(check) → 그 밖(worker), 같은 부류는 온 순서. kit.yaml flow.slot_age_min(기본 90)분 넘게 기다린 것은
 #     관문과 같은 부류로 올린다(관문이 이어져도 워커가 끝없이 밀리지 않게. 0이면 올리지 않는다)
 #   지정 순서: slot.sh --order <이름> <ID> <ID> … 로 적으면 같은 부류 안에서는 그 작업들이 적힌 순서로 먼저 받는다(적히지 않은 것은 그 뒤에 온 순서).
-#     slot.sh --order <이름> 은 지금 순서와 줄을 보이고, slot.sh --order <이름> - 는 지운다. 작업 ID는 워크트리 브랜치(req/<ID>, 검토는 <ID>-RV…)에서 읽는다
+#     slot.sh --order <이름> 은 지금 순서와 줄을 보이고, slot.sh --order <이름> - 는 지운다. 작업 ID는 워크트리 브랜치(req/<ID> 또는 Orca의 <사용자>/<id>, 검토 -rv·보완 -retry-·이어받기 -handoff- 꼬리는 뗀다)에서 읽고 대소문자는 보지 않는다
 #     (마스터가 정한 heavy 순서를 빈자리가 날 때마다 손으로 지키던 것). 기다리는 동안 차례가 바뀌면 몇 번째인지·바로 앞이 누구인지 적는다
 #   --max-load N (또는 KIT_SLOT_MAX_LOAD): 장비의 load average(1분)가 N보다 높으면 내려갈 때까지 시작을 미룬다(같은 장비의 다른
 #     프로젝트 부하로 타이밍에 민감한 시험이 헛실패하는 것을 줄인다). KIT_SLOT_LOAD_WAIT초(기본 1800)를 넘기면 알리고 그대로 시작한다.
@@ -70,12 +70,18 @@ class=${KIT_SLOT_CLASS:-worker}; tag=${KIT_SLOT_TAG:--}
 case "$class" in gate|check) ;; *) class=worker ;; esac
 unset KIT_SLOT_CLASS KIT_SLOT_TAG       # 감싼 명령이 안에서 slot.sh를 또 부르면 그것은 그것대로 정한다
 cmd="$*"; cmd=${cmd//$'\n'/ }
-# 지정 순서에 쓰는 작업 ID: 관문·사전 시험은 꼬리표(gate:<ID>)에서, 워커는 워크트리 브랜치(req/<ID>, 검토 req/<ID>-RV…)에서
+# 지정 순서에 쓰는 작업 ID: 관문·사전 시험은 꼬리표(gate:<ID>)에서, 워커는 워크트리 브랜치에서.
+# 브랜치는 req/<ID>(손으로 만든 워크트리)이거나 Orca가 만든 <사용자>/<id>(launch.py가 작업 제목을 소문자로 바꿔 이름을 짓는다:
+# r-sim-013, 검토 r-sim-013-rv, 보완 r-sim-013-retry-2, 이어받기 r-sim-013-handoff-x). 전에는 req/만 벗겨 Orca 워커는 하나도 맞지 않았다(KF-19).
+# 대소문자는 보지 않는다(지정 순서 파일과 비교할 때 둘 다 대문자로)
+upper() { printf '%s' "$1" | tr '[:lower:]' '[:upper:]'; }
 wid=""
 case "$tag" in *:*) wid=${tag#*:} ;; esac
 if [ -z "$wid" ]; then
-  wid=$(git symbolic-ref --short -q HEAD 2>/dev/null || true); wid=${wid#req/}; wid=${wid%%-RV*}
+  wid=$(git symbolic-ref --short -q HEAD 2>/dev/null || true); wid=${wid##*/}
+  wid=${wid%%-[Rr][Vv]}; wid=${wid%%-[Rr][Vv]-*}; wid=${wid%%-retry-*}; wid=${wid%%-handoff-*}
 fi
+wid=$(upper "$wid")
 [ -n "$wid" ] || wid=-
 poll=${KIT_SLOT_POLL:-5}
 pstart() {  # 프로세스 시작 표식(Linux: 부팅 뒤 틱, 그 밖: ps의 시작 시각). 같은 pid라도 다른 프로세스면 다르다
@@ -106,7 +112,7 @@ opos() {    # opos <작업 ID> → 지정 순서(<이름>.order)의 자리(1부�
   if [ -n "$1" ] && [ "$1" != - ] && [ -s "$dir/$name.order" ]; then
     while IFS= read -r x || [ -n "$x" ]; do
       x=${x%%[[:space:]]*}; [ -n "$x" ] || continue
-      i=$((i + 1)); [ "$x" = "$1" ] && { printf '%s' "$i"; return; }
+      i=$((i + 1)); [ "$(upper "$x")" = "$(upper "$1")" ] && { printf '%s' "$i"; return; }
     done < "$dir/$name.order"
   fi
   printf 99999
