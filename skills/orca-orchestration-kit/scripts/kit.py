@@ -648,6 +648,41 @@ def run_orca(args, dry):
     return p.stdout
 
 
+def orca_json(args):
+    """읽기 전용 Orca 조회 → result(dict). 실패면 None. 명령 줄을 찍지 않는다."""
+    try:
+        p = subprocess.run([orca_cmd(), *args, "--json"], capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if p.returncode != 0:
+        return None
+    try:
+        r = json.loads(p.stdout or "{}").get("result")
+    except ValueError:
+        return None
+    return r if isinstance(r, dict) else None
+
+
+def run_coordinator(rid):
+    """그 Run을 지금 쥔 터미널(run-show의 coordinator_handle). 모르면 ''."""
+    r = orca_json(["orchestration", "run-show", "--id", rid, "--full"]) if rid else None
+    return str(((r or {}).get("run") or {}).get("coordinator_handle") or "")
+
+
+def live_terminals():
+    """살아 있는 Orca 터미널 핸들 집합. 조회하지 못하면 None."""
+    r = orca_json(["terminal", "list", "--limit", "1000"])
+    if r is None:
+        return None
+    return {str(t.get("handle")) for t in r.get("terminals") or [] if t.get("handle")}
+
+
+def dispatch_terminal(did):
+    """그 dispatch의 터미널(worker-show). 모르면 ''."""
+    r = orca_json(["orchestration", "worker-show", "--dispatch", did]) if did and not did.startswith("<") else None
+    return str((r or {}).get("terminal") or "")
+
+
 HANDOFF_DIR = "orchestration/state/handoff"
 
 
@@ -672,7 +707,7 @@ def handover_block(mr, wr, memo_path):
             if memo_path else "인계 메모는 없다(앞 세션이 쓰지 못하고 끝났다). `orchestration/state/issues.md` 끝 30줄과 최근 커밋으로 파악한다.")
     return f"""# 인수 기동 (매니저 교체) — 처음 기동 절차 대신 이것을 한다
 
-당신은 앞 매니저 세션의 일을 이어받는 **새 매니저**다. 앞 세션은 닫혔다. `procedures/manager-start.md`는 읽지 않는다(Run·`int/common`은 이미 있다).
+당신은 앞 매니저 세션의 일을 이어받는 **새 매니저**다. 앞 세션은 교체 도구가 닫는다(못 닫으면 마스터가 닫는다). `procedures/manager-start.md`는 읽지 않는다(Run·`int/common`은 이미 있다).
 1. **작업 Run은 새로 만들지 않는다.** `orca orchestration run-use --id {wr}`. 거부되면 만들지 말고 마스터에 `--type question`으로 알린다(Run이 바뀌면 진행 중 워커의 보고가 갈 곳을 잃는다).
 2. {memo}
 3. `python3 orchestration/tools/status.py` 한 번으로 진행 중 워커·투입 가능·미처리 메일·사용자 결정 대기를 본다. `tasks.yaml`·`kit.yaml`을 통째로 읽지 않는다.
@@ -685,35 +720,55 @@ def handover_block(mr, wr, memo_path):
 """
 
 
-def close_old_manager(orca, mr, dry):
-    """앞 매니저의 터미널을 닫는다(두 세션이 같은 작업 Run 메일을 나눠 받지 않게). 못 찾거나 이미 닫혔으면 알리고 넘어간다."""
+def close_old_manager(orca, mr, dry, hint="", keep=()):
+    """앞 매니저의 터미널을 닫는다(두 세션이 같은 작업 Run 메일을 나눠 받지 않게) → 아직 살아 있는 앞 터미널 목록([]면 닫힘).
+    대상: 새 매니저를 띄우기 **전에** 작업 Run을 쥐고 있던 터미널(hint, run-show의 coordinator_handle)과 kit.yaml 앞 dispatch의 터미널.
+    dispatch의 terminal 칸은 투입 때 값이라 앞 매니저가 재기동했으면 낡았다 — 그것만 보고 닫다가 terminal_handle_stale로 실패해
+    매니저 둘이 살아 있었다(현장). 이 명령을 돌린 터미널과 새 매니저의 터미널(keep)은 닫지 않는다."""
     old = orca.get("manager_dispatch")
-    if not old:
-        print("  앞 매니저 dispatch가 kit.yaml에 없다 → 터미널이 남아 있으면 손으로 닫는다")
-        return
     if dry:
-        print(f"  (앞 매니저 {old}의 터미널을 찾아 닫는다: orchestration worker-list --run {mr} → terminal close)")
-        return
-    term = ""
-    try:
-        d = json.loads(run_orca(["orchestration", "worker-list", "--run", mr, "--limit", "100", "--json"], False) or "{}")
-        for w in (d.get("result") or {}).get("workers") or []:
-            if w.get("dispatchId") == old:
-                term = w.get("terminal") or ""
-    except (SystemExit, ValueError) as e:
-        print(f"  앞 매니저 터미널을 찾지 못했다({str(e)[:120]}) → 남아 있으면 손으로 닫는다")
-        return
-    if not term:
-        print(f"  앞 매니저 {old}의 터미널이 목록에 없다(이미 닫힘)")
-        return
-    try:
-        run_orca(["terminal", "close", "--terminal", term, "--json"], False)
-        print(f"  앞 매니저 터미널을 닫았다: {term}")
-    except SystemExit as e:
-        print(f"  앞 매니저 터미널 닫기 실패({str(e)[:120]}) → 이미 닫혔는지 `orca terminal list`로 확인한다")
+        print(f"  (앞 매니저 터미널을 닫는다: 작업 Run을 쥔 터미널 {hint or '?'} · 앞 dispatch {old or '?'}의 터미널 → terminal close → terminal list로 확인)")
+        return []
+    cands = [hint] if hint else []
+    if old:
+        try:
+            d = json.loads(run_orca(["orchestration", "worker-list", "--run", mr, "--limit", "100", "--json"], False) or "{}")
+            for w in (d.get("result") or {}).get("workers") or []:
+                if w.get("dispatchId") == old:
+                    cands.append(w.get("terminal") or "")
+        except (SystemExit, ValueError) as e:
+            print(f"  앞 dispatch {old}의 터미널을 찾지 못했다({str(e)[:120]})")
+    keep = {k for k in (*keep, os.environ.get("ORCA_TERMINAL_HANDLE", "")) if k}
+    cands = [c for c in dict.fromkeys(cands) if c and c not in keep]
+    if not cands:
+        print("  앞 매니저 터미널을 찾지 못했다(작업 Run을 쥔 터미널도, 앞 dispatch의 터미널도 없다) → 남아 있으면 손으로 닫는다")
+        return []
+    live, closed = live_terminals(), set()
+    for c in cands:
+        if live is not None and c not in live:
+            print(f"  앞 매니저 터미널 {c}: 이미 닫혔다")
+            closed.add(c)
+            continue
+        try:
+            run_orca(["terminal", "close", "--terminal", c, "--json"], False)
+            print(f"  앞 매니저 터미널을 닫았다: {c}")
+            closed.add(c)
+        except SystemExit as e:
+            print(f"  앞 매니저 터미널 {c} 닫기 실패({str(e)[:120]})")
+    live = live_terminals()
+    if live is None:      # 목록을 못 읽으면 닫기 명령의 결과를 믿는다. 닫기가 실패한 것만 남았다고 본다
+        return [c for c in cands if c not in closed]
+    return [c for c in cands if c in live]
 
 
-def swap_finish(target, mr, wr, did, wait_s, dry, also=""):
+def left_warning(left):
+    """닫지 못한 앞 매니저 터미널 → 안내 줄(없으면 '')."""
+    if left:
+        return (f"  [판단] 앞 매니저 터미널이 아직 살아 있다: {', '.join(left)} → 닫는다: "
+                + " · ".join(f"orca terminal close --terminal {c}" for c in left) + " (두 매니저가 작업 Run 메일을 나눠 받는다)")
+    return ""
+
+def swap_finish(target, mr, wr, did, wait_s, dry, also="", left=(), old_terms=()):
     """새 매니저의 기동 보고('매니저 기동…' 질문)를 마스터 메일함에서 기다렸다가 dispatch를 해제한다.
     전에는 마스터가 띄우고 턴을 끝낸 뒤 보고에 깨어나 abandon을 따로 불렀다(교체 한 번에 마스터 왕복 2회)."""
     sys.path.insert(0, str(KIT_ROOT / "tools"))
@@ -722,9 +777,10 @@ def swap_finish(target, mr, wr, did, wait_s, dry, also=""):
         print(f"  (기동 보고를 {wait_s}초까지 기다린 뒤: orchestration worker-abandon --dispatch {did} · 보고 메일에 reply)")
         print("\n(dry-run: Orca 명령을 실행하지 않았고 kit.yaml도 바꾸지 않았다)")
         return 0
-    t0, hit = time.time(), None
+    t0, hit, new_term = time.time(), None, ""
     print(f"  새 매니저의 기동 보고를 기다린다(최대 {wait_s}초) …", flush=True)
     while True:
+        new_term = new_term or dispatch_terminal(did)
         msgs = []
         for rid in dict.fromkeys(r for r in (mr, also) if r):   # 마스터 Run과, 새 매니저의 dispatch가 붙은 Run(다르면)
             p = subprocess.run([orca_cmd(), "orchestration", "inbox", "--terminal", f"run:{rid}", "--limit", "30", "--full", "--json"],
@@ -734,8 +790,12 @@ def swap_finish(target, mr, wr, did, wait_s, dry, also=""):
             except ValueError:
                 pass
         for m in msgs:
-            ts = kitlib.msg_epoch(m)
-            if "매니저 기동" in str(m.get("subject") or "") and (not ts or ts >= t0 - 30) and kitlib.msg_handled(m) is not True:
+            # 읽음 여부는 보지 않는다: 마스터가 기다리는 동안 check로 먼저 읽으면 보고를 놓치고 rc 3으로 끝났다(현장).
+            # 대신 보낸 쪽으로 가린다 — 새 매니저의 터미널이 보낸 것, 그 터미널을 아직 모르면 이번 교체 뒤에 앞 매니저가 아닌 쪽이 보낸 것
+            if "매니저 기동" not in str(m.get("subject") or ""):
+                continue
+            ts, frm = kitlib.msg_epoch(m), str(m.get("from_handle") or "")
+            if (frm == new_term and (not ts or ts >= t0 - 30)) if new_term else (ts and ts >= t0 - 30 and frm not in old_terms):
                 hit = m
         if hit or time.time() - t0 >= wait_s:
             break
@@ -751,6 +811,11 @@ def swap_finish(target, mr, wr, did, wait_s, dry, also=""):
             run_orca(["orchestration", "reply", "--id", str(hit["id"]), "--body", "인수 확인. dispatch를 해제했다 — 이제 상시 세션이다", "--json"], False)
         except SystemExit as e:
             print(f"  (보고 메일에 답하지 못했다: {str(e)[:120]} — 해제는 끝났다)")
+    warn = left_warning(left)
+    if warn:
+        print(warn)
+        print(f"  → 새 매니저는 떴다({int(time.time() - t0)}초). 앞 터미널을 닫은 뒤에 교체가 끝난다.")
+        return 5
     print(f"  → 교체 끝({int(time.time() - t0)}초). 작업 Run {wr}은 그대로다. kit.yaml(orca.manager_dispatch) 커밋은 새 매니저가 기동 때 한다(인수 기동 5).")
     return 0
 
@@ -1086,6 +1151,8 @@ def cmd_bootstrap(a):
                                  "앞 세션이 죽어 쓸 수 없으면 --force (새 매니저가 status.py·tasks.yaml로 파악한다)")
             print(f"  인계 메모: {memo or '없음(--force)'}")
             spec = handover_block(mr or "<master_run_id>", wr, memo) + spec
+            # 닫을 앞 매니저: 새 매니저가 run-use를 하기 전에 작업 Run을 쥔 터미널을 읽어 둔다(뒤에 읽으면 새 매니저가 나온다)
+            old_hold = "" if dry else run_coordinator(wr)
         launch = gdir / "orca-kit" / "MANAGER.launch.md"     # git 밖(커밋되지 않음)
         print(f"  명세: {launch} (MANAGER.md{' + MANAGER.local.md' if local.is_file() else ''} + Run ID)")
         if not dry:
@@ -1122,11 +1189,15 @@ def cmd_bootstrap(a):
         got_run = next((r for r in re.findall(r"run_[0-9a-f]{6,}", out) if r != mr), "")   # Orca가 다른 Run에 붙였으면 거기도 본다
         if got_run:
             print(f"  참고: 새 매니저의 dispatch가 마스터 Run({mr})이 아니라 {got_run}에 붙었다 → 기동 보고를 두 Run에서 기다린다")
+        left, olds = [], ()
         if a.handover:      # 새 매니저가 뜬 것을 확인한 뒤에 앞 터미널을 닫는다(띄우기가 실패하면 앞 세션이 남아 있어야 한다)
-            close_old_manager(orca, mr, dry)
+            olds = tuple(x for x in (old_hold, dispatch_terminal(str(orca.get("manager_dispatch") or ""))) if x)
+            left = close_old_manager(orca, mr, dry, hint=old_hold, keep=(dispatch_terminal(did) if not dry else "",))
         set_kit_yaml(target, "manager_dispatch", did, dry)
         if swap:
-            return swap_finish(target, mr, orca.get("work_run"), did, a.wait, dry, also=got_run)
+            return swap_finish(target, mr, orca.get("work_run"), did, a.wait, dry, also=got_run, left=left, old_terms=olds)
+        if left_warning(left):
+            print(left_warning(left))
         if a.handover:
             print("  → 턴을 끝내고 새 매니저의 '매니저 기동(교체)' 질문(마스터 Run 메일함)을 기다린 뒤 --step abandon (작업 Run은 그대로라 --work-run을 주지 않는다).")
         else:
@@ -1632,7 +1703,7 @@ def main(argv=None):
     pb.add_argument("--force", action="store_true"), pb.add_argument("--dry-run", action="store_true")
     pb.add_argument("--handover", action="store_true", help="manager: 매니저 교체(작업 Run은 그대로 인수, 앞 매니저 터미널을 닫고 인계 메모를 읽게 한다)")
     pb.add_argument("--memo", help="manager --handover·swap: 인계 메모 경로(기본 orchestration/state/handoff/manager*.md 가운데 가장 최근 것)")
-    pb.add_argument("--wait", type=int, default=240, help="swap: 새 매니저의 기동 보고를 기다리는 최대 초(기본 240). 넘기면 rc 3 — 보고가 온 뒤 --step abandon")
+    pb.add_argument("--wait", type=int, default=240, help="swap: 새 매니저의 기동 보고를 기다리는 최대 초(기본 240). 넘기면 rc 3 — 보고가 온 뒤 --step abandon. 앞 매니저 터미널을 닫지 못했으면 rc 5(닫을 명령을 보인다)")
     pb.add_argument("--persist", action="store_true", help="dashboard: systemd user 서비스로 상시 기동(재부팅·로그아웃 뒤에도)")
     pb.add_argument("--tailnet", action="store_true", help="dashboard: tailscale serve로 tailnet 안에서만 공개(빈 HTTPS 포트, Funnel 아님)")
     pb.add_argument("--stop", action="store_true", help="dashboard: 띄운 서버를 내린다(PID 파일·systemd 유닛, --tailnet이면 공개도)")

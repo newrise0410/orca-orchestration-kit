@@ -151,6 +151,26 @@ def guard(repo, run):
     return True
 
 
+def holder_lost(run):
+    """작업 Run을 쥔 터미널(run-show의 coordinator_handle)이 살아 있나 → 끊겼으면 (서명, 까닭 한 줄), 아니면 None(확인하지 못해도 None).
+    매니저 터미널이 재기동·업데이트로 바뀌면 작업 Run이 옛 핸들에 묶인 채 남는다. 워커 보고·배경 결과 알림이 새 터미널에 닿지 않아
+    매니저가 약 20시간 깨어나지 못했다(현장). 이 점검의 알림도 작업 Run으로 가므로 그때는 닿지 않는다 → 마스터 Run으로 보낸다."""
+    d = run_json(["orchestration", "run-show", "--id", run, "--full"])
+    if not d.get("ok"):
+        return None
+    h = str((((d.get("result") or {}).get("run")) or {}).get("coordinator_handle") or "")
+    tl = run_json(["terminal", "list", "--limit", "1000"])
+    if not tl.get("ok"):
+        return None
+    live = {str(t.get("handle")) for t in (tl.get("result") or {}).get("terminals") or []}
+    if h and h in live:
+        return None
+    return (f"holder:{h or '-'}",
+            f"작업 Run {run}을 쥔 살아 있는 터미널이 없다" + (f"({h}은 닫혔다)" if h else "")
+            + " — 매니저가 워커 보고·배경 결과 알림을 받지 못한다(터미널이 재기동·업데이트로 바뀌면 생긴다). "
+            + f"매니저 세션에서: orca orchestration run-use --id {run} · 매니저가 없으면 MASTER.md '매니저 교체'")
+
+
 def cmd_precheck(repo, cfg, a):
     st = read_state(repo)
     st["last_precheck"] = time.time()      # status가 '사전 확인이 실제로 도는가'를 본다(실패해도 종료코드가 같아 드러나지 않는다)
@@ -162,22 +182,26 @@ def cmd_precheck(repo, cfg, a):
         return 1
     if guard(repo, run):
         return 1
+    lost = holder_lost(run)
+    mr = str(kitlib.cfg_get(cfg, "orca.master_run", "") or "")
     stalls, due, wake, s = pending(repo, cfg)
     st = read_state(repo)
+    st["holder_lost"] = lost[1] if lost else ""
     denied = auto_deny(repo, cfg, s, st) if s else []
     if denied:
         write_state(repo, st)
-    if not stalls and not due and not wake and not denied:
+    if not stalls and not due and not wake and not denied and not lost:
+        write_state(repo, st)
         return 1
     sig = sorted([f"stall:{q['dispatch']}" for q in stalls] + [f"due:{d}" for d, _ in due] + [w for w, _ in wake]
-                 + [f"deny:{x}" for x in denied])
+                 + [f"deny:{x}" for x in denied] + ([lost[0]] if lost else []))
     remind = float(a.remind or REMIND_MIN) * 60
     if st.get("last_sig") == sig and time.time() - float(st.get("last_sent", 0)) < remind:
         return 1
     parts = [f"{q.get('kit_id') or q.get('title') or '?'} " + (f"{ {'quota_screen': '한도 문구', 'capacity': '용량 오류 반복', 'transient': '일시 오류'}.get(q.get('kind'), '필터 중단')}(\"{q.get('evidence', '')[:60]}\")" if q.get("evidence")
              else ", ".join(f"{lab} {u:.0f}%" for lab, u, _ in q["windows"])) for q in stalls]
     parts += [f"{w.get('kit_id') or '?'} 한도 풀림({routing._hm(w['resets'])})" for _, w in due]
-    body = "예약 점검(quota_watch): "
+    body = "예약 점검(quota_watch): " + (f"{lost[1]} " if lost else "")
     if parts:
         body += "; ".join(parts)[:600] + " → python3 orchestration/tools/quota_switch.py (판정·전환·재개). "
     if wake:
@@ -185,9 +209,11 @@ def cmd_precheck(repo, cfg, a):
     if denied:
         body += "자동 거절: " + "; ".join(denied)[:300] + " "
     body += "자세히: status.py --stall"
-    subj = " · ".join(x for x in [f"한도 정지·필터 중단 {len(stalls)}" if stalls else "", f"한도 풀림 {len(due)}" if due else "",
+    subj = " · ".join(x for x in ["매니저 Run 끊김" if lost else "", f"한도 정지·필터 중단 {len(stalls)}" if stalls else "", f"한도 풀림 {len(due)}" if due else "",
                                   f"멈춤 {len(wake)}" if wake else "", f"자동 거절 {len(denied)}" if denied else ""] if x)
-    d = run_json(["orchestration", "send", "--to", f"run:{run}", "--type", "status",
+    # 작업 Run이 끊겼으면 그쪽 알림은 아무에게도 닿지 않는다 → 마스터 Run에 question으로(마스터 세션이 깨어난다)
+    to, typ = (mr, "question") if (lost and mr) else (run, "status")
+    d = run_json(["orchestration", "send", "--to", f"run:{to}", "--type", typ,
                   "--subject", f"예약 점검: {subj}", "--body", body])
     if d.get("ok"):
         st.update(last_sig=sig, last_sent=time.time(), last_body=body)

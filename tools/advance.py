@@ -583,7 +583,11 @@ def accept(repo, cfg, a):
         return 0
     with kitlib.locked(repo, "advance"):
         with kitlib.locked(repo):
-            store.update_task(repo, cfg, tid, {"hold": None})
+            # 받아들인 지적을 작업의 limits에도 적는다(--extend와 같은 곳). 검토 명세의 '알려진 한계'는 limits만 읽는다(render_spec) —
+            # 카드에만 적으면 accept 뒤 좁은 보완 회차의 검토가 같은 지적으로 다시 막아 회차 상한을 넘겼다(KF-130).
+            # 카드와 같은 길이로 자른다: 추적표(rec.py)가 글자가 같을 때만 겹친 것으로 본다
+            old_l = [str(x) for x in kitlib.as_list(t.get("limits"))]
+            store.update_task(repo, cfg, tid, {"hold": None, "limits": list(dict.fromkeys(old_l + [lim[:200]]))})
             if str(t.get("status", "")).lower() not in ("review", "running"):
                 store.set_status(repo, cfg, tid, "review")
         try:
@@ -780,6 +784,10 @@ def main(argv=None):
     if not a.dry_run:      # 키트 새 판 확인·적용은 떨어져 나간 프로세스가 한다(때가 안 됐으면 파일 둘만 읽고 끝난다)
         import kit_update
         kit_update.kick(repo)
+    try:
+        extra += tick_binding(wr, a.dry_run)
+    except Exception:  # noqa: BLE001 — 확인이 깨져도 전이 결과는 이미 나왔다
+        pass
     for ln in extra:
         print(ln)
     try:
@@ -802,6 +810,26 @@ def main(argv=None):
         except Exception as e:  # noqa: BLE001
             print(f"메일 요약을 내지 못했다({str(e)[:100]}) → python3 orchestration/tools/mail.py")
     return 0
+
+
+def tick_binding(wr, dry=False):
+    """이 터미널이 어느 Run에도 묶이지 않았고 작업 Run을 쥔 살아 있는 터미널도 없으면 [판단] 한 줄. 스스로 묶지는 않는다:
+    재기동은 마스터 쪽 묶음도 푼다 — 묶이지 않은 마스터가 tick을 돌려 작업 Run을 가져가면 매니저가 영영 메일을 받지 못한다.
+    (매니저 터미널이 바뀐 뒤 작업 Run 알림이 닿지 않아 약 20시간 멈췄다, 현장)"""
+    term = os.environ.get("ORCA_TERMINAL_HANDLE", "")
+    if dry or not term:
+        return []
+    cur = orca(["orchestration", "run-current"])
+    if not cur.get("ok") or (cur.get("result") or {}).get("runId"):
+        return []      # 확인하지 못했거나, 작업 Run(또는 마스터 Run 같은 다른 Run)에 묶여 있다
+    holder = str((((orca(["orchestration", "run-show", "--id", wr, "--full"]).get("result") or {}).get("run")) or {}).get("coordinator_handle") or "")
+    if holder and holder != term:
+        tl = orca(["terminal", "list", "--limit", "1000"])
+        if not tl.get("ok") or holder in {str(t.get("handle")) for t in (tl.get("result") or {}).get("terminals") or []}:
+            return []  # 다른 살아 있는 터미널(매니저)이 쥐고 있다
+    return [f"[판단] 이 터미널({term})이 어느 Run에도 묶여 있지 않고, 작업 Run {wr}을 쥔 살아 있는 터미널도 없다 → "
+            f"이 세션이 매니저라면: orca orchestration run-use --id {wr} (안 하면 워커 보고·배경 결과 알림이 오지 않아 매니저가 깨어나지 못한다). "
+            f"마스터라면 마스터 Run에 다시 붙는다: kit.py bootstrap --step attach"]
 
 
 def _run_advance(repo, cfg, wr, flow, max_age, lim, a, heads=None):
@@ -1257,6 +1285,9 @@ def _run_advance(repo, cfg, wr, flow, max_age, lim, a, heads=None):
                 b_, rc_, o_ = j["tid"], int(j.get("rc") or 0), (j.get("out") or "").strip()
                 if rc_ == 0:
                     out.append(f"[자동] {b_}: 통합 시험 통과 — " + (o_.splitlines()[-1] if o_ else ""))
+                elif "실행 환경 불일치" in o_:   # 구현 탓이 아니다: 반영을 의심하게 하지 않는다(KF-26)
+                    note("판단", b_, "통합 시험 중단 — 실행 환경 불일치(구현 탓 아님). 환경을 다시 띄운 뒤 통합 시험을 다시 세운다\n"
+                         + "\n".join(o_.splitlines()[-6:]))
                 else:
                     note("판단", b_, f"통합 시험 실패(rc {rc_}) — 통합 브랜치에 작업끼리 만나 깨진 것이 들어왔다. 아래 '그 사이 들어온 반영'에서 원인을 찾아 "
                                     f"되돌리거나 보완 작업을 낸다(main에는 올라가지 않는다: 모듈 게이트가 gate.py --full로 막는다)\n"

@@ -950,6 +950,63 @@ o=$($K2 FAKE2_LOG="$W/kf2.log" FAKE2_INBOX="$W/kf2-inbox.json" FAKE2_WORKERS="$W
 check "bootstrap --step swap: 기동 보고가 안 오면 해제하지 않고 rc 3으로 다음 할 일을 알린다" bash -c 'test "$1" = 3 && grep -q -- "--step abandon" <<<"$0" && ! grep -q "worker-abandon" "$2"' "$o" "$rc" "$W/kf2.log"
 o=$($K2 $KIT bootstrap --target "$G" --step swap --dry-run 2>&1)
 check "bootstrap --step swap --dry-run: 명령만 보인다" bash -c 'grep -q "기동 보고를 240초까지 기다린 뒤" <<<"$0"' "$o"
+# 현장 B2: 앞 매니저가 재기동해 dispatch의 터미널 칸이 낡았다 → 작업 Run을 쥔 터미널을 닫는다 · 마스터가 먼저 읽은 기동 보고도 찾는다(보낸 쪽으로 가린다)
+old=$(sed -n 's/^  manager_dispatch: "\(.*\)"/\1/p' orchestration/kit.yaml)
+cat > "$W/kf2-workers.json" <<JSON
+[{"dispatchId": "$old", "terminal": "term_stale"}, {"dispatchId": "ctx_ab00001", "terminal": "term_newmgr"}]
+JSON
+echo '{"run_w2": "term_curmgr"}' > "$W/kf2-runs.json"; echo '["term_curmgr", "term_newmgr", "term_master"]' > "$W/kf2-terms.json"
+cat > "$W/kf2-inbox.json" <<'JSON'
+{"run_m2": [{"id": "msg_old1", "type": "question", "subject": "매니저 기동(교체)", "body": "앞 매니저의 것", "from_handle": "term_curmgr", "read": 1, "created_at": "NOW"},
+            {"id": "msg_new1", "type": "question", "subject": "매니저 기동(교체)", "body": "작업 Run run_w2 인수", "from_handle": "term_newmgr", "read": 1, "handled": true, "created_at": "NOW"}]}
+JSON
+: > "$W/kf2.log"
+SW="FAKE2_LOG=$W/kf2.log FAKE2_INBOX=$W/kf2-inbox.json FAKE2_WORKERS=$W/kf2-workers.json FAKE2_RUNS=$W/kf2-runs.json FAKE2_TERMS=$W/kf2-terms.json"
+o=$($K2 $SW $KIT bootstrap --target "$G" --step swap --wait 5 2>&1); rc=$?
+check "swap(B2): 작업 Run을 쥔 터미널을 닫고(낡은 dispatch 터미널은 건너뜀) · 읽힌 기동 보고도 새 매니저가 보낸 것이면 받는다" bash -c 'test "$1" = 0 && grep -q "교체 끝" <<<"$0" && grep -q "^terminal close --terminal term_curmgr" "$2" && ! grep -q "^terminal close --terminal term_stale" "$2" && ! grep -q "^terminal close --terminal term_newmgr" "$2" && grep -q "^orchestration reply --id msg_new1" "$2" && ! grep -q "reply --id msg_old1" "$2" && grep -q "run-show --id run_w2" "$2"' "$o" "$rc" "$W/kf2.log"
+cat > "$W/kf2-workers.json" <<'JSON'
+[{"dispatchId": "ctx_ab00001", "terminal": "term_curmgr"}, {"dispatchId": "ctx_ab00002", "terminal": "term_newmgr2"}]
+JSON
+echo '["term_curmgr", "term_newmgr2"]' > "$W/kf2-terms.json"; echo '["term_curmgr"]' > "$W/kf2-stuck.json"
+sedi 's/"from_handle": "term_newmgr"/"from_handle": "term_newmgr2"/' "$W/kf2-inbox.json"
+o=$($K2 $SW FAKE2_STUCK=$W/kf2-stuck.json $KIT bootstrap --target "$G" --step swap --wait 5 2>&1); rc=$?
+check "swap(B2): 앞 터미널을 못 닫으면 '교체 끝'이라 하지 않고 rc 5와 닫을 명령을 보인다" bash -c 'test "$1" = 5 && grep -q "\[판단\] 앞 매니저 터미널이 아직 살아 있다: term_curmgr" <<<"$0" && grep -q "orca terminal close --terminal term_curmgr" <<<"$0" && ! grep -q "교체 끝" <<<"$0"' "$o" "$rc"
+# 현장: drive.py를 새 터미널에서 띄우면 작업 Run에 묶이지 않아 판단 세션 투입이 실패했다 → 시작할 때 스스로 묶는다(다른 살아 있는 터미널이 쥐었으면 가져오지 않는다)
+echo '{"run_w2": "term_dead"}' > "$W/kf2-runs.json"; echo '["term_drv"]' > "$W/kf2-terms.json"; : > "$W/kf2.log"
+o=$($K2 $SW python3 - "$T" <<'PY' 2>&1
+import sys; sys.path.insert(0, sys.argv[1])
+import drive, json, os
+logs = []
+assert drive.ensure_bound("run_w2", "term_drv", logs.append) == ""
+assert any("묶었다" in x for x in logs), logs
+open(os.environ["FAKE2_RUNS"], "w").write(json.dumps({"run_w2": "term_mgr"})); open(os.environ["FAKE2_TERMS"], "w").write(json.dumps(["term_mgr", "term_drv"]))
+why = drive.ensure_bound("run_w2", "term_drv", logs.append)
+assert "다른 터미널 term_mgr" in why, why
+assert drive.ensure_bound("run_w2", "", logs.append) == ""
+print("ok")
+PY
+)
+check "drive.py: 작업 Run에 안 묶였으면 run-use로 묶고, 다른 살아 있는 터미널이 쥐었으면 가져오지 않고 멈출 까닭을 낸다" bash -c 'test "$0" = ok && test "$(grep -c "^orchestration run-use --id run_w2" "$1")" = 1' "$o" "$W/kf2.log"
+: > "$W/kf2.log"
+o=$($K2 $SW FAKE2_BOUND=run_w2 python3 -c "import sys; sys.path.insert(0, '$T'); import drive; print(drive.ensure_bound('run_w2', 'term_drv', print) or 'EMPTY')" 2>&1)
+check "drive.py: 이미 작업 Run에 묶였으면 아무것도 하지 않는다" bash -c 'test "$0" = EMPTY && ! grep -q "run-use" "$1"' "$o" "$W/kf2.log"
+# 현장 B1: tick은 이 터미널이 묶이지 않았고 작업 Run을 쥔 살아 있는 터미널도 없을 때만 [판단]을 낸다(스스로 묶지 않는다: 마스터가 가져갈 수 있다)
+echo '{"run_w2": "term_dead"}' > "$W/kf2-runs.json"; echo '["term_me"]' > "$W/kf2-terms.json"; : > "$W/kf2.log"
+o=$($K2 $SW ORCA_TERMINAL_HANDLE=term_me python3 - "$T" <<'PY' 2>&1
+import sys, os, json; sys.path.insert(0, sys.argv[1])
+import advance
+ln = advance.tick_binding("run_w2")
+assert len(ln) == 1 and ln[0].startswith("[판단] 이 터미널(term_me)") and "run-use --id run_w2" in ln[0], ln
+os.environ["FAKE2_BOUND"] = "run_m2"
+assert advance.tick_binding("run_w2") == []          # 다른 Run(마스터)에 묶였다
+del os.environ["FAKE2_BOUND"]
+open(os.environ["FAKE2_RUNS"], "w").write(json.dumps({"run_w2": "term_mgr"})); open(os.environ["FAKE2_TERMS"], "w").write(json.dumps(["term_mgr", "term_me"]))
+assert advance.tick_binding("run_w2") == []          # 살아 있는 매니저가 쥐고 있다
+assert advance.tick_binding("run_w2", dry=True) == []
+print("ok")
+PY
+)
+check "advance --tick: 묶이지 않은 터미널 + 작업 Run을 쥔 살아 있는 터미널 없음 → [판단] run-use 안내(스스로 묶지 않는다)" bash -c 'test "$0" = ok && ! grep -q "run-use" "$1"' "$o" "$W/kf2.log"
 
 # KF-35: 피드백 번호는 도구가 매긴다
 FB="env KIT_FEEDBACK_FILE=$W/kf2-feedback.md"

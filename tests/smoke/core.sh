@@ -522,6 +522,10 @@ if "worker-start" in a:
         n = int(open(st + "/uniq").read()) + 1 if os.path.exists(st + "/uniq") else 1
         open(st + "/uniq", "w").write(str(n)); did = f"ctx_u{n:03d}"
     out({"ok": True, "result": {"dispatchId": did, "state": "ready"}})
+if a.startswith("orchestration run-show") and "FAKE_SW_HOLDER" in os.environ:
+    out({"ok": True, "result": {"run": {"coordinator_handle": os.environ["FAKE_SW_HOLDER"] or None}}})
+if a.startswith("terminal list") and "FAKE_SW_TERMS" in os.environ:
+    out({"ok": True, "result": {"terminals": [{"handle": h} for h in os.environ["FAKE_SW_TERMS"].split(",") if h]}})
 print('{"ok":false}'); sys.exit(1)
 PY
 printf '#!/bin/sh\nexec python3 %s "$@"\n' "$W/fake-orca-sw.py" > "$W/fake-orca-sw"; chmod +x "$W/fake-orca-sw"
@@ -582,6 +586,13 @@ check "watch precheck: 할 일 없으면 1 · 메일 없음" bash -c "! FAKE_SW=
 rm -f orchestration/state/quota_cache.json
 check "watch precheck: 한도 정지면 매니저 Run에 알림 · 그래도 1" bash -c "! $SW python3 $T/quota_watch.py precheck && grep -q 'orchestration send --to run:run_sw --type status --subject 예약 점검: 한도 정지·필터 중단 1' $W/sw/calls.log"
 check "watch precheck: 같은 내용은 다시 알리지 않음" bash -c "! $SW python3 $T/quota_watch.py precheck && test \$(grep -c 'orchestration send --to run:run_sw' $W/sw/calls.log) -eq 1"
+# 현장 B1: 매니저 터미널이 바뀌어 작업 Run을 쥔 터미널이 죽었다 → 작업 Run 알림은 닿지 않으니 마스터 Run에 question으로
+cp orchestration/state/quota_watch.json "$W/qw.pre-holder"; cp orchestration/kit.yaml "$W/kit.yaml.pre-holder"; sedi 's/^  master_run: .*/  master_run: "run_msw"/' orchestration/kit.yaml
+: > "$W/sw/calls.log"; rm -f orchestration/state/quota_cache.json orchestration/state/quota_watch.json
+check "watch precheck: 작업 Run을 쥔 터미널이 닫혔으면 마스터 Run에 '매니저 Run 끊김'(question) · 그래도 1" bash -c "! FAKE_SW=free FAKE_SW_HOLDER=term_gone FAKE_SW_TERMS=term_other $SW python3 $T/quota_watch.py precheck && grep -q 'orchestration send --to run:run_msw --type question --subject 예약 점검: 매니저 Run 끊김' $W/sw/calls.log && grep 'orchestration send' $W/sw/calls.log | grep -q 'run-use --id run_sw'"
+: > "$W/sw/calls.log"; rm -f orchestration/state/quota_watch.json
+check "watch precheck: 작업 Run을 쥔 터미널이 살아 있으면 알리지 않는다" bash -c "! FAKE_SW=free FAKE_SW_HOLDER=term_mgr FAKE_SW_TERMS=term_mgr,term_other $SW python3 $T/quota_watch.py precheck && ! grep -q 'orchestration send' $W/sw/calls.log"
+cp "$W/kit.yaml.pre-holder" orchestration/kit.yaml; cp "$W/qw.pre-holder" orchestration/state/quota_watch.json
 o=$($SW python3 $T/quota_watch.py install --every 10 2>&1)
 check "watch install: Orca 예약 실행(10분, 사전 확인 절대 경로) 등록·기록" bash -c 'grep -q "등록: .* (auto-1)" <<<"$0" && grep -q -- "automations create .*--trigger \*/10 \* \* \* \* .*--precheck cd .* && ORCA_CLI_COMMAND=.* orchestration/tools/quota_watch.py precheck" "$1/calls.log" && grep -q auto-1 orchestration/state/quota_watch.json' "$o" "$W/sw"
 o=$($SW python3 $T/quota_watch.py install 2>&1); check "watch install: 이미 있으면 다시 만들지 않음" has "$o" "이미 등록됨"

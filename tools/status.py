@@ -361,7 +361,8 @@ def slot_state(repo, cfg):
         now = time.time()
         crank = lambda e: 0 if (age > 0 and now - e["since"] >= age * 60) else {"gate": 0, "check": 1}.get(e.get("cls"), 2)
         # slot.sh와 같은 차례: 부류(오래 기다린 것은 관문과 같게) → 지정 순서 → 온 시각
-        g["waiters"].sort(key=lambda e: (crank(e), order.index(e["id"]) if e.get("id") in order else len(order) + 1, e["since"]))
+        up = [x.upper() for x in order]     # slot.sh처럼 대소문자를 보지 않는다(작업 ID는 Orca 브랜치에서 소문자로 온다, KF-19)
+        g["waiters"].sort(key=lambda e: (crank(e), up.index(str(e.get("id") or "").upper()) if str(e.get("id") or "").upper() in up else len(order) + 1, e["since"]))
     return out
 
 
@@ -750,12 +751,14 @@ def last_output(body):
 # 한도로 멈춘 워커도 errored escalation을 보낸다(예: agy "⚠ Individual quota reached … Resets in 2h22m"). 한도는 '한도 정지'가 맡는다.
 # 'hit your weekly limit'(Grok)처럼 한도의 종류가 사이에 낀 꼴도 받는다(현장: 'usage'만 받아 주간 한도 정지를 놓쳤다)
 QUOTA_KIND = r"(?:usage |weekly |daily |monthly |session |hourly |\d+[- ]?(?:hour|h|day|d) |rate )?"
-QUOTA_SCREEN_RX = re.compile(r"quota (?:reached|exceeded)|usage limit|rate limit|hit your " + QUOTA_KIND + r"limit|resets in \d|limit will reset", re.I)
+# 크레딧 소진('Your workspace is out of credits', KF-29)도 한도다: 계정을 바꾸거나 충전할 때까지 같은 워커는 이어지지 않는다
+CREDIT_RX = r"out of credits|credit balance is too low|(?:insufficient|no (?:remaining )?) credits"
+QUOTA_SCREEN_RX = re.compile(r"quota (?:reached|exceeded)|usage limit|rate limit|hit your " + QUOTA_KIND + r"limit|resets in \d|limit will reset|" + CREDIT_RX, re.I)
 
 
 # 화면 문구만으로 '한도 정지'로 넘길 때 쓰는 좁은 꼴: 구독 CLI의 한도 안내 문장. 시험 출력·오류 문장 속의 'rate limit' 같은 낱말은 받지 않는다
 QUOTA_STOP_RX = re.compile(r"quota (?:reached|exceeded)|hit your " + QUOTA_KIND + r"limit|(?:usage|weekly|daily|monthly|session) limit (?:reached|exceeded)|"
-                           r"limit (?:reached|exceeded)[^\n]{0,60}resets? (?:in|at)|resets in \d+ ?[hmd]|limit will reset", re.I)
+                           r"limit (?:reached|exceeded)[^\n]{0,60}resets? (?:in|at)|resets in \d+ ?[hmd]|limit will reset|" + CREDIT_RX, re.I)
 QUOTA_NOISE_RX = re.compile(r"Error:|Exception|Traceback|assert|FAILED|must |should ", re.I)
 
 

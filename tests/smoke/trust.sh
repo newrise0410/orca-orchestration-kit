@@ -566,6 +566,15 @@ def t_envreset():
     conf(test="sh scripts/t.sh", env_reset_cmd=f"touch {flag}")
     rc, o = tool("gate.py", "E-1", ENV_UP=str(flag))
     assert rc == 0 and "flow.gate.env_reset_cmd를 한 번 돌린 뒤 다시 돌린다" in o and status("E-1") == "merged" and flag.exists(), (rc, o)
+    # KF-26: 통합 시험(gate.py --full)도 같다 — 재기동 명령이 없으면 실패(1)가 아니라 중단(2)·'실행 환경 불일치', 있으면 한 번 돌리고 다시
+    flag.unlink()
+    commit("int/api", "api/E-2.txt", "x\n", "[E-2] 다른 변경")
+    conf(test="sh scripts/t.sh", env_reset_cmd="")
+    rc, o = tool("gate.py", "--full", "int/api", ENV_UP=str(flag))
+    assert rc == 2 and "실행 환경 불일치" in o and "env_reset_cmd" in o and "그 사이 들어온 반영" not in o, (rc, o)
+    conf(test="sh scripts/t.sh", env_reset_cmd=f"touch {flag}")
+    rc, o = tool("gate.py", "--full", "int/api", ENV_UP=str(flag))
+    assert rc == 0 and "flow.gate.env_reset_cmd를 한 번 돌린 뒤 다시 돌린다" in o and "통합 시험 통과" in o, (rc, o)
 
 
 globals()["t_" + NAME]()
